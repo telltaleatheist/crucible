@@ -143,6 +143,33 @@ held.
   `Retry-After` is the median of recent completions on that engine, or absent
   when none have finished; never invented.
 
+## The Anthropic Messages door (`api/routes/anthropic.py`)
+
+`POST /anthropic/v1/messages` and `/anthropic/v1/messages/count_tokens`, behind the token and
+`X-Crucible-Api` like every door, so Claude Code (and the Anthropic SDKs) can use a local model:
+
+```
+ANTHROPIC_BASE_URL=http://<host>:7100/anthropic
+ANTHROPIC_AUTH_TOKEN=<this server's token, or a paired app's>
+ANTHROPIC_CUSTOM_HEADERS="X-Crucible-Api: 1"
+ANTHROPIC_MODEL=qwen4-35b-a3b
+```
+
+- **No translation.** llama-server answers the Messages API itself since b13002
+  (`tools/server`: `/v1/messages`, `/v1/messages/count_tokens`), so the door relays the body
+  and the answer, streamed or not, with the engine's model name swapped in and Crucible's id
+  put back on a whole answer. A model on any other engine is refused `messages_not_served`,
+  and an `<upstream>/<id>` model `messages_upstream_not_served`, before anything waits.
+- **It waits like a chat.** The line, the load, the in-flight slot and the settlement after are
+  the chat door's (`take_a_turn` kind `chat`); `"queue"` is read and taken off as there.
+- **A count never waits or loads.** Claude Code asks for counts often, and a count is not worth
+  a swap or a place behind a running answer: a model that is not resident is `409
+  model_not_resident`, and the client estimates.
+- **What Claude Code needs from the model side** (CRU-2, measured with Qwen4): auto mode cannot
+  work (its safety check runs at Anthropic), `ENABLE_TOOL_SEARCH=false` (deferred tools send
+  `tool_reference` content parts most chat templates reject), and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+  set to the model's served context so it compacts in time.
+
 ## Upstream forwarding (`api/upstream.py`)
 
 - A `model` containing `/` goes to an upstream; local ids can never contain one

@@ -83,6 +83,8 @@ class _Handler(BaseHTTPRequestHandler):
     max_in_flight: list[int] | None = None
     scores_prompts: bool = False
     tokenized: list[dict[str, Any]] | None = None
+    messages_paths: list[str] | None = None
+    messages_reply: str = "forged in the fake"
 
     def log_message(self, *args: Any) -> None:
         return
@@ -125,6 +127,9 @@ class _Handler(BaseHTTPRequestHandler):
             ids = fake_prompt_ids(body)
             self._json(200, {"count": len(ids), "max_model_len": 8192, "tokens": ids})
             return
+        if self.path in ("/v1/messages", "/v1/messages/count_tokens"):
+            self._serve_messages()
+            return
         if self.path != "/v1/chat/completions":
             self._json(404, {"error": "not found"})
             return
@@ -148,6 +153,51 @@ class _Handler(BaseHTTPRequestHandler):
             with type(self).lock:
                 type(self).in_flight[0] -= 1
                 type(self).events.append(("end", index))
+
+    def _serve_messages(self) -> None:
+        """llama-server's Anthropic Messages API (b13002), as small as the door needs: a
+        count, a whole message, or one as Anthropic's server-sent events."""
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        body = json.loads(raw or b"{}")
+        type(self).last_request_bytes = raw
+        type(self).last_request = body
+        with type(self).lock:
+            type(self).messages_paths.append(self.path)
+        if self.path.endswith("/count_tokens"):
+            self._json(200, {"input_tokens": 7})
+            return
+        text = type(self).messages_reply
+        message = {
+            "id": "msg_fake", "type": "message", "role": "assistant",
+            "model": body.get("model"), "stop_reason": "end_turn", "stop_sequence": None,
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 7, "output_tokens": 2},
+        }
+        if body.get("stream") is not True:
+            self._json(200, message)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        frames = [
+            ("message_start", {"type": "message_start",
+                               "message": {**message, "content": [], "stop_reason": None}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "text_delta", "text": text}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta",
+                               "delta": {"stop_reason": "end_turn"},
+                               "usage": {"output_tokens": 2}}),
+            ("message_stop", {"type": "message_stop"}),
+        ]
+        for event, data in frames:
+            self.wfile.write(
+                f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8")
+            )
+            self.wfile.flush()
 
     def _serve_completion(self, body: dict[str, Any]) -> None:
         if type(self).on_post is not None:
@@ -539,6 +589,7 @@ class FakeEngine:
                 "max_in_flight": [0],
                 "scores_prompts": self._scores_prompts,
                 "tokenized": [],
+                "messages_paths": [],
             },
         )
         self._handler = handler
@@ -592,6 +643,11 @@ class FakeEngine:
         if thread is not None:
             thread.join(timeout=10)
         self._port = None
+
+    @property
+    def messages_paths(self) -> list[str]:
+        handler = getattr(self, "_handler", None)
+        return [] if handler is None else list(handler.messages_paths)
 
     @property
     def last_request(self) -> dict[str, Any] | None:

@@ -148,6 +148,12 @@ GROUPS: tuple[tuple[str, str, str], ...] = (
         "A chat surface shaped like OpenAI's, for clients that already speak it.",
     ),
     (
+        "/anthropic",
+        "Anthropic Messages",
+        "Anthropic's Messages API answered by this server's own llama-server models, for "
+        "Claude Code and the Anthropic SDKs.",
+    ),
+    (
         "/peer",
         "Peers",
         "Orchestrator and engine talking to each other (docs/internals/host-and-platform.md). Not an "

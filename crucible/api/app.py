@@ -55,6 +55,7 @@ from .deps import (
 from .proxy import PROXY_CONNECT_TIMEOUT, PROXY_KEEPALIVE_EXPIRY, PROXY_READ_TIMEOUT
 from .routes import (
     activity,
+    anthropic,
     capability,
     decide,
     embed,
@@ -101,6 +102,7 @@ ROUTE_MODULES = (
     updating_routes,
     docs_routes,
     openai,
+    anthropic,
     decide,
     embed,
     rerank,
@@ -469,6 +471,7 @@ def _routers() -> Routers:
         public=APIRouter(prefix="/v1"),
         private=APIRouter(prefix="/v1", dependencies=behind_the_token),
         openai=APIRouter(prefix="/openai/v1", dependencies=behind_the_token),
+        anthropic=APIRouter(prefix="/anthropic/v1", dependencies=behind_the_token),
         peer=APIRouter(
             prefix="/v1/peer",
             dependencies=[Depends(require_peer_auth), Depends(require_peer_api_version)],
@@ -480,7 +483,9 @@ def _mount_routes(app: FastAPI, ctx: AppContext) -> None:
     routers = _routers()
     for module in ROUTE_MODULES:
         module.register(routers, ctx)
-    for router in (routers.public, routers.private, routers.openai, routers.peer):
+    for router in (
+        routers.public, routers.private, routers.openai, routers.anthropic, routers.peer
+    ):
         app.include_router(router)
 
 

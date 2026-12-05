@@ -62,6 +62,8 @@ Every route this server answers and every job type it runs, one line each. The s
 
 | route | what it does |
 | --- | --- |
+| `POST /anthropic/v1/messages` | An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send `X-Crucible-Api: 1` (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`). |
+| `POST /anthropic/v1/messages/count_tokens` | Anthropic's token count (POST /v1/messages/count_tokens) from the model's own tokenizer, for a model that is resident now. |
 | `POST /openai/v1/chat/completions` | An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/<id>` model, forwarded to that upstream. |
 | `POST /openai/v1/embeddings` | OpenAI's embeddings: `{object: "list", data: [{embedding, index}], model, usage}`, unit-length vectors, with what wrote them under `crucible` (its `model.fingerprint` is what to store beside them; docs/internals/api.md "Embed"). |
 | `GET /openai/v1/models` | The resident model in OpenAI's list shape, then every model each configured upstream serves, as `<upstream>/<id>` (the id a chat sends to reach it). |
@@ -1376,6 +1378,42 @@ Cohere's and Jina's rerank: `{results: [{index, relevance_score, document?}], mo
 | `queue` | QueueRequest or `False` | no | — | Crucible's: absent, the request waits in the server's line; `false` refuses at once. |
 
 *Answers:* `200`, `422` HTTPValidationError
+
+## Anthropic Messages
+
+Anthropic's Messages API answered by this server's own llama-server models, for Claude Code and the Anthropic SDKs.
+
+### `POST /anthropic/v1/messages`
+
+An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send `X-Crucible-Api: 1` (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`). The model must run on llama-server here, which answers the Messages API itself: the door translates nothing and relays the request and the answer, streamed or not; any other engine is refused `messages_not_served` and an upstream's model `messages_upstream_not_served`, before anything waits. Like a chat, a request whose model is not resident, or whose engine is busy, waits in the server's line (up to an hour, or `queue.max_wait_s`) and its model is loaded for it; `"queue": false` refuses at once instead. The reply's `model` is Crucible's id.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `model` | string | yes | — | A Crucible model id whose engine is llama-server on this backend. |
+| `messages` | array of object | yes | — | Anthropic's messages, forwarded as sent. |
+| `stream` | boolean | no | — | Anthropic's: answer as server-sent events. |
+
+*Answers:* `200`
+
+### `POST /anthropic/v1/messages/count_tokens`
+
+Anthropic's token count (POST /v1/messages/count_tokens) from the model's own tokenizer, for a model that is resident now. It never waits or loads: a count is cheap to estimate and not worth a swap, so a model that is not resident is refused `model_not_resident` (409), and the client estimates instead.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `model` | string | yes | — | A Crucible model id whose engine is llama-server on this backend. |
+| `messages` | array of object | yes | — | Anthropic's messages, forwarded as sent. |
+| `stream` | boolean | no | — | Anthropic's: answer as server-sent events. |
+
+*Answers:* `200`
 
 ## Peers
 
@@ -2942,7 +2980,7 @@ What wrote the vectors: everything that changes a float.
 | `form` | string or null | yes | — | The form served, for a model whose block states several; null otherwise. |
 | `bits` | integer or null | yes | — | The weights' precision. |
 | `engine` | string | yes | — | `llama-server` or `mlx-lm`. |
-| `engine_build` | string | yes | — | The engine's build: `llama-server-b10970-llg1.7.6-cuda13.0`, `mlx-lm-0.31.3+mlx-0.32.2`. |
+| `engine_build` | string | yes | — | The engine's build: `llama-server-b13002-llg1.7.6-cuda13.0`, `mlx-lm-0.31.3+mlx-0.32.2`. |
 | `scheme` | integer | yes | — | Crucible's own reading of a vector (rendering, pooling, truncation, normalisation). |
 | `fingerprint` | string | yes | — | All of the above in one string. Vectors are comparable only with vectors of the same fingerprint: store it beside them, send it on later calls. |
 | `dimensions` | integer | yes | — | The model's own vector length (the answer's `dimensions` may be a prefix of it). |

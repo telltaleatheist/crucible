@@ -79,7 +79,7 @@ def require_api_version(request: Request) -> None:
             426,
             "api_version_required",
             f"missing the {API_HEADER} header: send `{API_HEADER}: {API_VERSION}` "
-            f"with every /v1 and /openai/v1 call (curl: -H '{API_HEADER}: "
+            f"with every /v1, /openai/v1 and /anthropic/v1 call (curl: -H '{API_HEADER}: "
             f"{API_VERSION}'). It is the API version this client speaks; this server "
             f"speaks {API_VERSION}",
             {"server_api_version": API_VERSION, "client_api_version": None},

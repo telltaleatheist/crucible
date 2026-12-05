@@ -34,6 +34,7 @@ class Routers:
     public: APIRouter
     private: APIRouter
     openai: APIRouter
+    anthropic: APIRouter
     peer: APIRouter
 
 
