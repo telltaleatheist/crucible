@@ -172,10 +172,12 @@ def test_a_file_on_a_backend_that_pulls_a_whole_repo_is_refused() -> None:
     # On cuda-linux a GGUF file is a llama-server block, so naming vLLM for it is the error.
     with pytest.raises(ManifestError, match="names a GGUF `file`"):
         parse_manifest(text, Path("demo-1b.toml"), "demo-1b")
+    # The Mac runs a GGUF file on llama-server too since 2.0.45 (CRU-8), so naming mlx-lm
+    # for it is refused the same way.
     on_the_mac = text.replace("[backends.cuda-linux]", "[backends.mlx-darwin]").replace(
         'engine = "vllm"', 'engine = "mlx-lm"'
     )
-    with pytest.raises(ManifestError, match="llama-windows block"):
+    with pytest.raises(ManifestError, match="names a GGUF `file`"):
         parse_manifest(on_the_mac, Path("demo-1b.toml"), "demo-1b")
 
 
