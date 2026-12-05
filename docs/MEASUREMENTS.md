@@ -391,6 +391,87 @@ engine is a number the engine stayed inside.
 
 ---
 
+## 2026-12-04/05 — Qwen4-35B-A3B against the 27B and the 9B: speed, batching, decide, context
+
+What these runs decided is in `docs/WHICH-MODEL.md` (Owen, 2026-12-05). Every run here went
+through Crucible (the model loaded by it, with the card and memory accounted for), except where
+a row says "straight to the engine's port": the model was still loaded and held by Crucible,
+and only the requests skipped its door, because 2.0.46 admitted two at a time to any
+llama-server model (fixed on main in 7bfc8d33, `--parallel` is now read like vLLM's flag).
+
+**Hardware and builds.** owens-pc: RTX 3090 Ti 24 GiB, WSL capped at 13 GB until 2026-12-05,
+then 17 GB. owens-mac-studio: M1 Ultra 64 GB. Qwen4 = bartowski IQ4_XS GGUF on llama-server
+b13002 (CUDA on the PC, Metal on the Mac). 9B = `qwen3.5-9b` bf16 on vLLM 0.29. 27B =
+`qwen3.8-27b-4bit` (AWQ) on vLLM 0.29 on the PC; `qwen3.8-27b-8bit` on mlx-lm 0.31.3 on the Mac.
+
+### One request at a time (writing speed)
+
+Streamed chat, 400-token answer, thinking off, temperature 0.7, timed from the first token
+to the last, two runs each (`speed-27b-vs-35b.py`).
+
+| model | PC tok/s | Mac tok/s | load before the first word (PC) |
+|---|---|---|---|
+| qwen4-35b-a3b | **97–98** | **51** (mc dev 1's bench) | ~20 s |
+| qwen3.5-9b | 48.0–48.2 | not measured | ~50–56 s |
+| qwen3.8-27b | 46.3 (4-bit) | 18.8 (8-bit, mc dev 1) | ~60 s |
+
+The 9B is no faster than the 27B on the PC because it runs at bf16 (~18 GB read per token)
+and the 27B at 4-bit (~15 GB): writing is limited by the bytes read per token. Qwen4 reads
+about 3B active parameters a token. Prompt reading, PC: ~3,000 tok/s (3,138 at 82K, 2,966 at
+178K); Mac: 829 tok/s at 9K, ~500 at 900K. The Mac 27B 8-bit read 167 tok/s.
+
+### Many at once (batching)
+
+Cleanup-style chats (~850-token passages, 400-token answers, thinking off), N sent together
+straight to the engine's port (`batch-bench.py`). Qwen4 ran a test form with `--parallel 8`
+or `16` over a 131,072-token context.
+
+| at once | 9B tok/s total | Qwen4 tok/s total | faster |
+|---|---|---|---|
+| 1 | 48 | 98 | Qwen4 2× |
+| 2 | 92 | 139 | Qwen4 1.5× |
+| 4 | 175 | 190 | Qwen4, slightly |
+| 16 | **527** (12.1 s for the batch) | 290 with 16 slots (22.1 s); 238 with 8 | 9B 1.8× |
+
+vLLM's batched kernels spread the dense 9B's weight reads over the batch (11× from 1 to 16);
+Qwen4's per-token expert routing touches more of the model as the batch grows, llama.cpp's
+batched kernels are less tuned, and its n-gram table is looked up on the CPU per token (3×
+from 1 to 16). **Not measured:** the 27B batched; Qwen4 at 8 at once against the 27B.
+
+### Decide (one-forward-pass answers)
+
+Triage-style load through `POST /v1/decide` (`decide-bench.py`): 20 requests, 2 in flight,
+each one ~1,500-token passage and 12 yes/no questions (as BookForge's cleanup triage sends).
+Crucible 2.0.46, so Qwen4 got 2 questions at a time and runs one slot.
+
+| model | questions/s | per request | label mass median | below 0.9 |
+|---|---|---|---|---|
+| **qwen3.5-9b** | **11.3** | 1.06 s | 0.999 | 0 of 240 |
+| qwen4-35b-a3b | 3.5 | 3.40 s | 1.000 | 1 of 240 (0.887) |
+| qwen3.8-27b-4bit | 2.2 | 5.47 s | 0.985 | 0 of 240 |
+
+A decide question writes almost nothing; it is prompt reading, which costs compute per active
+parameter, so the 27B is last despite vLLM's batching, and the 9B wins on both counts. Qwen4
+answers its questions one after another, each restoring its recurrent state. **Not measured:**
+Qwen4 decide with 16 slots on 2.0.47.
+
+### Long context (recall)
+
+Three facts placed at 10, 50 and 90 % of a generated log, asked for at the end
+(`needle*.py`).
+
+| machine, form | context | read | recall | writing at depth | memory |
+|---|---|---|---|---|---|
+| PC, all on the card, q4_0 KV | 177,719 tokens | 2,966 tok/s | 3/3 | 42.6 tok/s | 22.2 GB card peak |
+| PC, 8 layers' experts in RAM (`--n-cpu-moe 8`), q4_0 KV, -c 512000 | 452,744 | 596 tok/s (12.8 min) | 3/3 | 22.3 tok/s | 23.4 GB card; WSL ≥14.4 GB available |
+| Mac, q8_0 KV, -c 1048576 | 916,434 | 498 tok/s (30.7 min) | 3/3 | 19.2 tok/s | 40.5 GB wired; pressure "warn", 13 % free at worst |
+
+The PC at 500K costs half its writing speed (49 tok/s short) and four-fifths of its reading
+speed; it is not a shipped form. A non-streamed request whose prompt took over 900 s died at
+Crucible's proxy read timeout (removed for local engines in 2.0.46).
+
+---
+
 ## What is still unmeasured
 
 | what | where it bites | why not yet |

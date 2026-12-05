@@ -21,6 +21,8 @@ independent desktop control. A Mac or a rented box is an engine with
 no orchestrator. Apps always hold ONE address per machine and it is the engine's. See
 `docs/internals/host-and-platform.md`.
 
+Which model to ask for, for which work, measured: `docs/WHICH-MODEL.md`.
+
 See `docs/DESIGN.md` for the architecture and `docs/internals/` for the rules each part of
 the code keeps; the phase plans that built it are in `docs/history/` and are not maintained.
 An app that wants a Crucible on *this* machine uses `sdk/bootstrap/` (`@crucible/bootstrap`, `docs/internals/bootstrap.md`): detect the host, install the server, make sure its service is running, read its config, ask its health — never a child process.
