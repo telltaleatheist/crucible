@@ -291,7 +291,7 @@ def test_an_unknown_model_id_names_what_is_shipped(tmp_path: Path) -> None:
 
 SHIPPED = [
     "dots-ocr", "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
-    "qwen3.5-9b", "qwen3.8-27b-4bit", "qwen3.8-27b-8bit",
+    "qwen3.5-9b", "qwen3.8-27b-4bit", "qwen3.8-27b-8bit", "qwen4-35b-a3b",
 ]
 ALIASES = ["qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl"]
 
@@ -307,6 +307,7 @@ CONTEXTS = {
     "qwen3.5-0.8b": 8192,
     "qwen3.8-27b-8bit": 12288,
     "qwen3.8-27b-4bit": 98304,
+    "qwen4-35b-a3b": 204800,
 }
 
 BACKENDS = {
@@ -325,6 +326,9 @@ BACKENDS = {
     "qwen3.5-0.8b": ["cuda-linux", "llama-windows", "mlx-darwin"],
     "qwen3.8-27b-8bit": ["mlx-darwin"],
     "qwen3.8-27b-4bit": ["cuda-linux", "llama-windows", "mlx-darwin"],
+    # The PC's card only, on llama-server b13002: vLLM 0.29 does not know the release and the
+    # Mac cannot run a GGUF yet (CRU-7).
+    "qwen4-35b-a3b": ["cuda-linux"],
 }
 
 BACKEND_CONTEXTS = {
