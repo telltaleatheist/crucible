@@ -162,6 +162,11 @@ ANTHROPIC_MODEL=qwen4-35b-a3b
   and an `<upstream>/<id>` model `messages_upstream_not_served`, before anything waits.
 - **It waits like a chat.** The line, the load, the in-flight slot and the settlement after are
   the chat door's (`take_a_turn` kind `chat`); `"queue"` is read and taken off as there.
+- **It keeps its model warm.** After each request the model stays on the card for 15 minutes
+  (`MESSAGES_WARM_SECONDS`, `Settlement.keep_warm`): Claude Code's next request comes seconds
+  later, or after a build or test it ran, and a reload between turns is half a minute (27 s for
+  Qwen4 on owens-pc). The hold holds nothing while anything else waits for the card (a job, a
+  call for another model), and the card is settled when it runs out with no new request.
 - **A count never waits or loads.** Claude Code asks for counts often, and a count is not worth
   a swap or a place behind a running answer: a model that is not resident is `409
   model_not_resident`, and the client estimates.

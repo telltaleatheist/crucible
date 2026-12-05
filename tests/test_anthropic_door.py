@@ -145,3 +145,17 @@ def test_a_count_never_loads_a_model(
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "model_not_resident"
     assert engines == []
+
+
+def test_a_message_keeps_its_model_warm_for_the_next_turn(
+    llm_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+    bside_resident: FakeEngine,  # noqa: F811
+) -> None:
+    response = llm_client.post(MESSAGES, headers=auth, json={"model": MODEL, "messages": HELLO})
+    assert response.status_code == 200, response.text
+    held = llm_client.app.state.settlement.holder()
+    assert held is not None and held.fact == "a warm hold"
+    assert held.details["model"] == MODEL
+    resident = llm_client.app.state.residency.resident
+    assert resident is not None and resident.id == MODEL

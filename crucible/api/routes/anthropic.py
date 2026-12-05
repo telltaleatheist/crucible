@@ -48,6 +48,12 @@ COUNT_TOKENS_PATH = "/v1/messages/count_tokens"
 # The engines that answer the Messages API themselves; the door relays to nothing else.
 MESSAGES_ENGINES: frozenset[str] = frozenset({GGUF_ENGINE})
 
+# How long a model stays on the card after a Messages request, while nothing else waits for it
+# (settle.Settlement.keep_warm). Claude Code's next request follows within seconds, or after a
+# tool it ran (a build, a test run); unloaded between them, every turn would wait for a reload
+# (27 s for Qwen4 on owens-pc). Anything else that waits for the card ends the hold at once.
+MESSAGES_WARM_SECONDS = 900.0
+
 
 def _documented(summary: str) -> dict[str, Any]:
     return {
@@ -254,6 +260,11 @@ async def _relay(
                     act=act, model=resident.model_id, client=client_agent(request),
                     session=session_id,
                 )
+            ctx.settlement.keep_warm(
+                resident.model_id,
+                MESSAGES_WARM_SECONDS,
+                client_agent(request) or "a Messages client",
+            )
     except BaseException:
         if turn is not None:
             inflight.close(turn)

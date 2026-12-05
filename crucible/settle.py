@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
 from .clock import now
@@ -34,6 +34,18 @@ class Held:
 
     def to_dict(self) -> dict[str, Any]:
         return {"fact": self.fact, "who": self.who, "details": self.details}
+
+
+@dataclass(frozen=True)
+class Warm:
+    """A model kept on the card for a while after a call that will likely be followed by
+    another (the Messages door: Claude Code's next turn comes seconds later, and a reload is
+    half a minute). It holds nothing while anything else waits."""
+
+    model: str
+    until: datetime
+    who: str
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,9 @@ class Settlement:
         self._log = log
         self._unheld_since: datetime | None = None
         self._lock = threading.Lock()
+        self._warm: Warm | None = None
+        self._warm_timer: threading.Timer | None = None
+        self._warm_lock = threading.Lock()
 
 
     def holder(self, *, excluding_job: str | None = None) -> Held | None:
@@ -121,7 +136,43 @@ class Settlement:
                 "calls together (crucible/keeptogether.py)",
                 {"waiting": next_on_it, "model": model, "kept_together": True},
             )
-        return None
+        return self._warm_holder()
+
+    def keep_warm(self, model: str, seconds: float, who: str) -> None:
+        """Keep ``model`` on the card for ``seconds`` after this call, unless something
+        else waits for the card; when the time runs out with nothing new, the card is
+        settled. A later call extends it."""
+        until = now() + timedelta(seconds=seconds)
+        with self._warm_lock:
+            self._warm = Warm(model=model, until=until, who=who, seconds=seconds)
+            if self._warm_timer is not None:
+                self._warm_timer.cancel()
+            timer = threading.Timer(
+                seconds + 1.0,
+                self.settle_quietly,
+                args=(f"the warm hold on {model} for {who} ran out",),
+            )
+            timer.daemon = True
+            self._warm_timer = timer
+        timer.start()
+
+    def _warm_holder(self) -> Held | None:
+        warm = self._warm
+        if warm is None or now() >= warm.until:
+            return None
+        resident = self._residency.resident
+        if resident is None or resident.id != warm.model:
+            return None
+        queued = getattr(self._store, "queued", None)
+        if queued is not None and queued(calls=True):
+            return None
+        left = int((warm.until - now()).total_seconds())
+        return Held(
+            "a warm hold",
+            f"{warm.who} asked of {warm.model} recently and its next call is likely near; "
+            f"kept for {left}s more unless anything else waits for the card",
+            {"model": warm.model, "until": warm.until.isoformat(), "seconds": warm.seconds},
+        )
 
 
     def settle(
