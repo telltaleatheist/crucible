@@ -135,7 +135,7 @@ class EmbedModel(_Strict):
     engine: str
     """`llama-server` or `mlx-lm`."""
     engine_build: str
-    """The engine's build: `llama-server-b10970-llg1.7.6-cuda13.0`, `mlx-lm-0.31.3+mlx-0.32.2`."""
+    """The engine's build: `llama-server-b13002-llg1.7.6-cuda13.0`, `mlx-lm-0.31.3+mlx-0.32.2`."""
     scheme: int
     """Crucible's own reading of a vector (rendering, pooling, truncation, normalisation)."""
     fingerprint: str

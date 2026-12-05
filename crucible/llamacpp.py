@@ -29,7 +29,7 @@ LLAMA_CPP_ID = "llama-cpp"
 
 INSTALL_COMMAND = "crucible install llm"
 
-LLAMA_CPP_RELEASE = "b10970"
+LLAMA_CPP_RELEASE = "b13002"
 
 RELEASE_URL = "https://github.com/ggml-org/llama.cpp/releases/download"
 
@@ -63,8 +63,8 @@ class Asset:
 CUDA_ASSETS: tuple[Asset, ...] = (
     Asset(
         name=f"llama-{LLAMA_CPP_RELEASE}-bin-win-cuda-12.4-x64.zip",
-        bytes=254_074_942,
-        sha256="78c878ae30622a9e4be09e3831066454668ca70398114f23bf74ac814e52dad8",
+        bytes=375_603_440,
+        sha256="edbc0052f5fdb4e4c79d65a47a4eccdd0556128d88b4675f16b69e687364eb40",
     ),
     Asset(
         name="cudart-llama-bin-win-cuda-12.4-x64.zip",
@@ -76,8 +76,8 @@ CUDA_ASSETS: tuple[Asset, ...] = (
 CPU_ASSETS: tuple[Asset, ...] = (
     Asset(
         name=f"llama-{LLAMA_CPP_RELEASE}-bin-win-cpu-x64.zip",
-        bytes=18_428_751,
-        sha256="2c6d6516c04e95caa080d8eb917743e71858c73985acbb6739ad61b14e68b298",
+        bytes=25_611_608,
+        sha256="1828900b9eb96130717f720291b344f5936c8c233ed94523dd680af0d8140f23",
     ),
 )
 

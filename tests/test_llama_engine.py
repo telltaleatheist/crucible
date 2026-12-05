@@ -78,25 +78,25 @@ class FakeRelease:
 
 
 def test_the_pin_is_one_constant_and_the_three_published_assets() -> None:
-    assert llamacpp.LLAMA_CPP_RELEASE == "b10970"
+    assert llamacpp.LLAMA_CPP_RELEASE == "b13002"
     cuda = {asset.name: asset for asset in llamacpp.CUDA_ASSETS}
     assert set(cuda) == {
-        "llama-b10970-bin-win-cuda-12.4-x64.zip",
+        "llama-b13002-bin-win-cuda-12.4-x64.zip",
         "cudart-llama-bin-win-cuda-12.4-x64.zip",
     }
-    assert cuda["llama-b10970-bin-win-cuda-12.4-x64.zip"].bytes == 254_074_942
-    assert cuda["llama-b10970-bin-win-cuda-12.4-x64.zip"].sha256 == (
-        "78c878ae30622a9e4be09e3831066454668ca70398114f23bf74ac814e52dad8"
+    assert cuda["llama-b13002-bin-win-cuda-12.4-x64.zip"].bytes == 375_603_440
+    assert cuda["llama-b13002-bin-win-cuda-12.4-x64.zip"].sha256 == (
+        "edbc0052f5fdb4e4c79d65a47a4eccdd0556128d88b4675f16b69e687364eb40"
     )
     assert cuda["cudart-llama-bin-win-cuda-12.4-x64.zip"].bytes == 391_443_627
     assert cuda["cudart-llama-bin-win-cuda-12.4-x64.zip"].sha256 == (
         "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
     )
     (cpu,) = llamacpp.CPU_ASSETS
-    assert cpu.name == "llama-b10970-bin-win-cpu-x64.zip"
-    assert cpu.bytes == 18_428_751
+    assert cpu.name == "llama-b13002-bin-win-cpu-x64.zip"
+    assert cpu.bytes == 25_611_608
     assert cpu.sha256 == (
-        "2c6d6516c04e95caa080d8eb917743e71858c73985acbb6739ad61b14e68b298"
+        "1828900b9eb96130717f720291b344f5936c8c233ed94523dd680af0d8140f23"
     )
 
 
@@ -105,7 +105,7 @@ def test_an_nvidia_machine_takes_two_assets_and_a_cardless_one_takes_the_cpu_bui
     assert llamacpp.build_for("cpu") == llamacpp.CPU_BUILD
     assert len(llamacpp.assets_for(llamacpp.CUDA_BUILD)) == 2
     assert len(llamacpp.assets_for(llamacpp.CPU_BUILD)) == 1
-    assert llamacpp.expected_bytes(llamacpp.CUDA_BUILD) == 254_074_942 + 391_443_627
+    assert llamacpp.expected_bytes(llamacpp.CUDA_BUILD) == 375_603_440 + 391_443_627
 
 
 def test_a_build_this_server_does_not_know_is_refused_by_name() -> None:

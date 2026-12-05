@@ -33,7 +33,7 @@
 # Prints the archive's path, sha256 and size: the three facts the pin records.
 set -euo pipefail
 
-TAG=b10970
+TAG=b13002
 LLGUIDANCE=v1.7.6
 LLGUIDANCE_COMMIT=0384f3f6aab6cebe8abf9b74db0079b96f5837ef
 PATCH=$(cd "$(dirname "$0")" && pwd)/llama-server-linux.patch
@@ -48,6 +48,9 @@ WHEELS=(
   "nvidia-cuda-cccl==13.0.85"
   "nvidia-cuda-runtime==13.0.96"
   "nvidia-cublas==13.1.1.3"
+  # nvml.h only: ggml-cuda includes it since b13002 and opens libnvidia-ml at run time
+  # (ggml-backend-dl), so nothing of it is linked or shipped.
+  "nvidia-nvml-dev==13.0.87"
 )
 
 WORK=${1:?usage: $0 WORK_DIR}

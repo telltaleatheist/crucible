@@ -703,26 +703,29 @@ LLAMA_SERVER_STAMP_NAME = "llama-server.json"
 # a GGUF load) replaces the binary.
 LLAMA_SERVER_BUILDS: dict[str, ToolBuild] = {
     "linux-x86_64": ToolBuild(
-        version="b10970-llg1.7.6-cuda13.0",
+        version="b13002-llg1.7.6-cuda13.0",
         url=(
             "https://github.com/telltaleatheist/crucible/releases/download/"
-            "tools/llama-server-b10970-llg1.7.6-cuda13.0-linux-x86_64.tar.xz"
+            "tools/llama-server-b13002-llg1.7.6-cuda13.0-linux-x86_64.tar.xz"
         ),
-        sha256="54b277feec6c980f08def703eace61b06c808502f5b5fd60094883403176dd66",
-        bytes=108_209_692,
-        root="llama-server-b10970-llg1.7.6-cuda13.0-linux-x86_64",
+        sha256="da660367044151994fd3c643d1fa370c0a457839fa6f2138c92cab63527cd73b",
+        bytes=148_918_488,
+        root="llama-server-b13002-llg1.7.6-cuda13.0-linux-x86_64",
         provenance=(
-            "built on owens-pc (WSL2 Ubuntu 24.04, gcc 13.3) 2026-10-10 by "
-            "scripts/build-llama-server-linux.sh from ggml-org/llama.cpp b10970 "
-            "(bfdc32183d57f1e35bacf35c47d6311e2028bbbc) with LLAMA_LLGUIDANCE=ON and "
+            "built on owens-pc (WSL2 Ubuntu 24.04, gcc 13.3) 2026-12-04 by "
+            "scripts/build-llama-server-linux.sh from ggml-org/llama.cpp b13002 "
+            "(e339c7d31d5c8eeba9d874277289071a4600c6f3, the first tags with Qwen4: "
+            "ggml-org/llama.cpp#33626) with LLAMA_LLGUIDANCE=ON and "
             "scripts/llama-server-linux.patch: llguidance 1.7.6 "
-            "(0384f3f6aab6cebe8abf9b74db0079b96f5837ef, rustc 1.95.0) in place of b10970's "
-            "1.0.1, and a grammar llguidance will not compile refused instead of sampled "
-            "without it; CUDA 13.0 from PyPI nvidia wheels (nvcc 13.0.88, cudart 13.0.96, "
-            "cuBLAS 13.1.1.3), sm_75/80/86/89/90/120, static llama/ggml, llguidance and "
-            "libstdc++, links libcudart.so.13 and libcublas.so.13 (the llm env's) and "
-            "libcuda.so.1 (the driver's), glibc 2.38+ (the 2.39 symbols are Rust's weak "
-            "pidfd ones); MIT"
+            "(0384f3f6aab6cebe8abf9b74db0079b96f5837ef, rustc 1.95.0) in place of the "
+            "tag's pin, and a grammar llguidance will not compile refused instead of "
+            "sampled without it; CUDA 13.0 from PyPI nvidia wheels (nvcc 13.0.88, cudart "
+            "13.0.96, cuBLAS 13.1.1.3; nvml.h from nvidia-nvml-dev 13.0.87, headers only: "
+            "ggml-cuda opens libnvidia-ml at run time), sm_75/80/86/89/90/120, static "
+            "llama/ggml, llguidance and libstdc++, links libcudart.so.13 and "
+            "libcublas.so.13 (the llm env's) and libcuda.so.1 (the driver's); MIT. "
+            "qwen3.5-4b-bside, qwen3-embedding-8b and qwen3-reranker-8b re-checked on it "
+            "on owens-pc 2026-12-05"
         ),
     ),
 }
@@ -826,7 +829,7 @@ def ensure_llama_server(
         encoding="utf-8",
     )
     # The archive is xz: the binary it unpacks is a third larger than the download
-    # (b10970-llg1.7.6: 108,209,692 B fetched, 143,975,336 B placed), so both are said.
+    # (b13002-llg1.7.6: 148,918,488 B fetched, 191,321,400 B placed), so both are said.
     return (
         f"llama-server: {build.version} placed at {target} "
         f"({target.stat().st_size / 1e6:.1f} MB unpacked from a "

@@ -445,7 +445,7 @@ def test_the_fingerprint_names_everything_that_changes_a_float(
     resident = _resident()
     identity = embed.identity(resident, load_manifest(EMBED), "cuda-linux")
     assert identity.file == "qwen3-embedding-8b-bf16.gguf" and identity.bits == 16
-    assert identity.engine_build.startswith("llama-server-b10970")
+    assert identity.engine_build.startswith("llama-server-b13002")
     assert identity.fingerprint == (
         f"{EMBED}@{resident.revision[:12]}:qwen3-embedding-8b-bf16.gguf:"
         f"{identity.engine_build}:e{embed.EMBED_SCHEME}"
