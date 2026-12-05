@@ -73,12 +73,25 @@ def test_a_hold_on_another_model_holds_nothing() -> None:
     assert settlement.holder() is None
 
 
-def test_the_card_is_settled_when_the_hold_runs_out() -> None:
+def test_a_hold_that_has_run_out_is_settled_by_the_sweep_and_forgotten() -> None:
     settlement, residency, _ = _settlement()
-    settlement.keep_warm("m", 0.05, "claude-cli")
-    import time
-
-    deadline = time.monotonic() + 5
-    while residency.unloaded == [] and time.monotonic() < deadline:
-        time.sleep(0.05)
+    settlement.keep_warm("m", 0.0, "claude-cli")
+    assert settlement.warm_ran_out() is not None
+    assert settlement.settle_ran_out() is not None
     assert residency.unloaded == ["m"]
+    assert settlement.warm_ran_out() is None
+
+
+def test_a_hold_still_running_is_not_settled_by_the_sweep() -> None:
+    settlement, residency, _ = _settlement()
+    settlement.keep_warm("m", 60, "claude-cli")
+    assert settlement.warm_ran_out() is None
+    assert settlement.settle_ran_out() is None
+    assert residency.unloaded == []
+
+
+def test_a_hold_whose_model_left_the_card_is_forgotten() -> None:
+    settlement, residency, _ = _settlement()
+    settlement.keep_warm("m", 0.0, "claude-cli")
+    residency.resident = None
+    assert settlement.warm_ran_out() is None

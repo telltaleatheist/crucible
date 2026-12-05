@@ -415,6 +415,35 @@ def _look_up_unresolved_voice_tags(home: Path) -> None:
     threading.Thread(target=look_up, name="crucible-voice-tags", daemon=True).start()
 
 
+# How often the server looks for a warm hold that has run out (settle.Settlement.keep_warm,
+# the Messages door's): a model is cleared at most this long after its hold ends.
+WARM_SWEEP_SECONDS = 30.0
+
+
+async def _sweep_warm_holds(settlement: Settlement, every: Callable[[], float]) -> None:
+    """Clear the card for a warm hold that has run out, from the event loop through
+    asyncio.to_thread: the path every chat's settlement takes (proxy.settle_after_chat).
+    It sleeps until the current hold ends (woken when one is set or extended), and at most
+    ``every`` seconds otherwise."""
+    loop = asyncio.get_running_loop()
+    woken = asyncio.Event()
+    settlement.on_warm = lambda: loop.call_soon_threadsafe(woken.set)
+    while True:
+        left = settlement.warm_ends_in()
+        wait = every() if left is None else min(every(), left + 0.05)
+        try:
+            await asyncio.wait_for(woken.wait(), timeout=wait)
+        except asyncio.TimeoutError:
+            pass
+        woken.clear()
+        if settlement.warm_ran_out() is None:
+            continue
+        try:
+            await asyncio.to_thread(settlement.settle_ran_out)
+        except Exception as exc:  # the sweep must outlive any one failure
+            _say(f"could not end a warm hold: {type(exc).__name__}: {exc}")
+
+
 def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -433,9 +462,17 @@ def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
         if app.state.config.enable_tts:
             _look_up_unresolved_voice_tags(app.state.config.home)
         app.state.http = _proxy_client()
+        warm_sweep = asyncio.create_task(
+            _sweep_warm_holds(
+                app.state.settlement,
+                lambda: getattr(app.state, "warm_sweep_seconds", WARM_SWEEP_SECONDS),
+            ),
+            name="crucible-warm-sweep",
+        )
         try:
             yield
         finally:
+            warm_sweep.cancel()
             file_cache.stop()
             watch.stop()
             events.stop("the server is shutting down")

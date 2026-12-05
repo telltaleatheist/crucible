@@ -96,8 +96,9 @@ class Settlement:
         self._unheld_since: datetime | None = None
         self._lock = threading.Lock()
         self._warm: Warm | None = None
-        self._warm_timer: threading.Timer | None = None
         self._warm_lock = threading.Lock()
+        # Told when a hold is set or extended, so the server's sweep sleeps until it ends.
+        self.on_warm: Callable[[], None] = lambda: None
 
 
     def holder(self, *, excluding_job: str | None = None) -> Held | None:
@@ -140,21 +141,54 @@ class Settlement:
 
     def keep_warm(self, model: str, seconds: float, who: str) -> None:
         """Keep ``model`` on the card for ``seconds`` after this call, unless something
-        else waits for the card; when the time runs out with nothing new, the card is
-        settled. A later call extends it."""
+        else waits for the card. A later call extends it. Nothing here ends it: the
+        server's sweep (``warm_ran_out``, then ``settle``, from the event loop through
+        ``asyncio.to_thread`` like every chat's settlement) clears the card once it has run
+        out. A ``threading.Timer`` did that in 2.0.44 and on owens-pc never did: Qwen4 stayed
+        on the card from 01:41 to 10:49 on 2026-12-05."""
         until = now() + timedelta(seconds=seconds)
         with self._warm_lock:
             self._warm = Warm(model=model, until=until, who=who, seconds=seconds)
-            if self._warm_timer is not None:
-                self._warm_timer.cancel()
-            timer = threading.Timer(
-                seconds + 1.0,
-                self.settle_quietly,
-                args=(f"the warm hold on {model} for {who} ran out",),
-            )
-            timer.daemon = True
-            self._warm_timer = timer
-        timer.start()
+        self.on_warm()
+
+    def warm_ends_in(self) -> float | None:
+        """Seconds until the current warm hold runs out (0 when it already has); None when
+        there is none."""
+        warm = self._warm
+        if warm is None:
+            return None
+        return max(0.0, (warm.until - now()).total_seconds())
+
+    def warm_ran_out(self) -> Warm | None:
+        """The warm hold that has run out while its model is still the resident one: the
+        sweep settles the card for it. None while it runs, or when there is none, or when
+        its model has already left the card (then it is forgotten)."""
+        with self._warm_lock:
+            warm = self._warm
+            if warm is None:
+                return None
+            resident = self._residency.resident
+            if resident is None or resident.id != warm.model:
+                self._warm = None
+                return None
+            if now() < warm.until:
+                return None
+            return warm
+
+    def settle_ran_out(self) -> Settled | None:
+        """Settle the card for a warm hold that has run out (the server's sweep calls this
+        through ``asyncio.to_thread``). The hold is forgotten once its model is off the
+        card; while something else still holds the card it is kept, and the next sweep
+        tries again."""
+        warm = self.warm_ran_out()
+        if warm is None:
+            return None
+        settled = self.settle_quietly(f"the warm hold on {warm.model} for {warm.who} ran out")
+        with self._warm_lock:
+            resident = self._residency.resident
+            if self._warm is warm and (resident is None or resident.id != warm.model):
+                self._warm = None
+        return settled
 
     def _warm_holder(self) -> Held | None:
         warm = self._warm
