@@ -208,6 +208,17 @@ different operator has a different list.
 
 ## Tests (`tests.sh`)
 
+**Releases and deploys run no test suite** (Owen, 2026-12-05, after a release spent about 2.5 of
+its 3 hours in tests: *"this is a small program that i and my wife use. nothing more. it doesnt
+need 900 tests that take 3 hours to run every time we release. sure, we can run them in parallel i
+guess. if the tests are going to take more than 10 minutes to run total then stop running them.
+we dont need all these tests. keep them there, stop running them on deploys."*). The tests stay
+in the repo. Before a cut, run at most the specific test files for the code just written, never
+more than 10 minutes in total, and never `--all`. `tests.sh`'s selection below can pick half the
+suite when a core module changes, so it is not a pre-release step. A release is proven by live
+smoke checks on the machines (`deploy.sh`, then the real request through Crucible).
+`pytest-xdist` is not installed; if tests are run at length, run them in parallel.
+
 Owen, 2026-09-18: *"If we change crucible's handshake logic, we don't need to re-run the GPU
 test. We can test the handshake logic we just built and assume the GPU works since it did last
 time we changed anything."*
