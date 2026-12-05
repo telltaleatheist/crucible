@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- A llama-server model now takes as many requests at once as it was started with (`--parallel N`), as vLLM's and mlx-lm's already did from their own flags. Before, Crucible sent every llama-server model two requests at a time whatever its slots, so a model started with more slots never batched. Found measuring batching on owens-pc, 2026-12-05: sent straight to its port, Qwen4 with 16 slots wrote 290 tokens/s across 16 cleanup requests (22.1 s), against 527 for the 9B on vLLM (12.1 s); at 4 at once Qwen4 led (190 against 175), at 2 by half again (139 against 92). Every shipped llama-server model still runs one slot, so nothing changes for them today. `[llm.concurrency]` can now lower a llama-server model's slots too.
+
 ## 2.0.46 — 2026-12-05
 
 - A chat or Messages request that is not streamed no longer fails while the model is still reading a long prompt. Crucible waited at most 900 s for a local engine's first byte; on the Mac on 2026-12-05 Qwen4 was 546,816 tokens (60 %) into reading a 900K-token prompt when that limit cut the request off with a 502 and the engine dropped the work. A local engine's whole answer is now waited for as long as it takes, as a streamed one always was; the caller hanging up still ends it. Found by the main session reading the Mac's engine log.

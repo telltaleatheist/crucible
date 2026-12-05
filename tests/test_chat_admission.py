@@ -301,7 +301,15 @@ def test_llama_server_admits_its_one_slot_plus_one_waiting() -> None:
     assert basis is not None and "--parallel 1" in basis
 
 
-def test_every_llama_server_block_says_the_parallel_the_class_states() -> None:
+def test_llama_server_admits_every_slot_it_was_started_with() -> None:
+    """Before 2.0.47 llama-server's width was the constant 1: a block started with 16 slots
+    was still sent two requests at a time and never batched."""
+    limit, basis = chat_admission("llama-server", ("--parallel", "16"))
+    assert limit == 17
+    assert basis is not None and "--parallel 16" in basis
+
+
+def test_every_llama_server_block_states_its_parallel() -> None:
     from crucible.manifests import load_all_manifests
 
     blocks = [
@@ -314,11 +322,11 @@ def test_every_llama_server_block_says_the_parallel_the_class_states() -> None:
     assert {"llama-windows]", "cuda-linux]"} <= kinds, (
         "a backend that runs llama-server has no block to check; the test would prove nothing"
     )
-    stated = ENGINES["llama-server"].chat_concurrency
+    assert ENGINES["llama-server"].chat_concurrency_flag == "--parallel"
     for name, block in blocks:
         args = list(block.engine_args)
         assert "--parallel" in args, f"{name}: a llama-server block states no --parallel"
-        assert args[args.index("--parallel") + 1] == str(stated), name
+        assert int(args[args.index("--parallel") + 1]) >= 1, name
 
 
 def test_each_engine_states_whether_it_serves_a_decision() -> None:

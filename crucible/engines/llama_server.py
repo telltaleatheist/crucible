@@ -82,11 +82,16 @@ def fatal_reason(line: str) -> tuple[str, str] | None:
 class LlamaServerEngine(SubprocessEngine):
     name = ENGINE_NAME
 
-    chat_concurrency = 1
+    # The width is the block's --parallel, as vLLM's is its --max-num-seqs. Until 2.0.47 it
+    # was the constant 1 (every block then ran --parallel 1), so a block started with more
+    # slots was still sent two requests at a time and never batched (owens-pc, 2026-12-05:
+    # Qwen4 with --parallel 16 wrote 290 tok/s across 16 requests sent straight to its port).
+    chat_concurrency_flag = "--parallel"
     chat_concurrency_basis = (
-        "llama-server is started with --parallel 1 (every llama-server block's "
-        "engine_args, on llama-windows and on cuda-linux): one slot generates and "
-        "the rest queue inside the server"
+        "llama-server runs --parallel N slots (b13002 tools/server): N requests are "
+        "decoded together in one batch and the rest queue inside the server. The "
+        "context it is started with (-c) is split across the slots unless --kv-unified, "
+        "so a block that raises --parallel states its context for all of them"
     )
 
     reasoning_field = "reasoning_content"
