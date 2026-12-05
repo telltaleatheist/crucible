@@ -81,6 +81,10 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/embed` | Unit-length vectors for a list of texts, each answer naming exactly what wrote them (`model.fingerprint`). |
 | `GET /v1/events` | Every change on this server as one SSE stream, so an app need not poll: a `snapshot` first, then one event per change (jobs, the queue, queue sessions, the card, chats in flight, tasks, settings, the server stopping). |
 | `GET /v1/health` | Is this process alive, in one cheap read: `status` (`ok`, `busy` running a job, `warming` loading a model), the queue depth and what is resident. |
+| `GET /v1/holds` | The live leases, oldest first. |
+| `POST /v1/holds` | Open a lease on a model's residency. |
+| `POST /v1/holds/{hold_id}` | Renew a lease for another `ttl_s`. |
+| `DELETE /v1/holds/{hold_id}` | Release a lease. |
 | `GET /v1/info` | Who this server is, what it runs on, what it serves, and the few fixed tables (terminal states, voice sources, service commands) a console shows. |
 | `POST /v1/jobs` | Admit one job, or refuse by name. |
 | `GET /v1/jobs/{job_id}` | One job's state: `status`, `progress`, `message`, its artifacts and, when it ended, its result or its error. |
@@ -1549,6 +1553,54 @@ Unit-length vectors for a list of texts, each answer naming exactly what wrote t
 | `embeddings` | array of array of number or array of string | yes | — | Unit-length vectors (float arrays, or base64 strings by `encoding_format`). |
 | `tokens` | EmbedTokens | yes | — |  |
 | `timing_ms` | EmbedTiming | yes | — |  |
+
+### `GET /v1/holds`
+
+The live leases, oldest first.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
+
+### `POST /v1/holds`
+
+Open a lease on a model's residency. While any live lease names the resident model, the card is not cleared for it after its calls, as it otherwise is; it still gives way at once to anything else waiting for the card or memory (a job, a chat or a queue session for another model). The lease ends when released (DELETE), when it is not renewed (POST /v1/holds/{hold_id}) within `ttl_s`, or when an unload-model job for its model is submitted, which is the way down a user's "unload" button uses: POST /v1/jobs {"type": "unload-model", "model": "<id>"}. When the last lease ends and nothing else holds the card, the model is unloaded.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `model` | string | yes | — | The Crucible model id to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
+| `client` | string or null | no | — | Who holds it, as shown in /v1/activity and in why the card is held; defaults to the caller's client name. |
+| `ttl_s` | number | no | `180.0` | Seconds the lease lives without a renewal (10 to 3600, default 180). Renew well inside it (the launchers renew every 60 s); a client that dies stops renewing, and the lease lapses. |
+
+*Answers:* `201`, `422` HTTPValidationError
+
+### `POST /v1/holds/{hold_id}`
+
+Renew a lease for another `ttl_s`. A lease that already ended answers 404 `hold_not_found`; open a new one.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `hold_id` | path | yes | string |  |
+
+*Answers:* `200`, `422` HTTPValidationError
+
+### `DELETE /v1/holds/{hold_id}`
+
+Release a lease. When it was the last one on its model and nothing else holds the card, the model is unloaded now.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `hold_id` | path | yes | string |  |
+
+*Answers:* `200`, `422` HTTPValidationError
 
 ### `POST /v1/rerank`
 
@@ -3065,6 +3117,14 @@ One request to the engine, timed by Crucible.
 | field | type | required | default | what it is |
 | --- | --- | --- | --- | --- |
 | `detail` | array of ValidationError | no | — |  |
+
+### `HoldCreate`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `model` | string | yes | — | The Crucible model id to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
+| `client` | string or null | no | — | Who holds it, as shown in /v1/activity and in why the card is held; defaults to the caller's client name. |
+| `ttl_s` | number | no | `180.0` | Seconds the lease lives without a renewal (10 to 3600, default 180). Renew well inside it (the launchers renew every 60 s); a client that dies stops renewing, and the lease lapses. |
 
 ### `HoldRequest`
 

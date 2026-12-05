@@ -59,6 +59,7 @@ from .routes import (
     capability,
     decide,
     embed,
+    holds,
     info,
     jobs,
     openai,
@@ -93,6 +94,7 @@ ROUTE_MODULES = (
     event_routes,
     session_routes,
     queue_routes,
+    holds,
     voices,
     tts_stream,
     jobs,
@@ -415,33 +417,36 @@ def _look_up_unresolved_voice_tags(home: Path) -> None:
     threading.Thread(target=look_up, name="crucible-voice-tags", daemon=True).start()
 
 
-# How often the server looks for a warm hold that has run out (settle.Settlement.keep_warm,
-# the Messages door's): a model is cleared at most this long after its hold ends.
-WARM_SWEEP_SECONDS = 30.0
+# The longest the server sleeps between looks for a lapsed lease (POST /v1/holds); it is woken
+# when a lease opens, renews or ends, and otherwise sleeps until the next one is due.
+LEASE_SWEEP_SECONDS = 30.0
 
 
-async def _sweep_warm_holds(settlement: Settlement, every: Callable[[], float]) -> None:
-    """Clear the card for a warm hold that has run out, from the event loop through
-    asyncio.to_thread: the path every chat's settlement takes (proxy.settle_after_chat).
-    It sleeps until the current hold ends (woken when one is set or extended), and at most
-    ``every`` seconds otherwise."""
+async def _sweep_leases(settlement: Settlement, every: Callable[[], float]) -> None:
+    """End leases not renewed in time and settle the card for them, from the event loop through
+    asyncio.to_thread: the path every chat's settlement takes (proxy.settle_after_chat). A
+    threading.Timer did this for 2.0.44's warm hold and on owens-pc never did."""
     loop = asyncio.get_running_loop()
     woken = asyncio.Event()
-    settlement.on_warm = lambda: loop.call_soon_threadsafe(woken.set)
+    settlement.on_lease = lambda: loop.call_soon_threadsafe(woken.set)
     while True:
-        left = settlement.warm_ends_in()
-        wait = every() if left is None else min(every(), left + 0.05)
+        due = settlement.next_lease_due_in()
+        wait = every() if due is None else min(every(), due + 0.05)
         try:
             await asyncio.wait_for(woken.wait(), timeout=wait)
         except asyncio.TimeoutError:
             pass
         woken.clear()
-        if settlement.warm_ran_out() is None:
+        lapsed = settlement.lapsed_leases()
+        if not lapsed:
             continue
+        who = ", ".join(sorted({lease.client or lease.id for lease in lapsed}))
         try:
-            await asyncio.to_thread(settlement.settle_ran_out)
+            await asyncio.to_thread(
+                settlement.settle_quietly, f"the lease of {who} was not renewed"
+            )
         except Exception as exc:  # the sweep must outlive any one failure
-            _say(f"could not end a warm hold: {type(exc).__name__}: {exc}")
+            _say(f"could not settle after a lapsed lease: {type(exc).__name__}: {exc}")
 
 
 def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
@@ -462,17 +467,17 @@ def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
         if app.state.config.enable_tts:
             _look_up_unresolved_voice_tags(app.state.config.home)
         app.state.http = _proxy_client()
-        warm_sweep = asyncio.create_task(
-            _sweep_warm_holds(
+        lease_sweep = asyncio.create_task(
+            _sweep_leases(
                 app.state.settlement,
-                lambda: getattr(app.state, "warm_sweep_seconds", WARM_SWEEP_SECONDS),
+                lambda: getattr(app.state, "lease_sweep_seconds", LEASE_SWEEP_SECONDS),
             ),
-            name="crucible-warm-sweep",
+            name="crucible-lease-sweep",
         )
         try:
             yield
         finally:
-            warm_sweep.cancel()
+            lease_sweep.cancel()
             file_cache.stop()
             watch.stop()
             events.stop("the server is shutting down")

@@ -162,11 +162,9 @@ ANTHROPIC_MODEL=qwen4-35b-a3b
   and an `<upstream>/<id>` model `messages_upstream_not_served`, before anything waits.
 - **It waits like a chat.** The line, the load, the in-flight slot and the settlement after are
   the chat door's (`take_a_turn` kind `chat`); `"queue"` is read and taken off as there.
-- **It keeps its model warm.** After each request the model stays on the card for 15 minutes
-  (`MESSAGES_WARM_SECONDS`, `Settlement.keep_warm`): Claude Code's next request comes seconds
-  later, or after a build or test it ran, and a reload between turns is half a minute (27 s for
-  Qwen4 on owens-pc). The hold holds nothing while anything else waits for the card (a job, a
-  call for another model), and the card is settled when it runs out with no new request.
+- **It holds nothing by itself.** A Messages request settles the card like a chat. Claude Code
+  keeps its model between turns with a residency lease (below), which the `claude-qwen`
+  launchers open for the life of the window.
 - **A count never waits or loads.** Claude Code asks for counts often, and a count is not worth
   a swap or a place behind a running answer: a model that is not resident is `409
   model_not_resident`, and the client estimates.
@@ -174,6 +172,34 @@ ANTHROPIC_MODEL=qwen4-35b-a3b
   work (its safety check runs at Anthropic), `ENABLE_TOOL_SEARCH=false` (deferred tools send
   `tool_reference` content parts most chat templates reject), and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
   set to the model's served context so it compacts in time.
+
+## Residency leases (`api/routes/holds.py`, `settle.Settlement`)
+
+Owen, 2026-12-05: "itll sit on 22 gb until the user unloads it in crucible OR until that claude
+window comes down. or until it finishes its task in bookforge. the goal is to never have a stray
+model sitting in memory unless its intended by the user", and "if the calling program closes then
+it should bring the model down".
+
+- `POST /v1/holds {"model", "client"?, "ttl_s"?}` (ttl 10–3600 s, default 180) opens a lease and
+  answers its `hold_id`; `POST /v1/holds/{id}` renews it for another `ttl_s` (404
+  `hold_not_found` once it ended: open a new one); `DELETE /v1/holds/{id}` releases it;
+  `GET /v1/holds` lists them. The model need not be resident yet: a lease holds it whenever it is.
+- **What a lease does.** While any live lease names the resident model, `Settlement.holder()`
+  answers "a lease", so the card is not cleared after its calls. It still gives way at once to
+  anything waiting for the card or memory (`store.queued(calls=True)`: a job, a chat or a queue
+  session for another model).
+- **How it ends.** Released (the card is settled at once if nothing else holds it); not renewed
+  within `ttl_s` (the client closed or crashed: the event-loop sweep in `api/app.py`,
+  `_sweep_leases`, drops it and settles through `asyncio.to_thread`); or an `unload-model` job for
+  its model is submitted, which ends every lease on it first (`routes/jobs.py`). That job is the
+  way down for an app's "unload" button: `POST /v1/jobs {"type": "unload-model", "model": "<id>"}`
+  (`crucible api job submit --type unload-model --model <id>`).
+- **Why the sweep is not a timer thread.** 2.0.44 ended a time-limited warm hold with a
+  `threading.Timer`; on owens-pc it never cleared the card (Qwen4 sat on it from 01:41 to 10:49).
+  Settling from the event loop through `asyncio.to_thread` is the path every chat's settlement
+  takes in production.
+- Clients: the SDK's `holdModel` (renews in the background, unref'd), and the `claude-qwen`
+  launchers (renew every 60 s, release on exit; a killed window stops renewing).
 
 ## Upstream forwarding (`api/upstream.py`)
 

@@ -10,6 +10,7 @@ from ...errors import ApiError
 from ...jobs.base import Job, validate_member_name
 from ...jobs.line import DEFAULT_MAX_WAIT_S, MAX_MAX_WAIT_S
 from ...jobs.queue import JobStore
+from ...jobtypes import UNLOAD_MODEL
 from ...queuerequest import max_wait_of
 from ...uploads import store_upload
 from .. import sse
@@ -117,6 +118,10 @@ def register(routers: Routers, ctx: AppContext) -> None:
         everything waiting, waits only behind the session's own jobs, and waits up to
         a day unless its `queue` says otherwise.
         """
+        if body.type == UNLOAD_MODEL.name:
+            # The way down a user asks for ends every lease on the model (POST /v1/holds), so
+            # nothing holds it back on the card (Owen, 2026-12-05).
+            ctx.settlement.end_leases(body.model)
         session = queue_session(request, ctx.sessions)
         queue = max_wait_of(
             body.queue, DEFAULT_MAX_WAIT_S if session is None else MAX_MAX_WAIT_S

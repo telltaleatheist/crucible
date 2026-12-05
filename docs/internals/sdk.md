@@ -239,6 +239,16 @@ The SDK reads the current server's wire and nothing older (docs/INTENT.md,
 - A failed write throws out of the iterator; the first failure is kept, and
   in-flight writes are settled before the error leaves.
 
+## Holds (`holdModel`, `ModelHold`)
+
+`client.holdModel(model, {ttlS?, renewEveryS?, client?})` opens `POST /v1/holds` and answers a
+`ModelHold` that renews every `renewEveryS` (default `ttlS / 3`, between 5 and 60 s) on an
+unref'd `setInterval`, so it never keeps a Node process alive: a process that exits stops
+renewing and the server lets the hold lapse. A renewal answered 404 `hold_not_found` (it lapsed
+while the machine slept, or an `unload-model` ended it) opens a new hold, so the app's intent is
+kept; another failure is kept in `lastError` and tried again next time. `release()` stops the
+timer and deletes the hold (a 404 there is not an error). `renewEveryS` must be below `ttlS`.
+
 ## Pairing
 
 - A `crucible://` line percent-encodes the server name as RFC 3986 userinfo

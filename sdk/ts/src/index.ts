@@ -1,6 +1,7 @@
 export {
   CrucibleClient,
   CrucibleSession,
+  ModelHold,
   engineOf,
   readAlignment,
   readAudioResult,

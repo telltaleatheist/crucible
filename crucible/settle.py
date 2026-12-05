@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sys
 import threading
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -37,15 +38,29 @@ class Held:
 
 
 @dataclass(frozen=True)
-class Warm:
-    """A model kept on the card for a while after a call that will likely be followed by
-    another (the Messages door: Claude Code's next turn comes seconds later, and a reload is
-    half a minute). It holds nothing while anything else waits."""
+class Lease:
+    """A client's claim on a model's residency (POST /v1/holds): while it lives and the model is
+    on the card, the card is held for it, except that it gives way at once to anything else
+    waiting for the card or memory. It ends when released, when it is not renewed within its
+    ``ttl_s``, or when an unload-model job for its model is submitted. Owen, 2026-12-05: "the goal
+    is to never have a stray model sitting in memory unless its intended by the user"."""
 
+    id: str
     model: str
-    until: datetime
-    who: str
-    seconds: float
+    client: str | None
+    ttl_s: float
+    opened: datetime
+    expires: datetime
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "hold_id": self.id,
+            "model": self.model,
+            "client": self.client,
+            "ttl_s": self.ttl_s,
+            "opened_at": self.opened.isoformat(),
+            "expires_at": self.expires.isoformat(),
+        }
 
 
 @dataclass(frozen=True)
@@ -95,10 +110,11 @@ class Settlement:
         self._log = log
         self._unheld_since: datetime | None = None
         self._lock = threading.Lock()
-        self._warm: Warm | None = None
-        self._warm_lock = threading.Lock()
-        # Told when a hold is set or extended, so the server's sweep sleeps until it ends.
-        self.on_warm: Callable[[], None] = lambda: None
+        self._leases: dict[str, Lease] = {}
+        self._lease_lock = threading.Lock()
+        # Told when a lease is opened, renewed or ended, so the server's sweep sleeps until the
+        # next one is due.
+        self.on_lease: Callable[[], None] = lambda: None
 
 
     def holder(self, *, excluding_job: str | None = None) -> Held | None:
@@ -137,77 +153,94 @@ class Settlement:
                 "calls together (crucible/keeptogether.py)",
                 {"waiting": next_on_it, "model": model, "kept_together": True},
             )
-        return self._warm_holder()
+        return self._lease_holder()
 
-    def keep_warm(self, model: str, seconds: float, who: str) -> None:
-        """Keep ``model`` on the card for ``seconds`` after this call, unless something
-        else waits for the card. A later call extends it. Nothing here ends it: the
-        server's sweep (``warm_ran_out``, then ``settle``, from the event loop through
-        ``asyncio.to_thread`` like every chat's settlement) clears the card once it has run
-        out. A ``threading.Timer`` did that in 2.0.44 and on owens-pc never did: Qwen4 stayed
-        on the card from 01:41 to 10:49 on 2026-12-05."""
-        until = now() + timedelta(seconds=seconds)
-        with self._warm_lock:
-            self._warm = Warm(model=model, until=until, who=who, seconds=seconds)
-        self.on_warm()
+    def open_lease(self, model: str, client: str | None, ttl_s: float) -> Lease:
+        at = now()
+        lease = Lease(
+            id=uuid.uuid4().hex, model=model, client=client, ttl_s=ttl_s, opened=at,
+            expires=at + timedelta(seconds=ttl_s),
+        )
+        with self._lease_lock:
+            self._leases[lease.id] = lease
+        self.on_lease()
+        return lease
 
-    def warm_ends_in(self) -> float | None:
-        """Seconds until the current warm hold runs out (0 when it already has); None when
-        there is none."""
-        warm = self._warm
-        if warm is None:
-            return None
-        return max(0.0, (warm.until - now()).total_seconds())
-
-    def warm_ran_out(self) -> Warm | None:
-        """The warm hold that has run out while its model is still the resident one: the
-        sweep settles the card for it. None while it runs, or when there is none, or when
-        its model has already left the card (then it is forgotten)."""
-        with self._warm_lock:
-            warm = self._warm
-            if warm is None:
+    def renew_lease(self, lease_id: str) -> Lease | None:
+        """The lease with a new expiry, or None when it has ended (released, lapsed or ended
+        by an unload): the client opens a new one."""
+        with self._lease_lock:
+            lease = self._leases.get(lease_id)
+            if lease is None or now() >= lease.expires:
+                self._leases.pop(lease_id, None)
                 return None
-            resident = self._residency.resident
-            if resident is None or resident.id != warm.model:
-                self._warm = None
-                return None
-            if now() < warm.until:
-                return None
-            return warm
+            lease = replace(lease, expires=now() + timedelta(seconds=lease.ttl_s))
+            self._leases[lease_id] = lease
+        self.on_lease()
+        return lease
 
-    def settle_ran_out(self) -> Settled | None:
-        """Settle the card for a warm hold that has run out (the server's sweep calls this
-        through ``asyncio.to_thread``). The hold is forgotten once its model is off the
-        card; while something else still holds the card it is kept, and the next sweep
-        tries again."""
-        warm = self.warm_ran_out()
-        if warm is None:
-            return None
-        settled = self.settle_quietly(f"the warm hold on {warm.model} for {warm.who} ran out")
-        with self._warm_lock:
-            resident = self._residency.resident
-            if self._warm is warm and (resident is None or resident.id != warm.model):
-                self._warm = None
-        return settled
+    def release_lease(self, lease_id: str) -> Lease | None:
+        with self._lease_lock:
+            lease = self._leases.pop(lease_id, None)
+        self.on_lease()
+        return lease
 
-    def _warm_holder(self) -> Held | None:
-        warm = self._warm
-        if warm is None or now() >= warm.until:
-            return None
+    def end_leases(self, model: str | None = None) -> list[Lease]:
+        """End every lease on ``model`` (every lease, for None): the unload-model job's way
+        down, which a lease never outlives."""
+        with self._lease_lock:
+            ended = [
+                lease for lease in self._leases.values()
+                if model is None or lease.model == model
+            ]
+            for lease in ended:
+                del self._leases[lease.id]
+        self.on_lease()
+        return ended
+
+    def leases(self) -> list[Lease]:
+        with self._lease_lock:
+            return sorted(self._leases.values(), key=lambda lease: lease.opened)
+
+    def lapsed_leases(self) -> list[Lease]:
+        """Remove and answer the leases not renewed in time."""
+        at = now()
+        with self._lease_lock:
+            lapsed = [lease for lease in self._leases.values() if at >= lease.expires]
+            for lease in lapsed:
+                del self._leases[lease.id]
+        return lapsed
+
+    def next_lease_due_in(self) -> float | None:
+        """Seconds until the next lease would lapse; None with no lease."""
+        with self._lease_lock:
+            if not self._leases:
+                return None
+            soonest = min(lease.expires for lease in self._leases.values())
+        return max(0.0, (soonest - now()).total_seconds())
+
+    def _lease_holder(self) -> Held | None:
         resident = self._residency.resident
-        if resident is None or resident.id != warm.model:
+        if resident is None:
+            return None
+        at = now()
+        with self._lease_lock:
+            live = [
+                lease for lease in self._leases.values()
+                if lease.model == resident.id and at < lease.expires
+            ]
+        if not live:
             return None
         queued = getattr(self._store, "queued", None)
         if queued is not None and queued(calls=True):
             return None
-        left = int((warm.until - now()).total_seconds())
+        who = ", ".join(sorted({lease.client or "a client" for lease in live}))
         return Held(
-            "a warm hold",
-            f"{warm.who} asked of {warm.model} recently and its next call is likely near; "
-            f"kept for {left}s more unless anything else waits for the card",
-            {"model": warm.model, "until": warm.until.isoformat(), "seconds": warm.seconds},
+            "a lease",
+            f"{who} holds {resident.id} ({len(live)} lease(s), POST /v1/holds); it gives way to "
+            "anything else waiting for the card or memory, and an unload-model job ends it",
+            {"model": resident.id, "holds": [lease.id for lease in live]},
         )
-
 
     def settle(
         self, trigger: str, *, excluding_job: str | None = None

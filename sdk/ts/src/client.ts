@@ -693,6 +693,56 @@ export class CrucibleClient {
   }
 
   /**
+   * `POST /v1/holds` — keep `model` on the card while this app works with it, and let it come
+   * down when the app stops. Without a hold, Crucible clears the card after each call; with one,
+   * the model stays between calls until the app calls {@link ModelHold.release}, the app stops
+   * renewing (it closed or crashed: the hold lapses within `ttlS`), or the user unloads it
+   * (`unload-model`, which ends every hold). It always gives way to other work waiting for the
+   * card or memory. Owen, 2026-12-05: "if the calling program closes then it should bring the
+   * model down". The handle renews every `renewEveryS` in the background (an unref'd timer, so
+   * it never keeps a Node process alive) and opens a new hold if the server says this one ended.
+   */
+  async holdModel(
+    model: string,
+    options: { ttlS?: number; renewEveryS?: number; client?: string } = {},
+  ): Promise<ModelHold> {
+    const ttlS = options.ttlS ?? 180;
+    const renewEveryS = options.renewEveryS ?? Math.max(5, Math.min(60, ttlS / 3));
+    if (!(renewEveryS < ttlS)) {
+      throw new CrucibleConfigError('renewEveryS', `must be less than ttlS (${ttlS}), got ${renewEveryS}`);
+    }
+    const open = async (): Promise<string> => {
+      const body = await this.#json('/v1/holds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: requireText(model, 'model'),
+          ttl_s: ttlS,
+          ...(options.client === undefined ? {} : { client: options.client }),
+        }),
+      }, 'holdModel');
+      return str(body, 'hold_id', 'holdModel');
+    };
+    const renew = async (id: string): Promise<boolean> => {
+      try {
+        await this.#json(`/v1/holds/${encodeURIComponent(id)}`, { method: 'POST' }, 'renewHold');
+        return true;
+      } catch (error) {
+        if (error instanceof CrucibleRefused && error.status === 404) return false;
+        throw error;
+      }
+    };
+    const release = async (id: string): Promise<void> => {
+      try {
+        await this.#json(`/v1/holds/${encodeURIComponent(id)}`, { method: 'DELETE' }, 'releaseHold');
+      } catch (error) {
+        if (!(error instanceof CrucibleRefused && error.status === 404)) throw error;
+      }
+    };
+    return new ModelHold(model, await open(), renewEveryS, { open, renew, release });
+  }
+
+  /**
    * `DELETE /v1/queue/sessions/{id}` — close a session this client opened, by its id (reason
    * `client`). For an app that restarted and recorded the id of a session it no longer holds a
    * {@link CrucibleSession} for; a live session closes with its own `close()`. Closing one that
@@ -6684,4 +6734,73 @@ function readTaskProgress(data: Json, where: string): TaskProgressData {
     `${where} is neither a pull's progress ({bytes_done, bytes_total, file}) nor ` +
       "an install's ({line})",
   );
+}
+
+
+/**
+ * A hold on a model's residency (`POST /v1/holds`), from {@link CrucibleClient.holdModel}. It
+ * renews itself in the background until {@link release}; if the app stops, the hold lapses on
+ * the server and the model comes down.
+ */
+export class ModelHold {
+  readonly model: string;
+  #id: string;
+  #timer: ReturnType<typeof setInterval> | null;
+  #released = false;
+  #lastError: unknown = null;
+  readonly #calls: {
+    open: () => Promise<string>;
+    renew: (id: string) => Promise<boolean>;
+    release: (id: string) => Promise<void>;
+  };
+
+  constructor(
+    model: string,
+    id: string,
+    renewEveryS: number,
+    calls: {
+      open: () => Promise<string>;
+      renew: (id: string) => Promise<boolean>;
+      release: (id: string) => Promise<void>;
+    },
+  ) {
+    this.model = model;
+    this.#id = id;
+    this.#calls = calls;
+    this.#timer = setInterval(() => {
+      void this.renew().catch((error: unknown) => {
+        this.#lastError = error;
+      });
+    }, renewEveryS * 1000);
+    const timer = this.#timer as { unref?: () => void };
+    timer.unref?.();
+  }
+
+  /** The current hold's id (it changes if the server ended one and a new one was opened). */
+  get id(): string {
+    return this.#id;
+  }
+
+  /** The last background renewal's failure, or null. The hold is renewed again next time. */
+  get lastError(): unknown {
+    return this.#lastError;
+  }
+
+  /** Renew now; opens a new hold if the server says this one ended. */
+  async renew(): Promise<void> {
+    if (this.#released) return;
+    if (!(await this.#calls.renew(this.#id))) {
+      this.#id = await this.#calls.open();
+    }
+    this.#lastError = null;
+  }
+
+  /** `DELETE /v1/holds/{id}` — let the model come down (unless something else holds it). */
+  async release(): Promise<void> {
+    if (this.#released) return;
+    this.#released = true;
+    if (this.#timer !== null) clearInterval(this.#timer);
+    this.#timer = null;
+    await this.#calls.release(this.#id);
+  }
 }

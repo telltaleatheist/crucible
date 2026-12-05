@@ -516,6 +516,24 @@ the session and the stream with it. The stream's `closed` frame then carries `co
 "session_closed"`, `session_reason` (e.g. `idle`) and `queue_session_id`. Closing the
 stream closes a session that was opened for it, but never one the client opened itself.
 
+## Keep a model while you work, and let it go when you stop
+
+Between calls Crucible clears the card: a model nothing holds is unloaded, so a stray model never
+sits in memory (Owen, 2026-12-05: "the goal is to never have a stray model sitting in memory
+unless its intended by the user"). An app that makes many calls to one model over minutes or
+hours, with gaps between them (Claude Code, a book being cleaned chapter by chapter), holds it
+with a **lease**: `client.holdModel(model)` in the SDK, or `POST /v1/holds` (docs/internals/api.md,
+"Residency leases").
+
+- Open it when the work starts and `release()` it when the work is done.
+- The SDK renews it in the background. If the app closes or crashes, the renewals stop and the
+  lease lapses within its `ttl_s` (default 180 s), and the model comes down: "if the calling
+  program closes then it should bring the model down" (Owen, 2026-12-05).
+- It never blocks anyone: other work waiting for the card or memory takes it, and your next call
+  loads the model again.
+- A user's "unload" button is `POST /v1/jobs {"type": "unload-model", "model": "<id>"}`: it ends
+  every lease on the model and takes it off the card.
+
 ## More than one server
 
 The queue is per server: a session waits in one server's line, and nothing on the server side
