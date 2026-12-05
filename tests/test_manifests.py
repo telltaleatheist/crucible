@@ -326,15 +326,16 @@ BACKENDS = {
     "qwen3.5-0.8b": ["cuda-linux", "llama-windows", "mlx-darwin"],
     "qwen3.8-27b-8bit": ["mlx-darwin"],
     "qwen3.8-27b-4bit": ["cuda-linux", "llama-windows", "mlx-darwin"],
-    # The PC's card only, on llama-server b13002: vLLM 0.29 does not know the release and the
-    # Mac cannot run a GGUF yet (CRU-7).
-    "qwen4-35b-a3b": ["cuda-linux"],
+    # llama-server b13002 on both: vLLM 0.29 does not know the release, and on the Mac the
+    # GGUF runs on llama.cpp's Metal build (CRU-7, CRU-8).
+    "qwen4-35b-a3b": ["cuda-linux", "mlx-darwin"],
 }
 
 BACKEND_CONTEXTS = {
     ("qwen3.8-27b-4bit", "cuda-linux"): 16384,
     ("qwen3.8-27b-4bit", "llama-windows"): 16384,
     ("dots-ocr", "llama-windows"): 16384,
+    ("qwen4-35b-a3b", "mlx-darwin"): 1048576,
 }
 
 

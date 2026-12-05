@@ -18,7 +18,7 @@ from ... import (
     vram,
     weights,
 )
-from ...backend import CUDA_LINUX, LLAMA_WINDOWS
+from ...backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN
 from ...cardfacts import card_for
 from ...cardkinds import KIND_LLM
 from ...classnames import DEFAULT_CHAT_VERB
@@ -114,6 +114,14 @@ def llm_engine_status(
             detail=f"{vllm.detail}; {llama.detail}",
             executable=vllm.executable,
             env=vllm.env,
+        )
+    if backend.kind == MLX_DARWIN and engine == GGUF_ENGINE:
+        found = llamacpp.darwin_engine(config.home)
+        return LlmEngineStatus(
+            installed=found.installed,
+            detail=found.detail,
+            executable=found.executable,
+            env=jobenv.env_dir(config.home, jobenv.llm_env(MLX_DARWIN)),
         )
     if backend.kind == LLAMA_WINDOWS:
         build = llamacpp.build_for(backend.gpu.vendor)

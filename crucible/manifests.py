@@ -62,7 +62,10 @@ def engine_for(backend_kind: str, modalities: "tuple[str, ...] | list[str]") -> 
 # (one GGUF, or a repo) decides it, and the `engine` key has to agree.
 GGUF_ENGINE = "llama-server"
 
-GGUF_BACKENDS: frozenset[str] = frozenset({LLAMA_WINDOWS, CUDA_LINUX})
+# The Mac joined on 2026-12-05 for Qwen4-35B-A3B, which mlx-lm cannot serve from disk the way
+# llama.cpp maps its n-gram table (CRU-8): a block that names a GGUF `file` runs on
+# llama-server there too, and every other Mac block stays mlx-lm or mlx-vlm.
+GGUF_BACKENDS: frozenset[str] = frozenset({LLAMA_WINDOWS, CUDA_LINUX, MLX_DARWIN})
 
 
 def block_engine(

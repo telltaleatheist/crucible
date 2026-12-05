@@ -429,6 +429,37 @@ def cuda_linux_engine(home: Path) -> LinuxEngine:
     )
 
 
+
+def darwin_engine(home: Path) -> LinuxEngine:
+    """llama-server on mlx-darwin: the pinned Metal build and the libraries placed beside it
+    (they load through @loader_path, so nothing is added to the library path). Not installed,
+    with the sentence that says so, until it is placed."""
+    build = hosttools.llama_server_build()
+    server = hosttools.llama_server_path(home)
+    if build is None:
+        return LinuxEngine(
+            installed=False,
+            detail="llama.cpp has no pinned build for this platform",
+            executable=None,
+            library_dirs=(),
+        )
+    if not hosttools.llama_server_placed(home, build):
+        return LinuxEngine(
+            installed=False,
+            detail=(
+                f"llama.cpp {build.version} is not placed at {server} — run "
+                f"`{INSTALL_COMMAND}`, which keeps the env it has and fetches the engine"
+            ),
+            executable=None,
+            library_dirs=(),
+        )
+    return LinuxEngine(
+        installed=True,
+        detail=f"llama.cpp {build.version} at {server} (Metal)",
+        executable=server,
+        library_dirs=(),
+    )
+
 __all__ = [
     "CPU_ASSETS",
     "CPU_BUILD",
@@ -446,6 +477,7 @@ __all__ = [
     "assets_for",
     "build_for",
     "cuda_linux_engine",
+    "darwin_engine",
     "cuda_linux_library_dir",
     "doctor_line",
     "download",

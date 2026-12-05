@@ -406,12 +406,73 @@ def test_llama_server_on_a_whole_repo_is_refused() -> None:
     assert "names no `file`" in str(refused.value)
 
 
-def test_mlx_has_no_gguf_engine() -> None:
-    with pytest.raises(ManifestError):
-        _demo("mlx-darwin", "llama-server", 'file = "Demo-1B-Q8_0.gguf"')
+def test_a_gguf_block_on_the_mac_runs_on_llama_server_and_a_repo_stays_mlx() -> None:
+    spec = _demo("mlx-darwin", "llama-server", 'file = "Demo-1B-Q8_0.gguf"').spec("mlx-darwin")
+    assert spec.engine == GGUF_ENGINE
+    assert block_engine("mlx-darwin", ("text",), gguf=True) == GGUF_ENGINE
+    assert block_engine("mlx-darwin", ("text",), gguf=False) == "mlx-lm"
     with pytest.raises(ManifestError) as refused:
         _demo("mlx-darwin", "mlx-lm", 'file = "Demo-1B-Q8_0.gguf"')
-    assert "belong to a llama-windows block" in str(refused.value)
+    assert "names a GGUF `file`" in str(refused.value)
+
+
+def test_the_mac_build_is_ggml_org_s_on_our_tools_release_with_a_full_digest() -> None:
+    build = hosttools.LLAMA_SERVER_BUILDS["darwin-arm64"]
+    assert build.url.startswith(TOOLS_RELEASE) and build.url.endswith(".tar.xz")
+    assert re.fullmatch(r"[0-9a-f]{64}", build.sha256)
+    assert build.root == build.url.rsplit("/", 1)[-1].removesuffix(".tar.xz")
+    assert llamacpp.LLAMA_CPP_RELEASE in build.version, "one llama.cpp across Crucible"
+    assert "ggml-org" in build.provenance
+
+
+def test_the_mac_engine_is_placed_with_the_libraries_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import tarfile as tarlib
+
+    root = "llama-server-test-metal-darwin-arm64"
+    blob = io.BytesIO()
+    with tarlib.open(fileobj=blob, mode="w:xz") as bundle:
+        for name, body in (
+            ("bin/llama-server", b"the server"),
+            ("bin/libllama.1.dylib", b"a library"),
+            ("bin/libggml-metal.1.dylib", b"the metal library"),
+            ("LICENSE", b"MIT"),
+        ):
+            info = tarlib.TarInfo(f"{root}/{name}")
+            info.size = len(body)
+            bundle.addfile(info, io.BytesIO(body))
+    data = blob.getvalue()
+    import hashlib
+
+    build = hosttools.ToolBuild(
+        version="b0-metal", url=TOOLS_RELEASE + root + ".tar.xz",
+        sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), root=root,
+        provenance="test",
+    )
+    monkeypatch.setattr(hosttools, "LLAMA_SERVER_BUILDS", {"darwin-arm64": build})
+    monkeypatch.setattr(hosttools, "host_platform", lambda: "darwin-arm64")
+
+    def fetch(url: str, destination: Path) -> str:
+        destination.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    hosttools.ensure_llama_server(tmp_path, fetch=fetch)
+    placed = tmp_path / hosttools.TOOLS_DIR_NAME / "bin"
+    assert (placed / "llama-server").read_bytes() == b"the server"
+    assert (placed / "libllama.1.dylib").read_bytes() == b"a library"
+    assert (placed / "libggml-metal.1.dylib").read_bytes() == b"the metal library"
+    assert not (placed / "LICENSE").exists()
+    found = llamacpp.darwin_engine(tmp_path)
+    assert found.installed and found.executable == placed / "llama-server"
+    assert found.library_dirs == ()
+
+
+def test_the_mac_engine_says_how_to_place_it_when_it_is_not() -> None:
+    found = llamacpp.darwin_engine(Path("/nowhere"))
+    assert not found.installed
+    assert "crucible install llm" in found.detail or "no pinned build" in found.detail
 
 
 # ---- the B-Sides model ---------------------------------------------------------------------

@@ -728,7 +728,59 @@ LLAMA_SERVER_BUILDS: dict[str, ToolBuild] = {
             "on owens-pc 2026-12-05"
         ),
     ),
+    # The Mac: ggml-org's own Metal build of the same tag, not rebuilt. Repackaged so it
+    # places like the Linux one: llama-server and the ten libraries it loads (otool -L,
+    # @rpath = @loader_path), each under the name the binary asks for, symlinks resolved,
+    # all in bin/. No llguidance in it (ggml-org builds without), so a JSON schema there is
+    # llama.cpp's own GBNF, as on llama-windows.
+    "darwin-arm64": ToolBuild(
+        version="b13002-metal",
+        url=(
+            "https://github.com/telltaleatheist/crucible/releases/download/"
+            "tools/llama-server-b13002-metal-darwin-arm64.tar.xz"
+        ),
+        sha256="bde5a691493771de1bd5821d3d6008731a80ba94dc9193843cf937b6e14ea117",
+        bytes=8_895_292,
+        root="llama-server-b13002-metal-darwin-arm64",
+        provenance=(
+            "ggml-org/llama.cpp b13002 (e339c7d31d5c8eeba9d874277289071a4600c6f3) release "
+            "asset llama-b13002-bin-macos-arm64.tar.gz (sha256 "
+            "b5bed83367d570b3ba97f44b72c0b7a3a91d1d1200ee6d6036282cf1e4fb6d5d), repackaged "
+            "on owens-mac-studio 2026-12-05: llama-server and libggml-base, libggml-rpc, "
+            "libggml-metal (Metal shaders embedded), libggml-blas, libggml-cpu, libggml, "
+            "libllama, libmtmd, libllama-common and libllama-server-impl under their "
+            "soname, in bin/ beside it; nothing rebuilt; MIT"
+        ),
+    ),
 }
+
+
+def _place_bin_members(archive: Path, root: str, bin_dir: Path, required: str) -> None:
+    """Every regular file under ``<root>/bin/`` placed in ``bin_dir`` by name: llama-server,
+    and on the Mac the libraries beside it that it loads through @loader_path. The binary
+    goes last, so a half-placed set never has a new binary over old libraries."""
+    prefix = f"{root}/bin/"
+    with tarfile.open(archive, "r:xz") as bundle:
+        members = [
+            m for m in bundle.getmembers()
+            if m.isfile() and m.name.startswith(prefix) and "/" not in m.name[len(prefix):]
+        ]
+        if required not in {m.name for m in members}:
+            raise KeyError(f"{required} is not a file")
+        members.sort(key=lambda m: m.name == required)
+        for m in members:
+            name = m.name[len(prefix):]
+            partial = bin_dir / f".{name}.partial"
+            try:
+                source = bundle.extractfile(m)
+                if source is None:
+                    raise KeyError(f"{m.name} is not a file")
+                with source, partial.open("wb") as handle:
+                    shutil.copyfileobj(source, handle, _CHUNK_BYTES)
+                partial.chmod(0o755)
+                os.replace(partial, bin_dir / name)
+            finally:
+                partial.unlink(missing_ok=True)
 
 
 def llama_server_build(platform_key: str | None = None) -> ToolBuild | None:
@@ -766,7 +818,7 @@ def ensure_llama_server(
             "tool_unpinned",
             f"there is no pinned llama-server build for {host_platform()}; Crucible "
             f"builds it for {sorted(LLAMA_SERVER_BUILDS)} only, and a GGUF model on "
-            "cuda-linux has no engine without it",
+            "cuda-linux or mlx-darwin has no engine without it",
         )
     tools = home / TOOLS_DIR_NAME
     bin_dir = tools / "bin"
@@ -790,24 +842,14 @@ def ensure_llama_server(
                 "Crucible's tools release",
             )
         member = f"{build.root}/bin/{LLAMA_SERVER_PROGRAM}"
-        partial = bin_dir / f".{LLAMA_SERVER_PROGRAM}.partial"
         try:
-            with tarfile.open(archive, "r:xz") as bundle:
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise KeyError(f"{member} is not a file")
-                with source, partial.open("wb") as handle:
-                    shutil.copyfileobj(source, handle, _CHUNK_BYTES)
-            partial.chmod(0o755)
-            os.replace(partial, target)
+            _place_bin_members(archive, build.root, bin_dir, member)
         except (tarfile.TarError, KeyError, OSError) as exc:
             raise HostToolError(
                 "tool_unpack_failed",
                 f"{archive.name} matched its sha256, but {member} could not be "
                 f"taken out of it: {type(exc).__name__}: {exc}",
             ) from None
-        finally:
-            partial.unlink(missing_ok=True)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

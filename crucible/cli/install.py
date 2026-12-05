@@ -18,7 +18,7 @@ from .. import (
     verdict,
     weights,
 )
-from ..backend import CUDA_LINUX, LLAMA_WINDOWS, Backend
+from ..backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN, Backend
 from ..classnames import PACKAGE_NAMES
 from ..config import Config
 from ..jobenv import INSTALLABLE_JOB_TYPES, SMOKE_IMPORT
@@ -234,6 +234,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
         return _fail(refusal)
     if args.job_type == "llm" and backend.kind == CUDA_LINUX:
         refusal = _ensure_llama_server(config, args)
+        if refusal is not None:
+            return _fail(refusal)
+    if args.job_type == "llm" and backend.kind == MLX_DARWIN:
+        # The Mac's GGUF blocks (Qwen4) run on llama-server beside mlx-lm (CRU-8).
+        refusal = _place_llama_server(config, args)
         if refusal is not None:
             return _fail(refusal)
     _measure_step(config, backend, gpu=not args.no_gpu_measure)

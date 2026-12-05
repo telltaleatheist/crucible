@@ -10,7 +10,7 @@ context_default = 204800
 trained_context = 1048576
 modalities = ["text"]
 display = "Qwen 4 · 35B-A3B (4-bit)"
-description = "Qwen4's 35B mixture of experts (3B active), 4-bit, its 20B n-gram table (the engram) read from disk rather than held on the card; 200K tokens of context. Asked for by name: Claude Code reaches it through the Anthropic Messages door."
+description = "Qwen4's 35B mixture of experts (3B active), 4-bit, its 20B n-gram table (the engram) read from disk rather than held in GPU memory: 200K tokens of context on the PC's 3090 Ti, its native 1M on the Mac. Asked for by name: Claude Code reaches it through the Anthropic Messages door."
 
 # Qwen/Qwen4-35B-A3B (2026-12-03), architecture qwen4_moe: 35B MoE (8 routed + 1 shared of 256
 # experts), a 20B per-layer n-gram embedding (`per_layer_token_embd`, 128 x 160,003,584), 30
@@ -73,6 +73,45 @@ overhead_bytes = 1_551_211_776
 kv_bytes_per_token = 5_760
 basis = "measured"
 measured_at_context = 204800
+
+# The Mac (owens-mac-studio, M1 Ultra, 64 GB unified): the same GGUF on llama.cpp's own Metal
+# build of b13002, at the model's whole native context. One memory pool, so the context is
+# bounded by what the Mac holds beside macOS, not by a card: with an 8-bit KV cache (10 attention
+# layers x 2 heads x 256 x K and V = 10,240 values a token, q8_0 34 B per 32: 10,880 B) 1M tokens
+# are 11.4 GB of cache. Run standalone on 2026-12-05 at -c 1048576 it held about 39 GB (27 GB at
+# 320K). Declared from that run until it is measured through Crucible (CRU-8). Do not load it
+# beside another big model: past about 48 GB the Mac thrashes rather than failing.
+[backends.mlx-darwin]
+engine = "llama-server"
+hf_repo = "bartowski/Qwen4-35B-A3B-GGUF"
+revision = "beca70cfdea28322e3ed11e224848936fb0ccfc6"
+serves = ["text"]
+bits = 4
+file = "Qwen4-35B-A3B-IQ4_XS.gguf"
+memory_bytes_estimate = 39_000_000_000
+context_default = 1048576
+max_context = 1048576
+engine_args = [
+    "--parallel", "1",
+    "--n-gpu-layers", "all",
+    "-fa", "on",
+    "-ot", "per_layer_token_embd=CPU",
+    "-ctk", "q8_0",
+    "-ctv", "q8_0",
+    "--reasoning-budget", "8192",
+    "--reasoning-budget-message", "I need to stop thinking now and write my answer.",
+    "--temp", "1.0",
+    "--top-p", "0.95",
+    "--top-k", "20",
+    "--min-p", "0.0",
+]
+
+[backends.mlx-darwin.memory]
+weights_bytes = 26_000_000_000
+overhead_bytes = 1_591_544_320
+kv_bytes_per_token = 10_880
+basis = "declared"
+measured_at_context = 1048576
 
 [template]
 file = "qwen4-35b-a3b.jinja"
