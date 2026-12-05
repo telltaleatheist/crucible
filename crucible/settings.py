@@ -939,6 +939,7 @@ def recomputed_capability(
         chosen=resolved.local_models,
         audio_low_vram=resolved.audio_low_vram,
         packages=config.packages,
+        removed=config.removed_models,
     )
     return record_of(
         record.backend_kind,

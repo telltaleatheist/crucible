@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import capabilitywords, catalog, installplan, jobenv, verdict
+from . import capabilitywords, catalog, installplan, jobenv, removedmodels, verdict
 from .backend import Backend
 from .config import Config
 from .errors import ApiError
@@ -277,6 +277,20 @@ class InstallOnSubmit:
                 {"model": model, "offered": offered},
             )
         for subject in named[:1]:
+            if subject.id in self._config.removed_models and subject.installed() is None:
+                # Removed here by a person: refused like a model this machine does not
+                # have, never pulled back (crucible/removedmodels.py).
+                raise ApiError(
+                    409,
+                    "model_not_installed",
+                    f"{removedmodels.refusal_words(subject.id)}. Nothing was installed "
+                    "for it",
+                    {
+                        "model": subject.id,
+                        "removed_here": True,
+                        "command": removedmodels.install_command(subject.id),
+                    },
+                )
             runs = _subject_runs(
                 subject.id, decisions, card, self._backend.gpu.vram_bytes, pool
             )

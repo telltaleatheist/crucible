@@ -782,6 +782,11 @@ def rows(config: Config, backend: Backend, residency: Residency) -> list[dict[st
                     "resident": is_resident(subject),
                     "form": subject.form,
                     "form_reason": subject.form_reason,
+                    # A model a person removed here (crucible/removedmodels.py): still
+                    # listed, never pulled back or picked until an explicit pull.
+                    "removed_here": (
+                        subject.kind == "model" and subject.id in config.removed_models
+                    ),
                 }
             )
     except ApiError:

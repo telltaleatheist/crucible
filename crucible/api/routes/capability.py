@@ -139,6 +139,7 @@ def register(routers: Routers, ctx: AppContext) -> None:
             audio_low_vram=config.audio_low_vram,
             card=card_for(config.home, backend.gpu),
             packages=config.packages,
+            removed=config.removed_models,
         )
         for row in document["classes"]:
             row["route"] = (

@@ -120,6 +120,18 @@ The SDK reads the current server's wire and nothing older (docs/INTENT.md,
   the server sends the tag's own context. A reasoning model that runs out of
   budget answers with `reasoning` and no `content`; that is a protocol error whose
   message names the remedy (raise `maxTokens` or send `thinking: false`).
+- **`maxParamsB: 'largest'` is how an app asks for the biggest model** (2.0.47; Owen,
+  2026-12-05: "this sould be a shared method of request between bookforge, briefcase, and all
+  the other apps i run with models. it should be able to request the largest available
+  model"). On the wire it is no `max_params_b` at all and, on a request that names no verb but
+  needs one (resolve, a session, `loadModel(null, ...)`), `verb: "generate"`: a 2.0.47 server's
+  `generate` pick is the largest that fits, and an older one answers with its own default
+  instead of refusing a word it does not know. `putCeiling` in client.ts owns this; a number
+  is still a ceiling. The server also takes the literal `"largest"` in `max_params_b` (raw HTTP).
+- **Size the work to `resolve().context.tokens`.** `client.resolve()` answers the picked model's
+  context limit on that server (`ResolveContext`: `tokens`, `startsAt`, `limitedBy`, `basis`,
+  read from the model's `/v1/models` row); null from a server older than 2.0.47. Ask for the
+  largest, read `context.tokens`, size the work to it.
 - A task request carries only its own type's fields; the server refuses a `pull`
   carrying `job_type`. A module document is posted byte for byte as the app
   vendors it from `scripts/gen-modules.py`. `engine` tasks accept only `wsl`.

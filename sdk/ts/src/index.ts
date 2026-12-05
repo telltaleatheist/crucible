@@ -2,6 +2,7 @@ export {
   CrucibleClient,
   CrucibleSession,
   ModelHold,
+  LARGEST,
   engineOf,
   readAlignment,
   readAudioResult,
@@ -131,6 +132,8 @@ export {
   isTtsCapability,
 } from './types.js';
 export type {
+  ParamsCeiling,
+  ResolveContext,
   AcceleratorGpu,
   Activity,
   ActivityChat,

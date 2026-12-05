@@ -76,17 +76,24 @@ def take_verb(body: dict[str, Any]) -> str | None:
     return verb
 
 
+# A raw chat's `max_params_b: "largest"`: no ceiling, the largest model that fits. Owen,
+# 2026-12-05: "it should be able to request the largest available model". The SDK's
+# `maxParamsB: 'largest'` sends no ceiling at all, which means the same to a 2.0.47 server.
+LARGEST = "largest"
+
+
 def take_ceiling(body: dict[str, Any]) -> float | None:
-    """A raw body's `max_params_b`, taken off it; None when it is absent or null."""
+    """A raw body's `max_params_b`, taken off it; None when it is absent, null or "largest"
+    (no ceiling: the verb's pick, which for `generate` is the largest that fits)."""
     ceiling = body.pop(CEILING, None)
-    if ceiling is None:
+    if ceiling is None or ceiling == LARGEST:
         return None
     if isinstance(ceiling, bool) or not isinstance(ceiling, (int, float)) or not ceiling > 0:
         raise ApiError(
             400,
             "invalid_request",
-            f'"max_params_b" is a ceiling in billions of parameters, a number above 0; '
-            f"got {ceiling!r}",
+            f'"max_params_b" is a ceiling in billions of parameters, a number above 0, '
+            f'or "largest" for none; got {ceiling!r}',
             {"max_params_b": ceiling},
         )
     return float(ceiling)
@@ -238,7 +245,9 @@ def _ceiling_pick(
     lowered = replace(
         entry,
         goal=Goal(
-            params_b=min(ceiling, entry.goal.params_b),
+            params_b=(
+                ceiling if entry.goal.params_b is None else min(ceiling, entry.goal.params_b)
+            ),
             source=f"the request's max_params_b, {ceiling:g}",
         ),
     )
@@ -252,6 +261,7 @@ def _ceiling_pick(
         audio_low_vram=config.audio_low_vram,
         card=card_for(config.home, backend.gpu),
         packages=config.packages,
+        removed=getattr(config, "removed_models", frozenset()),
     )
     if not decision.enabled:
         raise ApiError(

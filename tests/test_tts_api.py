@@ -401,9 +401,11 @@ def test_a_busy_accelerator_is_refused_by_name(
     monkeypatch.setattr(
         accelerator,
         "probe_compute_apps",
-        lambda: [ComputeApp(pid=4321, name="python3", used_bytes=9 * GIB)],
+        lambda: [ComputeApp(pid=4321, name="python3", used_bytes=20 * GIB)],
     )
-    monkeypatch.setattr(accelerator, "probe_vram", lambda: (23 * GIB, 24 * GIB))
+    # Since 2.0.41 another program's memory counts only when it leaves too little room: here
+    # it holds 20 GiB and 3 GiB are free, which the voice does not fit in.
+    monkeypatch.setattr(accelerator, "probe_vram", lambda: (3 * GIB, 24 * GIB))
     response = submit(tts_client, auth, type="load-voice", model=VOICE, queue=False)
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "accelerator_busy"

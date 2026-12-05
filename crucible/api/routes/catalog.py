@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import Request, Response
 
-from ... import catalog, jobenv, weights
+from ... import catalog, jobenv, removedmodels, weights
 from ...cardkinds import KIND_NOUNS
 from ...errors import ApiError, CrucibleError
 from ...inflight import read_act
@@ -162,11 +162,18 @@ def _catalog_remove_handler(ctx: AppContext):
         request: Request, kind: str, subject_id: str
     ) -> Response:
         """Delete an installed subject's files. Refused while the subject is resident
-        or named by a running task.
+        or named by a running task. A model removed stays removed on this machine
+        (`[catalog] removed_models`) until an explicit pull.
         """
         subject, found = _installed_subject(ctx, kind, subject_id)
         _refuse_if_held(ctx, subject, kind, subject_id)
         gone = _remove_files(subject, found, kind, subject_id)
+        if kind == removedmodels.KIND:
+            # It stays removed here: no automatic pick, no install-on-submit, until an
+            # explicit pull (crucible/removedmodels.py).
+            await asyncio.to_thread(
+                removedmodels.mark, ctx.config, ctx.backend, (subject_id,)
+            )
         ctx.removals.record(
             kind=kind,
             subject_id=subject_id,

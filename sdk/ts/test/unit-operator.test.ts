@@ -198,10 +198,18 @@ test('catalog reads its rows and camelCases nothing else', async () => {
     resident: false,
     form: null,
     formReason: null,
+    removedHere: false,
   });
   assert.equal(rows[1]!.kind, 'rvc-base');
   assert.equal(rows[1]!.name, null);
   assert.equal(rows[1]!.installedBytes, null);
+});
+
+test('a model removed on this machine reads removedHere (2.0.47)', async () => {
+  answer(200, { rows: [{ ...ROW, installed: false, installed_bytes: null, removed_here: true }] });
+  const [row] = await client().catalog();
+  assert.equal(row!.removedHere, true);
+  assert.equal(row!.installed, false);
 });
 
 test('an alias row says whose weights it shares and which of its own files are missing', async () => {

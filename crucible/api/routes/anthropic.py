@@ -151,8 +151,8 @@ def register(routers: Routers, ctx: AppContext) -> None:
         """An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by
         this server's own model, so Claude Code and the Anthropic SDKs can use it: set the
         base URL to `http://<host>:7100/anthropic`, the token as the bearer
-        (`ANTHROPIC_AUTH_TOKEN`), and send `X-Crucible-Api: 1` (Claude Code:
-        `ANTHROPIC_CUSTOM_HEADERS`). The model must run on llama-server here, which answers
+        (`ANTHROPIC_AUTH_TOKEN`), and send the API-version header with version 1, as every
+        door takes it (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`; docs/internals/api.md). The model must run on llama-server here, which answers
         the Messages API itself: the door translates nothing and relays the request and the
         answer, streamed or not; any other engine is refused `messages_not_served` and an
         upstream's model `messages_upstream_not_served`, before anything waits. Like a chat,

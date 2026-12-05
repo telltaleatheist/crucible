@@ -55,17 +55,25 @@ def _from_catalog(
     return CatalogCandidates(load, families or None, aliases, CATALOG_DIRECTORY.get(load))
 
 
+# How a goal of "the largest that fits" (Goal.params_b None) reads in sentences.
+LARGEST_WORDS = "the largest that fits"
+
+
 @dataclass(frozen=True)
 class Goal:
     """The size a verb is meant to run at (docs/VERB-SIZING.md rule 2). The automatic pick
-    never goes above it; below it the verb is smaller, never off."""
+    never goes above it; below it the verb is smaller, never off. `params_b` None is the
+    goal "the largest that fits": the pick still ranks by size, and nothing is above it."""
 
-    params_b: float
+    params_b: float | None
     source: str
 
     @property
     def words(self) -> str:
-        return f"{self.params_b:g}B"
+        return LARGEST_WORDS if self.params_b is None else f"{self.params_b:g}B"
+
+    def admits(self, params_b: float) -> bool:
+        return self.params_b is None or params_b <= self.params_b
 
     def to_dict(self) -> dict[str, Any]:
         return {"params_b": self.params_b, "source": self.source}
@@ -133,7 +141,7 @@ class CapabilityClass:
                 )
         return tuple(
             sorted(
-                (c for c in found if c.params_b <= self.goal.params_b),
+                (c for c in found if self.goal.admits(c.params_b)),
                 key=lambda c: (
                     bool(self.first_families) and c.family not in self.first_families,
                     -c.params_b,
@@ -148,16 +156,19 @@ DECIDE_STATE_TOKENS = 8192
 
 GENERATE_DEFAULT_TOKENS = 8192
 
-TEXT_FAMILIES = ("qwen3.8", "qwen3.5")
+TEXT_FAMILIES = ("qwen4", "qwen3.8", "qwen3.5")
 
-TEXT_FAMILIES_NOUN = "qwen3.8 and qwen3.5 variants"
+TEXT_FAMILIES_NOUN = "qwen4, qwen3.8 and qwen3.5 variants"
 
 TEXT_MODELS = _from_catalog(load_all_manifests, *TEXT_FAMILIES)
 
 CHAT_GOAL = Goal(
-    params_b=27,
+    params_b=None,
     source=(
-        "Owen 2026-10-09: \"chat should shoot for 27b\" (docs/VERB-SIZING.md rule 2)"
+        "Owen 2026-12-05: \"it should be able to request the largest available model, "
+        "which is now the 35b. instead of defaulting to the 27b i want it to pull the 35b "
+        "if it requests the biggest\" (docs/VERB-SIZING.md rule 2); it was 27B from "
+        "2026-10-09 (\"chat should shoot for 27b\")"
     ),
 )
 

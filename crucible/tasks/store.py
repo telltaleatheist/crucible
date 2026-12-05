@@ -6,7 +6,16 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from .. import catalog, jobenv, jobflags, pagecache, repair, tasks, voicecatalog
+from .. import (
+    catalog,
+    jobenv,
+    jobflags,
+    pagecache,
+    removedmodels,
+    repair,
+    tasks,
+    voicecatalog,
+)
 from ..backend import Backend
 from ..clock import utcnow
 from ..config import Config, load_config
@@ -310,6 +319,14 @@ class TaskStore:
         self._refuse_moving_in_use(subject)
         self._step(task, f"pull {kind} {subject_id}", 1, 1)
         await self._pull(task, subject)
+        if kind == removedmodels.KIND:
+            # An explicit pull installs a model removed here on purpose: it is a pick and
+            # an install-on-submit model again. install-on-submit never plans a pull of
+            # one (crucible/removedmodels.py), so every pull that reaches here is a
+            # person's.
+            await asyncio.to_thread(
+                removedmodels.clear, self._config, self._backend, (subject_id,)
+            )
 
     def _refuse_moving_in_use(self, subject: catalog.Subject) -> None:
         revision = subject.would_move()

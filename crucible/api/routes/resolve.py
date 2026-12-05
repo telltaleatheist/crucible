@@ -150,13 +150,34 @@ def _choose(
     return picked, verbmodel.SETTINGS if config.local_model(verb) == picked else verbmodel.AUTO
 
 
+def context_of(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The picked model's context limit on this machine, from its GET /v1/models row (the same
+    reading as its `max_context`): `tokens`, the most an app may use here; `starts_at`, what it
+    loads with (the resident engine's when it is resident); `limited_by` (`card` or
+    `max_context`) and `basis` (`measured`, `computed` or `declared`). Owen, 2026-12-05:
+    "lets configure it to hand the context limit to the calling app so it knows"."""
+    if row is None:
+        return None
+    ceiling = row.get("max_context")
+    if not isinstance(ceiling, dict) or ceiling.get("tokens") is None:
+        return None
+    starts = row.get("max_model_len") if row.get("resident") else row.get("context_default")
+    return {
+        "tokens": ceiling["tokens"],
+        "starts_at": starts,
+        "limited_by": ceiling.get("limited_by"),
+        "basis": ceiling.get("basis"),
+    }
+
+
 def _text_facts(ctx: AppContext, verb: str, model: str, form: str | None) -> dict[str, Any]:
     """A text model's facts: its GET /v1/models row (form, forms, context, estimate,
-    installed, resident, loadable) and its fit for the verb's working context."""
+    installed, resident, loadable), its fit for the verb's working context, and its context
+    limit here (`context`, context_of)."""
     try:
         manifest = load_manifest(model)
     except ManifestError:
-        return {"installed": None, "resident": None, "fit": None, "facts": None}
+        return {"installed": None, "resident": None, "fit": None, "facts": None, "context": None}
     row = None
     if ctx.config.enable_llm:
         row = next(
@@ -173,6 +194,7 @@ def _text_facts(ctx: AppContext, verb: str, model: str, form: str | None) -> dic
         "resident": None if row is None else row["resident"],
         "fit": verbmodel.fit_of(verb, ctx.config, ctx.backend, model, form),
         "facts": row,
+        "context": context_of(row),
     }
 
 
@@ -181,7 +203,7 @@ def _image_facts(ctx: AppContext, model: str) -> dict[str, Any]:
     defaults, what a negative prompt costs) and where it stands here."""
     manifest = image_job.MANIFESTS.all().get(model)
     if manifest is None or not manifest.supports(ctx.backend.kind):
-        return {"installed": None, "resident": None, "fit": None, "facts": None}
+        return {"installed": None, "resident": None, "fit": None, "facts": None, "context": None}
     plugin = ctx.store.registry.get(IMAGE)
     row = None if plugin is None else next(
         (d for d in plugin.describe_models() if d.id == model), None
@@ -200,6 +222,7 @@ def _image_facts(ctx: AppContext, model: str) -> dict[str, Any]:
             "context_tokens": None, "concurrency": None,
         },
         "facts": playground.image_facts(manifest, manifest.spec(ctx.backend.kind)),
+        "context": None,
     }
 
 
@@ -226,6 +249,7 @@ def preview(ctx: AppContext, query: dict[str, str | None]) -> dict[str, Any]:
         "resident": None,
         "fit": None,
         "facts": None,
+        "context": None,
         "refused": None,
     }
     try:
@@ -270,8 +294,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
             "`decide`, `embed`, `rerank`, `image`.")),
         model: str | None = Query(None, description="As the request's `model`."),
         max_params_b: str | None = Query(None, description=(
-            "As the request's `max_params_b`, read the same way (a number above 0); "
-            "`decide` and `image` take none.")),
+            "As the request's `max_params_b`, read the same way (a number above 0, or "
+            "`largest` for none: the largest model that fits); `decide` and `image` take "
+            "none.")),
         form: str | None = Query(None, description="As the request's `form`."),
         images: str | None = Query(None, description=(
             "For `decide`: how many images the decision carries (with images it may be "
@@ -284,7 +309,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `form`, and for `decide` `images` (how many the decision carries). The answer
         names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its
         `params_b`, `bits`, `engine` and `form`, whether it is `installed` and `resident`,
-        its `fit` for the verb's working context (`need_bytes`, `available_bytes`), and its
+        its `fit` for the verb's working context (`need_bytes`, `available_bytes`), its
+        `context` on this machine (`tokens`, the most an app may use; `starts_at`, what it loads
+        with; `limited_by`; `basis`: size the work to `context.tokens`), and its
         `facts`: a text model's GET /v1/models row, an image model's playground facts
         (native size, `quality_min_side`, defaults, negative prompt). A request the door
         would refuse while choosing answers 200 with `refused` holding the same `status`,

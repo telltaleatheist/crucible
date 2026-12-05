@@ -96,7 +96,7 @@ def test_the_document_names_every_class_and_every_upstream_configured_or_not(
     assert set(body["routes"]) == {"generate"}
     for row in body["routes"].values():
         assert row["route"] == "local"
-    assert body["routes"]["generate"]["model"] == "qwen3.8-27b-4bit"
+    assert body["routes"]["generate"]["model"] == "qwen4-35b-a3b"
     assert set(body["upstreams"]) == set(upstreamrecord.UPSTREAM_NAMES)
     assert body["upstreams"] == {
         "anthropic": {"configured": False, "key_hint": None},

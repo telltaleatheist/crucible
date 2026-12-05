@@ -289,7 +289,7 @@ def test_a_small_card_chats_on_the_largest_that_fits_and_names_its_goal(
     verdict = _decide("generate", 12 * GIB, WINDOWS_RESERVE, "nvidia")
     assert verdict.enabled is True
     assert verdict.selected == "qwen3.5-4b", "the Q4 27B and the Q8 9B need more than 9 GiB"
-    assert "(goal 27B; the largest that fits this card)" in verdict.summary
+    assert "(4B, the largest that fits this card)" in verdict.summary
 
 
 def test_a_card_too_small_for_the_0_8b_turns_generate_off_with_the_number() -> None:

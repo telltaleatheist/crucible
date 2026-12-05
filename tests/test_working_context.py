@@ -116,7 +116,7 @@ def test_the_card_still_decides_every_llm_class_on_owens_pc() -> None:
         )
     }
     assert decisions["decide"].selected == "qwen3.5-9b"
-    assert decisions["generate"].selected == "qwen3.8-27b-4bit"
+    assert decisions["generate"].selected == "qwen4-35b-a3b"
     assert decisions["pages"].selected == "dots-ocr"
     for name in ("decide", "generate", "pages"):
         assert decisions[name].enabled, name

@@ -110,6 +110,8 @@ import {
   type ChatOptions,
   type ChatResponse,
   type ChatToolCall,
+  type ParamsCeiling,
+  type ResolveContext,
   type ChatUsage,
   type ClaudeContentBlock,
   type ReasoningEffort,
@@ -465,7 +467,7 @@ export class CrucibleClient {
     const query = new URLSearchParams();
     if (options.verb !== undefined) query.set('verb', requireText(options.verb, 'verb'));
     if (options.model !== undefined) query.set('model', requireText(options.model, 'model'));
-    if (options.maxParamsB !== undefined) query.set('max_params_b', String(requireCeiling(options.maxParamsB)));
+    putCeiling(query, options.maxParamsB, 'verb');
     if (options.form !== undefined) query.set('form', requireText(options.form, 'form'));
     if (options.images !== undefined) {
       if (!Number.isInteger(options.images) || options.images < 0) {
@@ -1052,7 +1054,7 @@ export class CrucibleClient {
     const payload: Record<string, unknown> = { act };
     if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
     if (given.verb !== undefined) payload['verb'] = requireText(given.verb, 'verb');
-    if (given.maxParamsB !== undefined) payload['max_params_b'] = requireCeiling(given.maxParamsB);
+    putCeiling(payload, given.maxParamsB, 'verb');
     if (given.contextTokens !== undefined) {
       payload['context_tokens'] = requireCount(given.contextTokens, 'contextTokens');
     }
@@ -1447,7 +1449,7 @@ export class CrucibleClient {
     }
     if (options?.form !== undefined) params['form'] = requireText(options.form, 'form');
     if (options?.verb !== undefined) params['verb'] = requireText(options.verb, 'verb');
-    if (options?.maxParamsB !== undefined) params['max_params_b'] = requireCeiling(options.maxParamsB);
+    putCeiling(params, options?.maxParamsB, 'verb');
     if (model === null && params['verb'] === undefined && params['max_params_b'] === undefined) {
       throw new CrucibleConfigError(
         'model',
@@ -1608,7 +1610,7 @@ export class CrucibleClient {
     };
     if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
     if (given.verb !== undefined) payload['verb'] = requireText(given.verb, 'verb');
-    if (given.maxParamsB !== undefined) payload['max_params_b'] = requireCeiling(given.maxParamsB);
+    putCeiling(payload, given.maxParamsB);
     if (given.temperature !== undefined) {
       payload['temperature'] = requireFinite(given.temperature, 'temperature');
     }
@@ -1722,7 +1724,7 @@ export class CrucibleClient {
     const payload: Record<string, unknown> = {};
     if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
     if (given.form !== undefined) payload['form'] = requireText(given.form, 'form');
-    if (given.maxParamsB !== undefined) payload['max_params_b'] = requireCeiling(given.maxParamsB);
+    putCeiling(payload, given.maxParamsB);
     payload['state'] = given.state;
     if (given.images !== undefined) payload['images'] = requireStrings(given.images, 'images');
     payload['questions'] = decideQuestionsWire(questions);
@@ -1756,7 +1758,7 @@ export class CrucibleClient {
     const payload: Record<string, unknown> = {};
     if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
     if (given.form !== undefined) payload['form'] = requireText(given.form, 'form');
-    if (given.maxParamsB !== undefined) payload['max_params_b'] = requireCeiling(given.maxParamsB);
+    putCeiling(payload, given.maxParamsB);
     payload['state'] = given.state;
     if (given.images !== undefined) payload['images'] = requireStrings(given.images, 'images');
     if (given.instructions !== undefined) payload['instructions'] = requireText(given.instructions, 'instructions');
@@ -5302,6 +5304,35 @@ function requireCount(value: unknown, option: string): number {
   return value;
 }
 
+/** `'largest'` ({@link ParamsCeiling}): no ceiling, the largest model that fits the machine. */
+export const LARGEST: ParamsCeiling = 'largest';
+
+/**
+ * Put a `maxParamsB` on a request: a number as `max_params_b`, `'largest'` as no ceiling and,
+ * when `verbKey` is given and the request names no verb, `generate` (the verb a ceiling alone
+ * would have chosen), so the server picks the largest that fits. Older servers then answer with
+ * their own default instead of refusing a word they do not know.
+ */
+function putCeiling(
+  target: Record<string, unknown> | URLSearchParams,
+  value: unknown,
+  verbKey?: string,
+): void {
+  if (value === undefined) return;
+  if (value === LARGEST) {
+    if (verbKey === undefined) return;
+    if (target instanceof URLSearchParams) {
+      if (!target.has(verbKey)) target.set(verbKey, 'generate');
+    } else if (target[verbKey] === undefined) {
+      target[verbKey] = 'generate';
+    }
+    return;
+  }
+  const ceiling = requireCeiling(value);
+  if (target instanceof URLSearchParams) target.set('max_params_b', String(ceiling));
+  else target['max_params_b'] = ceiling;
+}
+
 /** A `maxParamsB` ceiling, as the wire's `max_params_b`: a number above 0. */
 function requireCeiling(value: unknown): number {
   const ceiling = requireFinite(value, 'maxParamsB');
@@ -5315,7 +5346,7 @@ function putVerbModel(
 ): void {
   if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
   if (given.form !== undefined) payload['form'] = requireText(given.form, 'form');
-  if (given.maxParamsB !== undefined) payload['max_params_b'] = requireCeiling(given.maxParamsB);
+  putCeiling(payload, given.maxParamsB);
 }
 
 function numArray(body: Json, key: string, where: string): number[] {
@@ -5474,6 +5505,7 @@ function readResolvePreview(body: Json): ResolvePreview {
   const where = 'resolve';
   const fit = nullableObject(body, 'fit', where);
   const refused = nullableObject(body, 'refused', where);
+  const context = optObject(body, 'context', where);
   return {
     verb: str(body, 'verb', where),
     door: nullableStr(body, 'door', where),
@@ -5496,6 +5528,15 @@ function readResolvePreview(body: Json): ResolvePreview {
             concurrency: nullableNum(fit, 'concurrency', `${where}.fit`),
           },
     facts: nullableObject(body, 'facts', where),
+    context:
+      context === null
+        ? null
+        : {
+            tokens: num(context, 'tokens', `${where}.context`),
+            startsAt: nullableNum(context, 'starts_at', `${where}.context`),
+            limitedBy: nullableStr(context, 'limited_by', `${where}.context`),
+            basis: nullableStr(context, 'basis', `${where}.context`),
+          },
     refused:
       refused === null
         ? null
@@ -6517,6 +6558,8 @@ function readCatalogRow(row: Json, where: string): CatalogRow {
     resident: bool(row, 'resident', where),
     form: nullableStr(row, 'form', where),
     formReason: nullableStr(row, 'form_reason', where),
+    // 2.0.47: absent on an older server, which records no removals.
+    removedHere: row['removed_here'] === true,
   };
 }
 

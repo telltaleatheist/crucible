@@ -11,7 +11,7 @@ import pytest
 
 from crucible import capabilitystore, installplan
 from crucible.backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN, Backend, Gpu
-from crucible.capabilityclasses import BY_NAME, CLASSES
+from crucible.capabilityclasses import BY_NAME, CLASSES, Goal
 from crucible.cli import doctor
 from crucible.config import default_desktop_allowance_bytes, load_config
 from crucible.fit import Candidate
@@ -58,7 +58,7 @@ def test_decide_on_the_24_gib_pc_takes_the_9b_though_the_27b_fits() -> None:
     )
     assert verdict.summary.startswith("can decide, using qwen3.5-9b (goal 9B; bf16 fits with ")
     assert "to spare)" in verdict.summary
-    assert "qwen3.8-27b-4bit also fits, and is above the 9B goal" in verdict.reason
+    assert "above the 9B goal" in verdict.reason and "qwen3.8-27b-4bit" in verdict.reason
 
 
 def test_decide_on_the_mac_studio_takes_the_9b_not_the_8bit_27b() -> None:
@@ -83,7 +83,7 @@ def candidate(
 
 
 def test_more_parameters_beat_more_bits_and_bits_settle_a_size() -> None:
-    entry = BY_NAME["generate"]
+    entry = replace(BY_NAME["decide"], goal=Goal(params_b=27, source="a 27B goal, for the test"))
     found = (
         candidate("4b-16", 4, 16, 9 * GIB),
         candidate("9b-4", 9, 4, 6 * GIB),
@@ -98,23 +98,38 @@ def test_more_parameters_beat_more_bits_and_bits_settle_a_size() -> None:
     )
 
 
+def test_the_largest_that_fits_goal_keeps_every_size_largest_first() -> None:
+    """generate's goal is "the largest that fits" (Owen, 2026-12-05): nothing is above it, and
+    the pick still ranks by size, then precision."""
+    entry = BY_NAME["generate"]
+    assert entry.goal.params_b is None
+    found = (
+        candidate("4b-16", 4, 16, 9 * GIB),
+        candidate("35b-4", 35, 4, 22 * GIB),
+        candidate("27b-8", 27, 8, 30 * GIB),
+        candidate("27b-4", 27, 4, 18 * GIB),
+    )
+    assert [c.id for c in entry.pick_order(found)] == ["35b-4", "27b-8", "27b-4", "4b-16"]
+
+
 def test_a_models_own_form_is_taken_before_its_alias() -> None:
     entry = BY_NAME["decide"]
     found = (candidate("9b-vl", 9, 16, 22 * GIB, weights_of="9b"), candidate("9b", 9, 16, 20 * GIB))
     assert [c.id for c in entry.pick_order(found)] == ["9b", "9b-vl"]
 
 
-def test_the_pc_chats_on_the_4bit_27b_over_the_bf16_9b_that_also_fits() -> None:
+def test_the_pc_chats_on_the_largest_model_that_fits() -> None:
+    """Owen, 2026-12-05: "instead of defaulting to the 27b i want it to pull the 35b if it
+    requests the biggest"."""
     verdict = on(PC, "generate")
-    assert {"qwen3.8-27b-4bit", "qwen3.5-9b"} <= set(fitting_ids(verdict, "generate"))
-    assert verdict.selected == "qwen3.8-27b-4bit"
-    assert "(goal 27B; 4-bit fits with " in verdict.summary
+    assert {"qwen4-35b-a3b", "qwen3.5-9b"} <= set(fitting_ids(verdict, "generate"))
+    assert verdict.selected == "qwen4-35b-a3b"
+    assert "(35B, the largest that fits this card)" in verdict.summary
 
 
-def test_the_studio_chats_on_the_8bit_27b_over_the_4bit() -> None:
+def test_the_studio_chats_on_the_largest_model_that_fits() -> None:
     verdict = on(STUDIO, "generate")
-    assert {"qwen3.8-27b-8bit", "qwen3.8-27b-4bit"} <= set(fitting_ids(verdict, "generate"))
-    assert verdict.selected == "qwen3.8-27b-8bit"
+    assert verdict.selected == "qwen4-35b-a3b"
 
 
 def test_a_goal_class_candidate_without_bits_is_refused_by_name() -> None:
@@ -184,11 +199,13 @@ def test_an_8_gib_card_runs_every_text_verb_on_a_smaller_model(
     picked = "qwen3.5-4b-8bit" if card is EIGHT_UNMEASURED else "qwen3.5-0.8b"
     assert verdict.enabled is True
     assert verdict.selected == picked
-    assert verdict.summary.startswith(
-        f"can {BY_NAME[name].plainly}, using {picked} (goal "
-        + BY_NAME[name].goal.words
-        + "; the largest that fits this card)"
+    goal = BY_NAME[name].goal
+    said = (
+        f"({'4' if picked == 'qwen3.5-4b-8bit' else '0.8'}B, the largest that fits this card)"
+        if goal.params_b is None
+        else f"(goal {goal.words}; the largest that fits this card)"
     )
+    assert verdict.summary.startswith(f"can {BY_NAME[name].plainly}, using {picked} {said}")
 
 
 @pytest.mark.parametrize("name", TEXT_VERBS)
@@ -228,7 +245,7 @@ def test_the_store_passes_the_settings_choice_over_the_pick() -> None:
     )
     by_name = {d.capability: d for d in decisions}
     assert by_name["decide"].selected == "qwen3.8-27b-4bit"
-    assert by_name["generate"].selected == "qwen3.8-27b-4bit"
+    assert by_name["generate"].selected == "qwen4-35b-a3b"
 
 
 # --- the surfaces say it --------------------------------------------------------------------
@@ -251,7 +268,7 @@ def test_the_install_plan_names_the_goal_and_its_best_within_it() -> None:
         "Will decide with qwen3.5-4b-8bit in 8-bit (goal 9B; the largest that fits this card). "
         "The best, qwen3.5-9b, needs "
     )
-    assert rows["generate"]["best"] == "qwen3.8-27b-4bit"
+    assert rows["generate"]["best"] == "qwen4-35b-a3b"
     assert rows["pages"]["goal"] is None
 
 

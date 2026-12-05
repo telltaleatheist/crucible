@@ -203,6 +203,10 @@ class Config:
     # PACKAGE_NAMES). Written by `crucible install <package>`, read by every verb whose
     # models are in one.
     packages: frozenset[str] = frozenset()
+    # `[catalog] removed_models`: the models a person removed on this machine
+    # (crucible/removedmodels.py). No automatic pick takes one and install-on-submit never
+    # pulls one back; an explicit pull clears it.
+    removed_models: frozenset[str] = frozenset()
     # What this load dropped because it names a retired capability class
     # (classnames.RETIRED_CLASSES): "[routes] translate", "[capability] row clean", ...
     # Empty on a file that names none. A write from this Config leaves them out of the
@@ -365,6 +369,24 @@ def _max_session_hold_s(table: dict[str, Any]) -> int:
     if section is None or "max_session_hold_s" not in section:
         return DEFAULT_MAX_SESSION_HOLD_S
     return check_max_session_hold_s(_require(table, "queue", "max_session_hold_s", int))
+
+
+def _removed_models(table: dict[str, Any]) -> frozenset[str]:
+    """`[catalog] removed_models = ["<model id>", ...]`: the models a person removed here
+    (crucible/removedmodels.py). Not a writer-owned table, so `crucible install` carries
+    it as it is; removedmodels writes it through rewrite_config(unowned=)."""
+    section = table.get("catalog")
+    if section is None:
+        return frozenset()
+    if not isinstance(section, dict):
+        raise ConfigError("config [catalog] must be a table")
+    removed = section.get("removed_models", [])
+    if not isinstance(removed, list) or not all(isinstance(m, str) for m in removed):
+        raise ConfigError(
+            "config [catalog] removed_models must be a list of model ids, e.g. "
+            f'removed_models = ["qwen3.8-27b-4bit"]; got {removed!r}'
+        )
+    return frozenset(removed)
 
 
 def _packages(table: dict[str, Any]) -> frozenset[str]:
@@ -1163,6 +1185,7 @@ def load_config(
         audio_low_vram_auto=low_vram.auto,
         llm_concurrency=llm_concurrency,
         packages=_packages(table),
+        removed_models=_removed_models(table),
         retired_dropped=dropped,
         stamp=stamp,
     )

@@ -259,7 +259,11 @@ def _image_pick(w: _Weighing, text: Candidate) -> ImagePick:
         )
     smaller = next((c for c in w.picks if c.serves_images), None)
     if smaller is not None:
-        within = "" if entry.goal is None else f" at or below the {entry.goal.words} goal"
+        within = (
+            ""
+            if entry.goal is None or entry.goal.params_b is None
+            else f" at or below the {entry.goal.words} goal"
+        )
         return ImagePick(
             smaller.id,
             f"{smaller.id}, the largest model that reads images and fits{within}, "
@@ -637,11 +641,14 @@ def decide_capabilities(
     work: "WorkingContext | None" = None,
     card: "CardFacts | None" = None,
     packages: frozenset[str] = frozenset(),
+    removed: frozenset[str] = frozenset(),
 ) -> Decision:
     """`audio_low_vram` is this host's `[audio] low_vram`: an audio candidate is weighed at
     the need the audio job would admit it against (audiomodels.held_need). `packages` are
     the optional packages installed here (config `[packages]`): a class whose models are
-    one that is not installed picks nothing of it."""
+    one that is not installed picks nothing of it. `removed` are the models a person
+    removed here (config `[catalog] removed_models`, crucible/removedmodels.py): the
+    automatic pick never takes one; a person's own choice of one still stands."""
     work = _work_for(entry, work)
     budget = available_bytes(total_bytes, desktop_allowance_bytes)
     if backend_kind == LLAMA_WINDOWS and entry.job_type in WSL_ONLY_JOB_TYPES:
@@ -650,6 +657,8 @@ def decide_capabilities(
     if entry.candidates is None:
         return _always_available(entry, budget)
     found = on_host(entry.candidates(backend_kind), audio_low_vram)
+    if removed:
+        found = tuple(c for c in found if c.id not in removed or c.id == chosen)
     if not found:
         return _nothing_shipped(entry, backend_kind, budget)
     weighing = _weigh(
@@ -689,6 +698,7 @@ def decide_all(
     audio_low_vram: bool,
     card: "CardFacts | None" = None,
     packages: frozenset[str] = frozenset(),
+    removed: frozenset[str] = frozenset(),
 ) -> tuple[Decision, ...]:
     return tuple(
         decide_capabilities(
@@ -701,6 +711,7 @@ def decide_all(
             audio_low_vram=audio_low_vram,
             card=card,
             packages=packages,
+            removed=removed,
         )
         for entry in CLASSES
     )

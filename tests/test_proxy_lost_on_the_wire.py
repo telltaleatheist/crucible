@@ -103,11 +103,14 @@ def test_the_budget_is_stated_attempts_and_the_502_says_so(
         assert len(engines[0]._handler.requests) == WIRE_ATTEMPTS
 
 
-def test_a_timeout_is_not_a_lost_socket_and_is_tried_once(
+def test_a_slow_local_answer_is_waited_for_and_sent_once(
     resident_server: Callable[..., Any],
     auth: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A local engine's whole answer has no read limit since 2.0.46 (LOCAL_ANSWER_TIMEOUT: a
+    long prompt is read before the first byte), so a slow answer is waited for, not cut off
+    as a ReadTimeout, and the request is sent once."""
     monkeypatch.setattr(api_module, "PROXY_READ_TIMEOUT", 0.5)
     engines, server = resident_server(answer_delay=3.0)
     with server as base:
@@ -115,11 +118,7 @@ def test_a_timeout_is_not_a_lost_socket_and_is_tried_once(
         response = httpx.post(
             f"{base}/v1/openai/chat/completions", headers=auth, json=_chat(), timeout=30.0
         )
-        assert response.status_code == 502, response.text
-        error = response.json()["error"]
-        assert error["code"] == "engine_unreachable"
-        assert "ReadTimeout" in error["message"]
-        assert "attempts" not in error["message"]
+        assert response.status_code == 200, response.text
         assert len(engines[0]._handler.requests) == 1
 
 

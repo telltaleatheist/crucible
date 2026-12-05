@@ -50,7 +50,7 @@ where it disagrees with them, it says so (§6).
 2. **Each verb has a goal**, the size it is meant to run at, and never auto-picks above it:
    | verb | goal | notes |
    |---|---|---|
-   | `generate` (chat) | 27B | `translate`, `simplify`, `analysis` shared it until their retirement (2026-10-25) |
+   | `generate` (chat) | **the largest that fits** (27B until 2.0.47) | Owen, 2026-12-05: "it should be able to request the largest available model, which is now the 35b. instead of defaulting to the 27b i want it to pull the 35b if it requests the biggest". No size caps the pick: it ranks by size, then precision, and takes what fits (Qwen4-35B-A3B on the PC and the Mac). A request's `max_params_b` still caps it; `"largest"` (the SDK's `maxParamsB: 'largest'`) asks for no cap. `translate`, `simplify`, `analysis` shared the 27B goal until their retirement (2026-10-25) |
    | `decide` | 9B | today it auto-picks the 27B on the PC and the Mac; that ends |
    | ~~`clean`~~ | ~~9B~~ | retired to the apps 2026-10-25 |
    | `lyrics` (new) | qwen3.5-4b-bside | fixed size; only its precision steps down |

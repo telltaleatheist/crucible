@@ -802,6 +802,18 @@ COVERED: dict[str, str] = {
 }
 
 EXCLUDED: dict[str, str] = {
+    "POST /anthropic/v1/messages": (
+        "Anthropic's Messages API for Claude Code and the Anthropic SDKs, which call it "
+        "themselves; `crucible api chat` is the CLI's chat"
+    ),
+    "POST /anthropic/v1/messages/count_tokens": "Claude Code's own token count; see above",
+    "POST /v1/holds": (
+        "a lease lives as long as the program that holds it; a one-shot CLI call would "
+        "release it on exit (the launchers and the SDK's holdModel hold them)"
+    ),
+    "POST /v1/holds/{hold_id}": "renews a lease; see POST /v1/holds",
+    "DELETE /v1/holds/{hold_id}": "releases a lease; see POST /v1/holds",
+    "GET /v1/holds": "the leases are shown in `crucible api activity`'s card holder",
     "PUT /v1/settings/llm/concurrency": (
         "`crucible models concurrency` writes the same [llm.concurrency] on the host"
     ),

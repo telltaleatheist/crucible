@@ -33,7 +33,7 @@ def test_the_best_model_is_still_chosen_by_default_on_a_card_that_holds_it() -> 
             audio_low_vram=False,
         )
     }
-    assert decisions["generate"].selected == "qwen3.8-27b-4bit"
+    assert decisions["generate"].selected == "qwen4-35b-a3b"
     assert decisions["decide"].selected == "qwen3.5-9b"
 
 

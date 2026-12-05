@@ -42,11 +42,18 @@ revision = "beca70cfdea28322e3ed11e224848936fb0ccfc6"
 serves = ["text"]
 bits = 4
 file = "Qwen4-35B-A3B-IQ4_XS.gguf"
-memory_bytes_estimate = 22_230_859_776
+memory_bytes_estimate = 22_836_994_048
 context_default = 204800
 max_context = 204800
+# Four slots over ONE shared context pool (--kv-unified), so apps send up to four requests at
+# once and one long conversation (Claude Code) can still use all 204,800 tokens. Measured on
+# owens-pc 2026-12-05: 4 at once wrote 187.6 tok/s in total (46.9 each; one slot alone ~98), 8
+# at once 185.8; one 177,661-token conversation in the pool read 3,254 tok/s, wrote 46.0 tok/s
+# and recalled 3 facts of 3. Owen, 2026-12-05: "it should be able to request the largest
+# available model, which is now the 35b".
 engine_args = [
-    "--parallel", "1",
+    "--parallel", "4",
+    "--kv-unified",
     "--n-gpu-layers", "all",
     "-fa", "on",
     "-ot", "per_layer_token_embd=CPU",
@@ -61,15 +68,18 @@ engine_args = [
 ]
 
 # Measured on owens-pc's 3090 Ti, 2026-12-05, llama.cpp b13002 at -c 204800 with the flags
-# above: the card went from 2,292 MiB (desktop) to 23,356 MiB loaded and 23,493 MiB at the peak
-# of the 177,719-token read, so the model takes 21,201 MiB (22,230,859,776 B). The parts are
-# read against that whole: the KV cache is the 10 attention layers' K and V at q4_0 (2 heads x
-# 256 x 2 x 10 = 10,240 values a token, 18 B per 32: 5,760 B), the weights the core's tensors on
-# the card, and the overhead the DeltaNet state, compute buffers and CUDA context, which grow
-# with the context (at -c 8192 with an f16 cache the whole was 19,512 MiB).
+# above (4 slots, one unified pool): the card went from ~2,100 MiB (desktop) to a peak of
+# 23,879 MiB during a 177,661-token read, so the model takes 21,779 MiB (22,836,994,048 B),
+# 578 MiB more than with one slot (21,201 MiB). That is inside the 21.5 GiB the PC allows since
+# Owen lowered its desktop reserve to 2.5 GiB (2026-12-05); at the old 3 GiB it did not fit. The
+# parts are read against that whole: the KV cache is the 10 attention layers' K and V at q4_0
+# (2 heads x 256 x 2 x 10 = 10,240 values a token, 18 B per 32: 5,760 B), the weights the core's
+# tensors on the card, and the overhead the DeltaNet state per slot, compute buffers and CUDA
+# context, which grow with the context and the slots (at -c 8192, one slot and an f16 cache the
+# whole was 19,512 MiB).
 [backends.cuda-linux.memory]
 weights_bytes = 19_500_000_000
-overhead_bytes = 1_551_211_776
+overhead_bytes = 2_157_314_048
 kv_bytes_per_token = 5_760
 basis = "measured"
 measured_at_context = 204800

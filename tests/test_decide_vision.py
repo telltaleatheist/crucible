@@ -355,7 +355,7 @@ def test_a_pick_under_4b_recommends_an_api_key_and_names_where(name: str) -> Non
     ) in verdict.reason
 
 
-@pytest.mark.parametrize("card,model", [(CUDA_16, "qwen3.5-4b"), (PC, "qwen3.8-27b-4bit")])
+@pytest.mark.parametrize("card,model", [(CUDA_16, "qwen3.5-4b"), (PC, "qwen4-35b-a3b")])
 def test_a_pick_at_4b_or_above_recommends_nothing(card: tuple, model: str) -> None:
     verdict = on(card, "generate")
     assert verdict.selected == model

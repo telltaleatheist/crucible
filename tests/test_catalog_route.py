@@ -73,6 +73,7 @@ def test_a_row_carries_exactly_the_contract_s_fields(
             "resident",
             "form",
             "form_reason",
+            "removed_here",
         }
 
 

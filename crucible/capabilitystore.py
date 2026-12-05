@@ -21,6 +21,7 @@ def decide_on(
     chosen: Mapping[str, str],
     audio_low_vram: bool,
     packages: frozenset[str],
+    removed: frozenset[str] = frozenset(),
 ) -> tuple[verdict.Decision, ...]:
     return verdict.decide_all(
         backend_kind,
@@ -31,6 +32,7 @@ def decide_on(
         audio_low_vram=audio_low_vram,
         card=card,
         packages=packages,
+        removed=removed,
     )
 
 
@@ -57,6 +59,7 @@ def decide_for(
         audio_low_vram=low_vram_for(config, backend).on,
         card=card if card is not None else card_for(config.home, backend.gpu),
         packages=config.packages,
+        removed=config.removed_models,
     )
 
 

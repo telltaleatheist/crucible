@@ -58,19 +58,20 @@ def test_decide_work_cites_the_door_and_is_not_sixteen_states() -> None:
 
 def test_every_text_verb_has_its_goal_and_no_floor() -> None:
     """docs/VERB-SIZING.md rule 2 and section 5: the 9B floor is gone; a goal caps the
-    automatic pick instead."""
+    automatic pick instead, and generate's is the largest that fits (Owen, 2026-12-05)."""
     goals = {name: BY_NAME[name].goal for name in TEXT_VERBS}
     assert {name: goal.params_b for name, goal in goals.items()} == {
-        "generate": 27, "decide": 9, "rerank": 8,
+        "generate": None, "decide": 9, "rerank": 8,
     }
     assert goals["generate"] is CHAT_GOAL
     assert not hasattr(BY_NAME["generate"], "min_params_b")
 
 
 LINEUPS = {
-    ("generate", CUDA_LINUX): ["qwen3.8-27b-4bit", "qwen3.5-9b", *CUDA_SMALL_TIERS],
-    ("generate", MLX_DARWIN): ["qwen3.8-27b-8bit", "qwen3.8-27b-4bit", "qwen3.5-9b",
-                                *SMALL_TIERS],
+    ("generate", CUDA_LINUX): ["qwen4-35b-a3b", "qwen3.8-27b-4bit", "qwen3.5-9b",
+                               *CUDA_SMALL_TIERS],
+    ("generate", MLX_DARWIN): ["qwen3.8-27b-8bit", "qwen4-35b-a3b", "qwen3.8-27b-4bit",
+                                "qwen3.5-9b", *SMALL_TIERS],
     ("generate", LLAMA_WINDOWS): ["qwen3.8-27b-4bit", "qwen3.5-9b", *SMALL_TIERS],
 }
 
@@ -85,10 +86,10 @@ def test_the_text_classes_run_down_to_the_0_8b(backend: str) -> None:
 @pytest.mark.parametrize("backend", [CUDA_LINUX, MLX_DARWIN, LLAMA_WINDOWS])
 def test_decide_offers_every_tier_best_first(backend: str) -> None:
     expected = {
-        CUDA_LINUX: ["qwen3.8-27b-4bit-vl", "qwen3.5-9b-vl", "qwen3.8-27b-4bit",
-                     "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b", "qwen3.5-4b-8bit",
-                     "qwen3.5-0.8b"],
-        MLX_DARWIN: ["qwen3.8-27b-8bit", "qwen3.8-27b-4bit", "qwen3.5-9b-vl",
+        CUDA_LINUX: ["qwen3.8-27b-4bit-vl", "qwen3.5-9b-vl", "qwen4-35b-a3b",
+                     "qwen3.8-27b-4bit", "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b",
+                     "qwen3.5-4b-8bit", "qwen3.5-0.8b"],
+        MLX_DARWIN: ["qwen3.8-27b-8bit", "qwen4-35b-a3b", "qwen3.8-27b-4bit", "qwen3.5-9b-vl",
                      "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b", "qwen3.5-0.8b"],
         LLAMA_WINDOWS: ["qwen3.8-27b-4bit-vl", "qwen3.8-27b-4bit",
                         "qwen3.5-9b-vl", "qwen3.5-9b", "qwen3.5-4b",
@@ -100,6 +101,12 @@ def test_decide_offers_every_tier_best_first(backend: str) -> None:
 @pytest.mark.parametrize("model_id", SMALL_TIERS)
 def test_a_small_tier_serves_every_text_verb(model_id: str) -> None:
     assert set(classes_for_model(model_id)) == set(TEXT_VERBS)
+
+
+def test_qwen4_serves_every_text_verb_and_its_goals_keep_decide_on_the_9b() -> None:
+    """Owen, 2026-12-05: "lets make sure the 35b is available for all verbs that it fits" and
+    "decide stays with the 9b"."""
+    assert set(classes_for_model("qwen4-35b-a3b")) == set(TEXT_VERBS)
 
 
 def test_the_nine_b_and_the_27bs_keep_their_classes_and_gain_decide() -> None:

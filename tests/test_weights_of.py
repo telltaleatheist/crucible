@@ -364,12 +364,12 @@ def test_the_nine_b_vl_has_no_context_on_the_3090ti() -> None:
 def test_decide_lists_the_aliases_and_the_text_classes_do_not() -> None:
     expected_decide = {
         CUDA_LINUX: [
-            "qwen3.8-27b-4bit-vl", "qwen3.5-9b-vl", "qwen3.8-27b-4bit",
+            "qwen3.8-27b-4bit-vl", "qwen3.5-9b-vl", "qwen4-35b-a3b", "qwen3.8-27b-4bit",
             "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b", "qwen3.5-4b-8bit", "qwen3.5-0.8b",
         ],
         MLX_DARWIN: [
-            "qwen3.8-27b-8bit", "qwen3.8-27b-4bit", "qwen3.5-9b-vl", "qwen3.5-9b",
-            "qwen3.5-4b", "qwen3.5-2b", "qwen3.5-0.8b",
+            "qwen3.8-27b-8bit", "qwen4-35b-a3b", "qwen3.8-27b-4bit", "qwen3.5-9b-vl",
+            "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b", "qwen3.5-0.8b",
         ],
         LLAMA_WINDOWS: [
             "qwen3.8-27b-4bit-vl", "qwen3.8-27b-4bit", "qwen3.5-9b-vl",
@@ -378,9 +378,10 @@ def test_decide_lists_the_aliases_and_the_text_classes_do_not() -> None:
     }
     text = {
         "generate": {
-            CUDA_LINUX: ["qwen3.8-27b-4bit", "qwen3.5-9b", "qwen3.5-4b", "qwen3.5-2b",
-                         "qwen3.5-4b-8bit", "qwen3.5-0.8b"],
-            MLX_DARWIN: ["qwen3.8-27b-8bit", "qwen3.8-27b-4bit", "qwen3.5-9b", *SMALL],
+            CUDA_LINUX: ["qwen4-35b-a3b", "qwen3.8-27b-4bit", "qwen3.5-9b", "qwen3.5-4b",
+                         "qwen3.5-2b", "qwen3.5-4b-8bit", "qwen3.5-0.8b"],
+            MLX_DARWIN: ["qwen3.8-27b-8bit", "qwen4-35b-a3b", "qwen3.8-27b-4bit", "qwen3.5-9b",
+                         *SMALL],
             LLAMA_WINDOWS: ["qwen3.8-27b-4bit", "qwen3.5-9b", *SMALL],
         },
     }

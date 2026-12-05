@@ -11,6 +11,7 @@ from .. import (
     catalog,
     denoisemodels,
     imageweights,
+    removedmodels,
     rvcbase,
     scoreweights,
     videoweights,
@@ -133,6 +134,8 @@ def cmd_remove(args: argparse.Namespace) -> int:
                 config, backend, args.kind, args.id, holder=_nobody_holds
             )
             gone, bytes_freed = removed.path, removed.found.bytes
+            if args.kind == removedmodels.KIND:
+                removedmodels.mark(config, backend, (args.id,))
     except catalog.RemoveRefused as exc:
         return _fail(f"{exc.code}: {exc}")
     except weights.WeightsShared as exc:
@@ -322,6 +325,9 @@ def _cmd_models_pull(args: argparse.Namespace) -> int:
     except weights.WeightsError as exc:
         return _fail(str(exc))
     print(f"{manifest.id}: {result.bytes / 1e9:.2f} GB at {result.path}")
+    if removedmodels.clear(config, backend, (manifest.id,)):
+        print(f"  {manifest.id} was removed here before; installed on purpose, it is "
+              "a pick and an install-on-submit model again")
     package = _package_still_needed(config, backend, manifest.id)
     if package is not None:
         print(package)

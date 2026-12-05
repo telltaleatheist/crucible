@@ -203,6 +203,20 @@ wrong with this server's STATE, so a misspelled id is not answered with "it is i
 use"). It was built for history/PHASE15-HOST.md 3.5a, so that the host never reaches into
 `crucible/weights.py`'s layout from outside.
 
+Since 2.0.47 a model removed here stays removed (crucible/removedmodels.py, Dispatch
+decision #377). The removal is recorded in config.toml as `[catalog] removed_models`;
+install-on-submit never pulls it back, and a request naming it is refused
+`409 model_not_installed` ("not installed on this machine", with
+`crucible models pull <id>` to install it on purpose and `details.removed_here: true`),
+the way a model the build never had is. No automatic pick (generate's largest, decide,
+rerank, any capability row) takes it, and the capability record is re-decided at once. A
+person's own `local_models` choice of it still stands. `GET /v1/catalog` still lists it,
+with `removed_here: true`. An explicit install, `crucible models pull <id>` or a `pull`
+task, installs it again and clears the mark. Owen, 2026-12-05: "some people who use
+crucible might still want the 27b. it should just say the package isnt available. like
+if they called cogito 14b. thats not available on the system, so it should tell them
+that".
+
 So Owen's *"they should have a way to delete models from crucible, too. probably
 through bookforge/foundry settings"* is an APP-SIDE job only. Nothing is owed in
 Crucible: the settings pages need a row per installed subject with its size and a

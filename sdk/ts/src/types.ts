@@ -6,6 +6,17 @@ export const API_VERSION = 1;
  * `[auth] mode`: `token` asks every call but `ping` for `Authorization: Bearer <token>`; `none`
  * asks for nothing, like Ollama, and ignores a bearer that is sent anyway.
  */
+/**
+ * A size ceiling in billions of parameters, or `'largest'`: no ceiling, the largest model that
+ * fits the machine. Owen, 2026-12-05: "this sould be a shared method of request between
+ * bookforge, briefcase, and all the other apps i run with models. it should be able to request
+ * the largest available model". It is THE way an app asks for the biggest: Crucible decides what
+ * that is on each machine (Qwen4-35B-A3B on the PC and the Mac today; the next largest that fits
+ * elsewhere). On the wire it is no `max_params_b` and, where the call names no verb, `verb:
+ * "generate"`, so a server older than 2.0.47 answers with its own default rather than a refusal.
+ */
+export type ParamsCeiling = number | 'largest';
+
 export type AuthMode = 'token' | 'none';
 
 /** Every {@link AuthMode}, in the order the server's docs list them. */
@@ -416,7 +427,7 @@ export interface SessionOptions {
    * {@link CrucibleSession.model} names the model chosen. Refused `model_with_ceiling` beside a
    * `model`, `nothing_fits_ceiling` when nothing fits.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   /**
    * The context, in tokens, the session's work measured: what its largest request needs, prompt
    * and answer together (wire `context_tokens`). 2.0.39+: a model loaded for the session starts at
@@ -1191,9 +1202,9 @@ export interface ChatOptions {
    * fits the card at or below it, the most parameters first, then the highest precision. It never
    * raises the pick. Sent as `max_params_b`; beside a `model` it is refused `model_with_ceiling`,
    * and with nothing at or below it `nothing_fits_ceiling`. The reply's `model` names the model
-   * chosen.
+   * chosen. `'largest'` ({@link ParamsCeiling}) asks for the largest model that fits instead.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   readonly messages: readonly ChatMessage[];
   readonly temperature?: number;
   readonly topP?: number;
@@ -1431,7 +1442,7 @@ export interface DecideRequest {
    * Beside `model` it is 400 `model_with_ceiling`; beside `images`, 400 `invalid_request`;
    * nothing that small installed is 409 `nothing_fits_ceiling`.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
 }
 
 /** `DecideRequest.missing`: refuse a decision with a label outside the top-K, or report it. */
@@ -1582,7 +1593,7 @@ export interface EmbedRequest {
   /** An earlier answer's `model.fingerprint`: serve exactly that identity or refuse. */
   readonly fingerprint?: string;
   /** A ceiling in billions of parameters, when no model is named. */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   /** A Matryoshka prefix length (renormalised); omitted, the model's own length. */
   readonly dimensions?: number;
   /** Omitted: `float`. */
@@ -1639,7 +1650,7 @@ export interface RerankRequest {
   readonly model?: string;
   readonly form?: string;
   /** A ceiling in billions of parameters, when no model is named. */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
 }
 
 export interface RerankModelInfo {
@@ -1738,7 +1749,7 @@ export interface ResolveOptions {
   readonly verb?: string;
   readonly model?: string;
   /** As {@link ChatOptions.maxParamsB}; refused for `decide` and `image`, whose doors take none. */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   readonly form?: string;
   /** For `decide`: how many images the decision carries (it may switch to a vision form). */
   readonly images?: number;
@@ -1786,7 +1797,26 @@ export interface ResolvePreview {
    * (`native_width`, `native_height`, `quality_min_side`, defaults, `negative_prompt`).
    */
   readonly facts: Readonly<Record<string, unknown>> | null;
+  /**
+   * The picked model's context limit on this server (2.0.47+; null from an older server, or
+   * when nothing was picked). Ask for the largest (`maxParamsB: 'largest'`), read
+   * `context.tokens`, and size the work to it. Owen, 2026-12-05: "lets configure it to hand the
+   * context limit to the calling app so it knows".
+   */
+  readonly context: ResolveContext | null;
   readonly refused: ResolveRefusal | null;
+}
+
+/** {@link ResolvePreview.context}: what the picked model holds on this server. */
+export interface ResolveContext {
+  /** The most context an app may use here, in tokens. */
+  readonly tokens: number;
+  /** The context the model is started with here (the resident engine's when it is resident). */
+  readonly startsAt: number | null;
+  /** What bounds `tokens`: `card` (memory) or `max_context` (the model's served maximum). */
+  readonly limitedBy: string | null;
+  /** How the figure is known: `measured`, `computed` or `declared`. */
+  readonly basis: string | null;
 }
 
 /** `GET /v1/info`'s `verbs` entry: whether this server serves the verb now, and with what. */
@@ -1832,7 +1862,7 @@ export interface DecideItemsRequest {
    * Beside `model` it is 400 `model_with_ceiling`; beside `images`, 400 `invalid_request`;
    * nothing that small installed is 409 `nothing_fits_ceiling`.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
 }
 
 /** The items form's reply: one choice answer per item, in item order. */
@@ -2021,7 +2051,7 @@ export interface LoadModelOptions {
    * With no model: a ceiling on the verb's model (`params.max_params_b`; the verb defaults to
    * `generate`), as {@link ChatOptions.maxParamsB} caps a chat's.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   /**
    * The form to load (`params.form`), for a model with more than one (`ModelInfo.forms`).
    * Omitted: the form the server's card takes.
@@ -3071,6 +3101,13 @@ export interface CatalogRow {
   readonly form: string | null;
   /** Why this card takes `form`; null for a row without forms. */
   readonly formReason: string | null;
+  /**
+   * A model a person removed on this machine (2.0.47): still listed, but no automatic pick
+   * takes it and install-on-submit never pulls it back; a request naming it is refused
+   * `model_not_installed`. An explicit pull installs it again and clears this. False from
+   * an older server.
+   */
+  readonly removedHere: boolean;
 }
 
 /** One `pull`: fetch a subject's weights. */

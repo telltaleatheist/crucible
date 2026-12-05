@@ -358,6 +358,8 @@ def goal_phrase(
     the largest that fits this card". `ranked` is the class's pick order on this host."""
     goal = entry.goal
     assert goal is not None and picked.params_b is not None and picked.bits is not None
+    if goal.params_b is None:
+        return f"{picked.params_b:g}B, the largest that fits this card"
     if picked.params_b < goal.params_b:
         return f"goal {goal.words}; the largest that fits this card"
     spare = gib_text(budget - picked.need_bytes(work))
@@ -378,7 +380,7 @@ def above_goal_note(entry: "CapabilityClass", fitting: "tuple[Candidate, ...]") 
     """The fitting candidates a goal class's automatic pick passed over for being above
     its goal: a person may still choose one in Settings."""
     goal = entry.goal
-    if goal is None:
+    if goal is None or goal.params_b is None:
         return ""
     above = [c.id for c in fitting if c.params_b is not None and c.params_b > goal.params_b]
     if not above:

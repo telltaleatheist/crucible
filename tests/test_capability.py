@@ -68,36 +68,30 @@ def _decide(
     )
 
 
-def test_the_3090ti_chats_on_the_4bit_27b_which_is_what_owen_already_does() -> None:
+def test_the_3090ti_chats_on_the_largest_model_that_fits() -> None:
+    """Owen, 2026-12-05: "instead of defaulting to the 27b i want it to pull the 35b if it
+    requests the biggest"."""
     verdict = _decide("generate", "cuda-linux", THREE_NINETY, CUDA_RESERVE)
     assert verdict.enabled is True
-    assert verdict.selected == "qwen3.8-27b-4bit"
+    assert verdict.selected == "qwen4-35b-a3b"
     assert verdict.shortfall_bytes == 0
-    assert "qwen3.8-27b-8bit" not in [c.id for c in verdict.candidates]
 
 
-def test_the_mac_selects_the_8bit_27b_over_the_4bit() -> None:
+def test_the_mac_chats_on_the_largest_model_that_fits() -> None:
     verdict = _decide("generate", "mlx-darwin", STUDIO, MAC_RESERVE)
     assert verdict.enabled is True
-    assert verdict.selected == "qwen3.8-27b-8bit", (
-        "the Mac must take the 8-bit: it is the best candidate that fits, and "
-        "fitting it is the reason the bf16 was replaced rather than dropped"
-    )
-    ids = [c.id for c in verdict.candidates]
-    assert ids[0] == "qwen3.8-27b-8bit", "best-first must still walk largest first"
-    assert verdict.fit_count == 6, "the two 27Bs, the 9B and the three small tiers"
+    assert verdict.selected == "qwen4-35b-a3b"
+    assert verdict.fit_count == len(verdict.candidates), "the Studio holds every text model"
 
 
 def test_best_precision_first_not_smallest_that_fits() -> None:
-    verdict = _decide("generate", "mlx-darwin", 200 * GIB, MAC_RESERVE)
-    assert verdict.selected == "qwen3.8-27b-8bit", (
-        "with room for both, the rule must take the better one, not the smaller"
+    verdict = _decide("decide", "mlx-darwin", 200 * GIB, MAC_RESERVE)
+    assert verdict.selected == "qwen3.5-9b", (
+        "with room for both, the rule must take the better one, not the smaller: the 9B at "
+        "16-bit, at decide's 9B goal"
     )
-    assert verdict.fit_count == 6
-    pc = _decide("generate", "cuda-linux", 200 * GIB, CUDA_RESERVE)
-    assert pc.selected == "qwen3.8-27b-4bit"
-    assert pc.fit_count == 6, "the 27B, the 9B and the four small tiers (the 4B twice)"
-    assert "qwen3.8-27b-8bit" not in [c.id for c in pc.candidates]
+    pc = _decide("decide", "cuda-linux", 200 * GIB, CUDA_RESERVE)
+    assert pc.selected == "qwen3.5-9b"
 
 
 def test_the_selected_id_does_not_depend_on_catalog_order() -> None:
@@ -128,7 +122,7 @@ def test_higgs_is_binary_and_a_six_gig_card_loses_tts_entirely() -> None:
 def test_generate_is_off_only_where_even_the_0_8b_does_not_fit_and_says_so() -> None:
     verdict = _decide("generate", "cuda-linux", SIX_GIG, CUDA_RESERVE)
     assert verdict.enabled is False
-    assert "the smallest of 6 qwen3.8 and qwen3.5 variants is qwen3.5-0.8b" in verdict.reason
+    assert "qwen4, qwen3.8 and qwen3.5 variants is qwen3.5-0.8b" in verdict.reason
     assert verdict.summary.startswith("cannot generate text")
 
 
@@ -293,7 +287,7 @@ def test_the_capability_record_round_trips_through_config_toml(home: Path) -> No
     _write(home, capability=written)
     read_back = load_config(home).capability
     assert read_back == written
-    assert read_back.row("generate").selected == "qwen3.8-27b-4bit"
+    assert read_back.row("generate").selected == "qwen4-35b-a3b"
 
 
 def test_a_config_with_no_capability_table_reads_as_NOT_DECIDED(home: Path) -> None:
@@ -720,12 +714,13 @@ def test_a_routed_class_summarises_where_the_work_goes() -> None:
     assert "cannot" not in row.summary
 
 
-def test_generate_is_one_routable_client_sized_class_with_the_27b_goal() -> None:
+def test_generate_is_one_routable_client_sized_class_that_takes_the_largest() -> None:
     entry = BY_NAME["generate"]
     assert entry.job_type == "llm"
     assert entry.routable is True
     assert entry.client_sized is True
-    assert entry.goal is capabilityclasses.CHAT_GOAL and entry.goal.params_b == 27
+    assert entry.goal is capabilityclasses.CHAT_GOAL and entry.goal.params_b is None
+    assert entry.goal.words == "the largest that fits"
     assert entry.work is not None
     assert (entry.work.tokens, entry.work.concurrency) == (8192, 1)
     assert entry.work.tokens == capabilityclasses.GENERATE_DEFAULT_TOKENS
@@ -820,13 +815,13 @@ def test_the_fit_follows_the_clients_stated_context(make_client, auth) -> None:
         after = instance.get("/v1/capability", headers=auth)
     assert small.status_code == 200, small.text
     row = _rows(small)["generate"]
-    assert row["enabled"] is True and row["selected"] == "qwen3.8-27b-4bit"
+    assert row["enabled"] is True and row["selected"] == "qwen4-35b-a3b"
     assert row["work"]["from"] == "request"
     assert (row["work"]["tokens"], row["work"]["concurrency"]) == (4096, 1)
 
     assert wide.status_code == 200, wide.text
     row = _rows(wide)["generate"]
-    assert row["enabled"] is True and row["selected"] == "qwen3.5-9b", row
+    assert row["enabled"] is True and row["selected"] == "qwen4-35b-a3b", row
     assert (row["work"]["tokens"], row["work"]["concurrency"]) == (32768, 2)
     assert {c["concurrency"] for c in row["context_ceilings"]} == {2}
 
@@ -837,28 +832,27 @@ def test_the_fit_follows_the_clients_stated_context(make_client, auth) -> None:
 def test_a_context_above_the_ceiling_is_refused_by_name_and_never_clamped(
     make_client, auth
 ) -> None:
-    """A long request gets a smaller model (docs/VERB-SIZING.md 1a.2): 70000 tokens is
-    past the 9B's 65536 and is served by the 4B; past every model's 131072 it is refused."""
+    """A long request gets the model that holds it (docs/VERB-SIZING.md 1a.2): 140000 tokens
+    is past every Qwen 3.x's 131072 and is served by Qwen4; past what Qwen4 holds on this card
+    it is refused, naming Qwen4's ceiling."""
     decided = _generate_record("cuda-linux", THREE_NINETY, CUDA_RESERVE, "nvidia")
     with make_client(capability=decided) as instance:
         long = instance.get(
-            "/v1/capability?class=generate&context_tokens=70000", headers=auth
-        )
-        body = instance.get(
             "/v1/capability?class=generate&context_tokens=140000", headers=auth
         )
+        body = instance.get(
+            "/v1/capability?class=generate&context_tokens=400000", headers=auth
+        )
     assert long.status_code == 200, long.text
-    assert _rows(long)["generate"]["selected"] == "qwen3.5-4b"
+    assert _rows(long)["generate"]["selected"] == "qwen4-35b-a3b"
     assert body.status_code == 400, body.text
     error = body.json()["error"]
     assert error["code"] == "context_over_limit"
     details = error["details"]
-    assert details["requested"] == {"tokens": 140000, "concurrency": 1}
-    assert details["ceiling"]["tokens"] == 131072
-    assert details["ceiling"]["model"] == "qwen3.5-4b"
-    assert details["ceiling"]["bound_by"] == "served"
-    assert details["ceiling"]["served_context_source"]
-    assert "140000" in error["message"] and "131072" in error["message"]
+    assert details["requested"] == {"tokens": 400000, "concurrency": 1}
+    assert details["ceiling"]["model"] == "qwen4-35b-a3b"
+    assert 140000 <= details["ceiling"]["tokens"] <= 204800
+    assert "400000" in error["message"]
 
 
 def test_a_mac_serves_what_the_card_cannot(make_client, auth) -> None:
@@ -869,10 +863,9 @@ def test_a_mac_serves_what_the_card_cannot(make_client, auth) -> None:
         )
     assert body.status_code == 200, body.text
     row = _rows(body)["generate"]
-    assert row["enabled"] is True and row["selected"] == "qwen3.8-27b-8bit", row
+    assert row["enabled"] is True and row["selected"] == "qwen4-35b-a3b", row
     ceilings = {c["model"]: c for c in row["context_ceilings"]}
-    assert ceilings["qwen3.8-27b-4bit"]["tokens"] == 131072
-    assert ceilings["qwen3.8-27b-8bit"]["tokens"] == 131072
+    assert ceilings["qwen4-35b-a3b"]["tokens"] == 1048576, "the Mac holds Qwen4's whole 1M"
 
 
 def test_a_chosen_model_is_the_one_whose_ceiling_governs() -> None:

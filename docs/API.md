@@ -62,7 +62,7 @@ Every route this server answers and every job type it runs, one line each. The s
 
 | route | what it does |
 | --- | --- |
-| `POST /anthropic/v1/messages` | An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send `X-Crucible-Api: 1` (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`). |
+| `POST /anthropic/v1/messages` | An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send the API-version header with version 1, as every door takes it (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`; docs/internals/api.md). |
 | `POST /anthropic/v1/messages/count_tokens` | Anthropic's token count (POST /v1/messages/count_tokens) from the model's own tokenizer, for a model that is resident now. |
 | `POST /openai/v1/chat/completions` | An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/<id>` model, forwarded to that upstream. |
 | `POST /openai/v1/embeddings` | OpenAI's embeddings: `{object: "list", data: [{embedding, index}], model, usage}`, unit-length vectors, with what wrote them under `crucible` (its `model.fingerprint` is what to store beside them; docs/internals/api.md "Embed"). |
@@ -875,7 +875,7 @@ Every subject this backend can hold, installed or not.
 
 ### `DELETE /v1/catalog/{kind}/{subject_id}`
 
-Delete an installed subject's files. Refused while the subject is resident or named by a running task.
+Delete an installed subject's files. Refused while the subject is resident or named by a running task. A model removed stays removed on this machine (`[catalog] removed_models`) until an explicit pull.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -1389,7 +1389,7 @@ Anthropic's Messages API answered by this server's own llama-server models, for 
 
 ### `POST /anthropic/v1/messages`
 
-An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send `X-Crucible-Api: 1` (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`). The model must run on llama-server here, which answers the Messages API itself: the door translates nothing and relays the request and the answer, streamed or not; any other engine is refused `messages_not_served` and an upstream's model `messages_upstream_not_served`, before anything waits. Like a chat, a request whose model is not resident, or whose engine is busy, waits in the server's line (up to an hour, or `queue.max_wait_s`) and its model is loaded for it; `"queue": false` refuses at once instead. The reply's `model` is Crucible's id.
+An Anthropic Messages request (POST /v1/messages in Anthropic's API) answered by this server's own model, so Claude Code and the Anthropic SDKs can use it: set the base URL to `http://<host>:7100/anthropic`, the token as the bearer (`ANTHROPIC_AUTH_TOKEN`), and send the API-version header with version 1, as every door takes it (Claude Code: `ANTHROPIC_CUSTOM_HEADERS`; docs/internals/api.md). The model must run on llama-server here, which answers the Messages API itself: the door translates nothing and relays the request and the answer, streamed or not; any other engine is refused `messages_not_served` and an upstream's model `messages_upstream_not_served`, before anything waits. Like a chat, a request whose model is not resident, or whose engine is busy, waits in the server's line (up to an hour, or `queue.max_wait_s`) and its model is loaded for it; `"queue": false` refuses at once instead. The reply's `model` is Crucible's id.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -1638,7 +1638,7 @@ A relevance probability per document for one query: P(yes) normalised against P(
 
 ### `GET /v1/resolve`
 
-Which model a request would be served by, without sending it: nothing is loaded, reserved or queued. The query is the request's own choosing fields: `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `image`), `model`, `max_params_b`, `form`, and for `decide` `images` (how many the decision carries). The answer names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its `params_b`, `bits`, `engine` and `form`, whether it is `installed` and `resident`, its `fit` for the verb's working context (`need_bytes`, `available_bytes`), and its `facts`: a text model's GET /v1/models row, an image model's playground facts (native size, `quality_min_side`, defaults, negative prompt). A request the door would refuse while choosing answers 200 with `refused` holding the same `status`, `code`, `message` and `details` the door would send, and `model` null. It reads what the door reads before anything waits; what a door refuses later, about the body itself (a schema, a prefill), it does not.
+Which model a request would be served by, without sending it: nothing is loaded, reserved or queued. The query is the request's own choosing fields: `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `image`), `model`, `max_params_b`, `form`, and for `decide` `images` (how many the decision carries). The answer names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its `params_b`, `bits`, `engine` and `form`, whether it is `installed` and `resident`, its `fit` for the verb's working context (`need_bytes`, `available_bytes`), its `context` on this machine (`tokens`, the most an app may use; `starts_at`, what it loads with; `limited_by`; `basis`: size the work to `context.tokens`), and its `facts`: a text model's GET /v1/models row, an image model's playground facts (native size, `quality_min_side`, defaults, negative prompt). A request the door would refuse while choosing answers 200 with `refused` holding the same `status`, `code`, `message` and `details` the door would send, and `model` null. It reads what the door reads before anything waits; what a door refuses later, about the body itself (a schema, a prefill), it does not.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -1646,7 +1646,7 @@ Which model a request would be served by, without sending it: nothing is loaded,
 | --- | --- | --- | --- | --- |
 | `verb` | query | no | string or null | The verb whose door is previewed: `generate` (the default: a chat), `decide`, `embed`, `rerank`, `image`. |
 | `model` | query | no | string or null | As the request's `model`. |
-| `max_params_b` | query | no | string or null | As the request's `max_params_b`, read the same way (a number above 0); `decide` and `image` take none. |
+| `max_params_b` | query | no | string or null | As the request's `max_params_b`, read the same way (a number above 0, or `largest` for none: the largest model that fits); `decide` and `image` take none. |
 | `form` | query | no | string or null | As the request's `form`. |
 | `images` | query | no | string or null | For `decide`: how many images the decision carries (with images it may be served by a vision form). |
 

@@ -7,7 +7,7 @@ import {
   type FleetServerReason,
 } from './errors.js';
 import { requireSeconds } from './queue.js';
-import type { CardWaitData, QueuePosition, SessionOptions } from './types.js';
+import type { CardWaitData, ParamsCeiling, QueuePosition, SessionOptions } from './types.js';
 
 /** The feature a server lists in `GET /v1/info` when it has queue sessions. */
 const QUEUE_SESSIONS_FEATURE = 'queue.sessions';
@@ -30,7 +30,7 @@ export interface FleetSessionOptions {
    * In place of `model`: each server opens with its own model for `act`, capped at this many
    * billions of parameters ({@link SessionOptions.maxParamsB}); every server is asked with it.
    */
-  readonly maxParamsB?: number;
+  readonly maxParamsB?: ParamsCeiling;
   /** The session's idle close, as {@link SessionOptions.idleS}; every server is asked with it. */
   readonly idleS?: number;
   /**

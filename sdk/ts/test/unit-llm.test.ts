@@ -596,6 +596,47 @@ test('resolve previews a request with its own choosing fields and reads the answ
   await assert.rejects(client().resolve(), /resolve has no field "fit"/);
 });
 
+test("maxParamsB 'largest' asks for the largest model that fits: no ceiling on the wire", async () => {
+  // Owen, 2026-12-05: "it should be able to request the largest available model".
+  handle = (_request, response) => json(response, 200, { ...COMPLETION, model: 'qwen4-35b-a3b' });
+  const answer = await client().chat({ maxParamsB: 'largest', messages: [{ role: 'user', content: 'hi' }] });
+  assert.deepEqual(JSON.parse(lastBody), { messages: [{ role: 'user', content: 'hi' }], stream: false });
+  assert.equal(answer.model, 'qwen4-35b-a3b');
+
+  handle = (_request, response) => json(response, 200, { job_id: 'job-load-largest' });
+  await client().loadModel(null, { maxParamsB: 'largest' });
+  assert.deepEqual(JSON.parse(lastBody), { type: 'load-model', params: { verb: 'generate' }, inputs: {} });
+  await client().loadModel(null, { verb: 'decide', maxParamsB: 'largest' });
+  assert.deepEqual(JSON.parse(lastBody), { type: 'load-model', params: { verb: 'decide' }, inputs: {} });
+  await assert.rejects(
+    client().chat({ maxParamsB: 'biggest' as unknown as number, messages: [{ role: 'user', content: 'hi' }] }),
+    (error: unknown) => error instanceof CrucibleConfigError && error.option === 'maxParamsB',
+  );
+});
+
+test("resolve with maxParamsB 'largest' names the verb, and reads the context limit", async () => {
+  const preview = {
+    verb: 'generate', door: 'POST /v1/openai/chat/completions', model: 'qwen4-35b-a3b',
+    source: 'auto', params_b: 35, bits: 4, engine: 'llama-server', form: null,
+    installed: true, resident: false,
+    fit: { fits: true, need_bytes: 21_000_000_000, available_bytes: 23_000_000_000,
+           context_tokens: 8192, concurrency: 1 },
+    facts: { id: 'qwen4-35b-a3b' },
+    context: { tokens: 204800, starts_at: 204800, limited_by: 'max_context', basis: 'measured' },
+    refused: null,
+    request: { model: null, verb: 'generate', max_params_b: null, form: null, images: null },
+  };
+  handle = (_request, response) => json(response, 200, preview);
+  const answer = await client().resolve({ maxParamsB: 'largest' });
+  assert.equal(lastPath, '/v1/resolve?verb=generate');
+  assert.equal(answer.model, 'qwen4-35b-a3b');
+  assert.deepEqual(answer.context, {
+    tokens: 204800, startsAt: 204800, limitedBy: 'max_context', basis: 'measured',
+  });
+  handle = (_request, response) => json(response, 200, { ...preview, context: undefined });
+  assert.equal((await client().resolve()).context, null, 'a server older than 2.0.47 says no context');
+});
+
 test('loadModel with no model sends the verb and the ceiling as params, and needs one of them', async () => {
   handle = (_request, response) => json(response, 200, { job_id: 'job-load-4' });
   await client().loadModel(null, { verb: 'generate', maxParamsB: 4 });

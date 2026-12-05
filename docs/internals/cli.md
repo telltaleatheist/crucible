@@ -307,7 +307,9 @@ It never chooses a backend. `crucible orchestrator` passes `--backend llama-wind
   this config and this backend, the CLI sends `DELETE /v1/catalog/{kind}/{id}` and the
   server's holder check applies. When nothing answers, the CLI removes directly with a
   holder that says nobody. The printed lines are the same either way, plus a `through:`
-  line when the server did it.
+  line when the server did it. Removing a model (either way) records it in
+  `[catalog] removed_models` (crucible/removedmodels.py), and `models pull` clears that
+  mark after its pull.
 - `denoise list` reports "stamped" and "present" separately. Two hand-placed files are
   usable but unstamped (`--force` pins them). `rvc pull-base` and `denoise pull` re-check
   the tree after the pull and refuse if a file is missing.

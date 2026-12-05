@@ -70,8 +70,8 @@ def _resolve(verb: str, config: Any, backend: Any, **request: Any) -> verbmodel.
 
 
 @pytest.mark.parametrize("host,registered,picked,chosen_by", [
-    ("pc", "qwen3.8-27b-4bit", "qwen3.5-4b", "max_params_b"),
-    ("mac", "qwen3.8-27b-8bit", "qwen3.5-4b", "max_params_b"),
+    ("pc", "qwen4-35b-a3b", "qwen3.5-4b", "max_params_b"),
+    ("mac", "qwen4-35b-a3b", "qwen3.5-4b", "max_params_b"),
     ("victoria", "qwen3.5-4b-8bit", "qwen3.5-4b-8bit", "registered"),
 ])
 def test_each_host_serves_a_4b_ceiling_with_its_biggest_4b(
@@ -303,12 +303,14 @@ def test_the_chat_door_refuses_a_mixed_or_unknown_choice_by_name(
 def test_a_verb_with_no_ceiling_is_served_by_the_registered_model(
     served: Any, auth: dict[str, str]
 ) -> None:
-    client, _ = served("qwen3.8-27b-4bit")
+    client, _ = served("qwen4-35b-a3b")
     response = client.post("/v1/openai/chat/completions", headers=auth, json={
         "messages": [{"role": "user", "content": "hi"}],
     })
     assert response.status_code == 200, response.text
-    assert response.json()["model"] == "qwen3.8-27b-4bit"
+    assert response.json()["model"] == "qwen4-35b-a3b", (
+        "generate's pick is the largest model that fits (Owen, 2026-12-05)"
+    )
 
 
 def test_a_session_opens_on_the_ceiling_s_model_and_its_ticket_names_it(
@@ -350,7 +352,7 @@ def test_the_info_lists_the_chat_verbs_and_the_feature(served: Any, auth: dict[s
     assert "chat.verbs" in info["features"]
     generate = info["verbs"]["generate"]
     assert generate["route"] == "POST /v1/openai/chat/completions"
-    assert generate["registered"] == "qwen3.8-27b-4bit" and generate["available"]
+    assert generate["registered"] == "qwen4-35b-a3b" and generate["available"]
     assert generate["limits"] == {} and "qwen3.5-4b" in generate["models"]
     assert set(info["verbs"]) >= {"embed", "rerank", "generate"}
     assert not {"clean", "translate", "simplify", "analysis"} & set(info["verbs"])
@@ -445,7 +447,19 @@ def test_the_preview_names_the_source_the_fit_and_the_facts(
     assert capped["facts"]["id"] == "qwen3.5-4b" and "max_context" in capped["facts"]
     assert capped["door"] == "POST /v1/openai/chat/completions"
     auto = _preview(client, auth)
-    assert (auto["model"], auto["source"]) == ("qwen3.8-27b-4bit", "auto")
+    assert (auto["model"], auto["source"]) == ("qwen4-35b-a3b", "auto")
+    # resolve hands the app the picked model's context limit here, read as its /v1/models row's
+    # max_context: on this test card (a 3 GiB desktop reserve) the card, not the 204,800 served,
+    # is what bounds it.
+    ceiling = auto["facts"]["max_context"]
+    assert auto["context"] == {
+        "tokens": ceiling["tokens"], "starts_at": 204800,
+        "limited_by": ceiling["limited_by"], "basis": ceiling["basis"],
+    }
+    assert 0 < auto["context"]["tokens"] <= 204800
+    largest = _preview(client, auth, max_params_b="largest")
+    assert (largest["model"], largest["source"]) == ("qwen4-35b-a3b", "auto")
+    assert largest["context"] == auto["context"]
     named = _preview(client, auth, model="qwen3.5-4b-bside")
     assert (named["model"], named["source"]) == ("qwen3.5-4b-bside", "model")
     decide = _preview(client, auth, verb="decide")
