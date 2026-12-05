@@ -665,6 +665,53 @@ class ToolsSpec:
         return {"format": self.format, "basis": self.basis}
 
 
+TEMPLATES_DIR_NAME = "templates"
+
+
+@dataclass(frozen=True)
+class TemplateSpec:
+    """A model's [template] table: a Jinja chat template Crucible ships beside the
+    manifests (models/templates/<file>) and llama-server reads in place of the GGUF's own
+    (`--chat-template-file`), and the `basis` saying what it changes and why."""
+
+    file: str
+    basis: str
+    path: Path
+
+    def to_dict(self) -> dict[str, str]:
+        return {"file": self.file, "basis": self.basis}
+
+
+def _parse_template(table: Any, path: Path, backends: dict[str, Any]) -> TemplateSpec:
+    where = f"{path.name} [template]"
+    if not isinstance(table, dict):
+        raise ManifestError(f"{where} must be a table")
+    stray = sorted(set(table) - {"file", "basis"})
+    if stray:
+        raise ManifestError(f"{where}: unknown key(s) {stray}; it has exactly file and basis")
+    name, basis = table.get("file"), table.get("basis")
+    if not isinstance(name, str) or name != Path(name).name or not name.endswith(".jinja"):
+        raise ManifestError(
+            f"{where}: `file` is a .jinja file name in models/{TEMPLATES_DIR_NAME}/, got "
+            f"{name!r}"
+        )
+    if not isinstance(basis, str) or not basis.strip():
+        raise ManifestError(
+            f"{where}: `basis` must say what the template changes from the model's own "
+            "and why"
+        )
+    others = sorted(kind for kind, block in backends.items() if block.engine != GGUF_ENGINE)
+    if others:
+        raise ManifestError(
+            f"{where}: a shipped template is read by {GGUF_ENGINE} only "
+            f"(--chat-template-file), and the {others} block(s) run another engine"
+        )
+    found = path.parent / TEMPLATES_DIR_NAME / name
+    if not found.is_file():
+        raise ManifestError(f"{where}: {found} does not exist")
+    return TemplateSpec(file=name, basis=basis.strip(), path=found)
+
+
 def _parse_tools(table: Any, path: Path) -> ToolsSpec:
     where = f"{path.name} [tools]"
     if not isinstance(table, dict):
@@ -747,6 +794,8 @@ class ModelManifest:
     # How its thinking is set apart from its answer; None leaves the thinking (if any)
     # wherever the engine puts it without being told.
     reasoning: ReasoningSpec | None = None
+    # A chat template Crucible ships in place of the GGUF's own (llama-server only).
+    template: "TemplateSpec | None" = None
 
     weights_family = "models"
 
@@ -1124,7 +1173,10 @@ def _parse_serves(
 
 
 _TOP_LEVEL_TABLES = frozenset(
-    {"model", "backends", "defaults", "local", "embed", "rerank", "tools", "reasoning"}
+    {
+        "model", "backends", "defaults", "local", "embed", "rerank", "tools", "reasoning",
+        "template",
+    }
 )
 
 
@@ -1761,6 +1813,11 @@ def _parse(document: dict[str, Any], path: Path, expected_id: str) -> ModelManif
             None
             if "reasoning" not in document
             else _parse_reasoning(document["reasoning"], path)
+        ),
+        template=(
+            None
+            if "template" not in document
+            else _parse_template(document["template"], path, backends)
         ),
     )
 

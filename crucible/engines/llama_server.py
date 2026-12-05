@@ -19,6 +19,9 @@ EMBED_FLAGS: tuple[str, ...] = ("--embedding", "--embeddings", "--pooling")
 # Derived from a model's [tools] (model_args): llama.cpp runs the GGUF's own chat template.
 JINJA_FLAG = "--jinja"
 
+# A chat template file in place of the GGUF's own (a manifest's [template]).
+TEMPLATE_FILE_FLAG = "--chat-template-file"
+
 FATAL_LINES: tuple[tuple[str, str, str], ...] = (
     (
         "cuda error: out of memory",
@@ -265,6 +268,13 @@ class LlamaServerEngine(SubprocessEngine):
             # The GGUF's own chat template renders `tools` and llama.cpp reads the
             # model's calls back by the format it detects in that template.
             args = [*args, JINJA_FLAG]
+        template = getattr(manifest, "template", None)
+        if template is not None:
+            # A template Crucible ships in place of the GGUF's own ([template]); llama.cpp
+            # reads a template file only through its Jinja engine.
+            if JINJA_FLAG not in args:
+                args = [*args, JINJA_FLAG]
+            args = [*args, TEMPLATE_FILE_FLAG, str(template.path)]
         embed = getattr(manifest, "embed", None)
         if embed is None:
             return args

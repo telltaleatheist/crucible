@@ -1,0 +1,87 @@
+[model]
+id = "qwen4-35b-a3b"
+# Its own family: no capability class offers it, so it is asked for by name only (Claude Code
+# through the Messages door, `claude --qwen`; CRU-7). Placing it in a verb's lineup is a
+# separate decision.
+family = "qwen4"
+params_b = 35
+context_default = 204800
+
+trained_context = 1048576
+modalities = ["text"]
+display = "Qwen 4 · 35B-A3B (4-bit)"
+description = "Qwen4's 35B mixture of experts (3B active), 4-bit, its 20B n-gram table (the engram) read from disk rather than held on the card; 200K tokens of context. Asked for by name: Claude Code reaches it through the Anthropic Messages door."
+
+# Qwen/Qwen4-35B-A3B (2026-12-03), architecture qwen4_moe: 35B MoE (8 routed + 1 shared of 256
+# experts), a 20B per-layer n-gram embedding (`per_layer_token_embd`, 128 x 160,003,584), 30
+# Gated DeltaNet and 10 sparse-attention layers (2 KV heads x 256), 1M native context. vLLM
+# 0.29 does not register it and no 4-bit build of it runs on Ampere there, so the PC serves a
+# GGUF on llama.cpp b13002, the first tag with the release's tokenizer (b10970 knew the
+# preview architecture, `qwen4exp`, but refused "unknown pre-tokenizer type: 'qwen4'").
+#
+# bartowski's IQ4_XS is one file, the core and the engram together (unsloth's split the engram
+# into a second file in a subfolder, which a manifest cannot name):
+#   Qwen4-35B-A3B-IQ4_XS.gguf  32,227,348,768 B
+#     sha256 5b04ce3872f18b5732b8e06445eb212b52f84c9203991d496a4d66e5970b5b2d
+# `-ot per_layer_token_embd=CPU` keeps the engram off the card: llama.cpp maps it from the file,
+# so it sits in the page cache (11.4 GB in WSL's, under the 13 GB cap) and not in process RAM.
+#
+# 200K context fits only with a 4-bit KV cache (`-ctk q4_0 -ctv q4_0`): 8-bit is about 24.4 GB
+# there, past the card. Measured on owens-pc, 2026-12-05: a 177,719-token document with three
+# facts at 10, 50 and 90 % of it, all three recalled word for word; 2,966 tok/s reading it,
+# 42.6 tok/s generating at that depth (84.6 tok/s on a short chat).
+#
+# `--reasoning-budget 8192`: the template thinks by default (reasoning effort high), and with no
+# cap a Claude Code compaction spent its whole answer thinking and returned nothing ("summarization
+# produced empty response"). The budget ends the thinking and the message asks for the answer.
+# Sampling is Qwen's recommendation for it (temperature 1.0, top-p 0.95, top-k 20, min-p 0).
+[backends.cuda-linux]
+engine = "llama-server"
+hf_repo = "bartowski/Qwen4-35B-A3B-GGUF"
+revision = "beca70cfdea28322e3ed11e224848936fb0ccfc6"
+serves = ["text"]
+bits = 4
+file = "Qwen4-35B-A3B-IQ4_XS.gguf"
+memory_bytes_estimate = 22_230_859_776
+context_default = 204800
+max_context = 204800
+engine_args = [
+    "--parallel", "1",
+    "--n-gpu-layers", "all",
+    "-fa", "on",
+    "-ot", "per_layer_token_embd=CPU",
+    "-ctk", "q4_0",
+    "-ctv", "q4_0",
+    "--reasoning-budget", "8192",
+    "--reasoning-budget-message", "I need to stop thinking now and write my answer.",
+    "--temp", "1.0",
+    "--top-p", "0.95",
+    "--top-k", "20",
+    "--min-p", "0.0",
+]
+
+# Measured on owens-pc's 3090 Ti, 2026-12-05, llama.cpp b13002 at -c 204800 with the flags
+# above: the card went from 2,292 MiB (desktop) to 23,356 MiB loaded and 23,493 MiB at the peak
+# of the 177,719-token read, so the model takes 21,201 MiB (22,230,859,776 B). The parts are
+# read against that whole: the KV cache is the 10 attention layers' K and V at q4_0 (2 heads x
+# 256 x 2 x 10 = 10,240 values a token, 18 B per 32: 5,760 B), the weights the core's tensors on
+# the card, and the overhead the DeltaNet state, compute buffers and CUDA context, which grow
+# with the context (at -c 8192 with an f16 cache the whole was 19,512 MiB).
+[backends.cuda-linux.memory]
+weights_bytes = 19_500_000_000
+overhead_bytes = 1_551_211_776
+kv_bytes_per_token = 5_760
+basis = "measured"
+measured_at_context = 204800
+
+[template]
+file = "qwen4-35b-a3b.jinja"
+basis = """bartowski/Qwen4-35B-A3B-GGUF's own template (beca70cf) with one line changed: a content part of a type the template does not know is written as JSON instead of raising. Claude Code sends `tool_reference` parts when it loads deferred tools, and the stock template answered them with HTTP 500 (owens-pc, 2026-12-04)."""
+
+[tools]
+format = "qwen3-xml"
+basis = """read 2026-12-04 from the chat template of bartowski/Qwen4-35B-A3B-GGUF (beca70cf): calls are written <tool_call><function=NAME><parameter=P>V</parameter></function></tool_call>, Qwen3-Coder's XML form, as Qwen 3.5 and 3.8 do."""
+
+[reasoning]
+format = "qwen3-think"
+basis = """read 2026-12-04 from the same template: <think>...</think> before the answer; enable_thinking false writes 'Reasoning effort is set to off' and the model answers at once. It also takes reasoning_effort xhigh/high/low/off (default high), which qwen3-think does not model."""

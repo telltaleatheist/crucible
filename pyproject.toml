@@ -43,6 +43,7 @@ crucible = [
   "ui/*",
   "ui/**/*",
   "models/*.toml",
+  "models/templates/*.jinja",
   "voices/*.toml",
   "engines/*/*.toml",
   "denoise/*.toml",

@@ -178,7 +178,7 @@ def test_models_lists_every_manifest_with_its_standing(
         PAGE_MODEL, "qwen3-embedding-8b", "qwen3-reranker-8b",
         "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
         MODEL, "qwen3.5-9b-vl", SMALL_BIG_MODEL,
-        "qwen3.8-27b-4bit-vl", MAC_ONLY_MODEL,
+        "qwen3.8-27b-4bit-vl", MAC_ONLY_MODEL, "qwen4-35b-a3b",
     ]
     row = rows[MODEL]
     assert row["family"] == "qwen3.5"
@@ -224,7 +224,7 @@ def test_info_gains_an_llm_capability(
         PAGE_MODEL, "qwen3-embedding-8b", "qwen3-reranker-8b",
         "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
         MODEL, "qwen3.5-9b-vl", SMALL_BIG_MODEL,
-        "qwen3.8-27b-4bit-vl", MAC_ONLY_MODEL,
+        "qwen3.8-27b-4bit-vl", MAC_ONLY_MODEL, "qwen4-35b-a3b",
     ]
     info = llm_client.get("/v1/info", headers=auth).json()
     assert "load-model" in info["job_types"]
