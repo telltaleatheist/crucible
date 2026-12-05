@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.45 — 2026-12-05
+
 - **Qwen4-35B-A3B now runs on the Mac too, at its full 1M-token context.** Owen, 2026-12-05: the context limit "has to be as high as possible"; at 200K a long Claude Code task kept compacting halfway and starting over, and the PC's 3090 Ti tops out near 205K. The Mac holds the model's whole native context, 1,048,576 tokens, with an 8-bit context cache in its unified memory (about 39 GB). Crucible on the Mac now runs GGUF models on llama.cpp's Metal build (b13002, ggml-org's own, on the `tools` release with the libraries it loads); every other Mac model stays on MLX. `crucible install llm` on the Mac places it. Do not load it beside another big model there: past about 48 GB the Mac thrashes rather than failing.
 - A Messages request's model now leaves the card when its 15-minute warm hold runs out. In 2.0.44 the hold's timer never cleared it on the PC: Qwen4 stayed loaded from 01:41 to 10:49 on 2026-12-05, 23 GB of the card, until it was unloaded by hand. The hold now ends from the server's own event loop, the way every chat's model is cleared.
 - Correction to 2.0.44's "about three times as fast as the 27B": measured on owens-pc on 2026-12-05 through Crucible (streamed, the same 400-token answer, thinking off), qwen3.8-27b-4bit on vLLM writes 46.3 tokens/s and qwen4-35b-a3b 97–98, so about 2.1 times as fast; the first word comes after about 60 s against about 20 s when the model has to load.
