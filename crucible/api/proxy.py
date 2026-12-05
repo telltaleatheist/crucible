@@ -21,6 +21,14 @@ from .deps import error_response
 PROXY_CONNECT_TIMEOUT = 10.0
 PROXY_READ_TIMEOUT = 900.0
 
+# A whole (unstreamed) answer from this server's own engine has no read limit, as a streamed one
+# never had (proxy_stream): before its first byte the engine may be reading a long prompt for
+# far longer than PROXY_READ_TIMEOUT. On owens-mac-studio, 2026-12-05, Qwen4 was 546,816 tokens
+# (60 %) into a 900K-token prompt when the 900 s read limit cut the request off (502) and the
+# engine dropped it. The caller leaving still ends the wait (unless_the_caller_leaves). A hosted
+# upstream keeps the limit.
+LOCAL_ANSWER_TIMEOUT = httpx.Timeout(connect=PROXY_CONNECT_TIMEOUT, read=None, write=60.0, pool=10.0)
+
 PROXY_KEEPALIVE_EXPIRY = 2.0
 
 LOST_ON_THE_WIRE: tuple[type[Exception], ...] = (
@@ -82,10 +90,17 @@ async def post_unless_the_caller_leaves(
     body: bytes,
     request: Request,
     headers: dict[str, str],
+    *,
+    timeout: httpx.Timeout | None = None,
 ) -> httpx.Response | None:
-    return await unless_the_caller_leaves(
-        client.post(url, content=body, headers=headers), request
-    )
+    """POST to the engine (or an upstream) and wait for the whole answer, unless the caller
+    leaves first. ``timeout`` replaces the client's: LOCAL_ANSWER_TIMEOUT for this server's own
+    engine, which may read a long prompt before its first byte."""
+    if timeout is None:
+        sent = client.post(url, content=body, headers=headers)
+    else:
+        sent = client.post(url, content=body, headers=headers, timeout=timeout)
+    return await unless_the_caller_leaves(sent, request)
 
 
 async def sent_across_the_wire(

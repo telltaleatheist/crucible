@@ -51,6 +51,7 @@ from ..chatlog import ChatLog
 from ..context import AppContext, Routers
 from ..proxy import (
     JSON_HEADERS,
+    LOCAL_ANSWER_TIMEOUT,
     after_the_stream,
     caller_gone,
     chat_body,
@@ -576,7 +577,8 @@ def register(routers: Routers, ctx: AppContext) -> None:
             try:
                 upstream = await sent_across_the_wire(
                     lambda: post_unless_the_caller_leaves(
-                        client, url, forwarded, request, JSON_HEADERS
+                        client, url, forwarded, request, JSON_HEADERS,
+                        timeout=LOCAL_ANSWER_TIMEOUT,
                     ),
                     where=f"the engine serving {resident.model_id!r}",
                 )

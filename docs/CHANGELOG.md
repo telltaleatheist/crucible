@@ -7,6 +7,7 @@ notes.
 
 ## Unreleased
 
+- A chat or Messages request that is not streamed no longer fails while the model is still reading a long prompt. Crucible waited at most 900 s for a local engine's first byte; on the Mac on 2026-12-05 Qwen4 was 546,816 tokens (60 %) into reading a 900K-token prompt when that limit cut the request off with a 502 and the engine dropped the work. A local engine's whole answer is now waited for as long as it takes, as a streamed one always was; the caller hanging up still ends it. Found by the main session reading the Mac's engine log.
 ## 2.0.45 — 2026-12-05
 
 - **Qwen4-35B-A3B now runs on the Mac too, at its full 1M-token context.** Owen, 2026-12-05: the context limit "has to be as high as possible"; at 200K a long Claude Code task kept compacting halfway and starting over, and the PC's 3090 Ti tops out near 205K. The Mac holds the model's whole native context, 1,048,576 tokens, with an 8-bit context cache in its unified memory (about 39 GB). Crucible on the Mac now runs GGUF models on llama.cpp's Metal build (b13002, ggml-org's own, on the `tools` release with the libraries it loads); every other Mac model stays on MLX. `crucible install llm` on the Mac places it. Do not load it beside another big model there: past about 48 GB the Mac thrashes rather than failing.

@@ -167,6 +167,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path.endswith("/count_tokens"):
             self._json(200, {"input_tokens": 7})
             return
+        if type(self).answer_delay:
+            time.sleep(type(self).answer_delay)  # an engine still reading a long prompt
         text = type(self).messages_reply
         message = {
             "id": "msg_fake", "type": "message", "role": "assistant",
