@@ -16,8 +16,15 @@ def register(routers: Routers, ctx: AppContext) -> None:
 
     @private.post("/tasks", status_code=202, responses=TASK_BUSY_RESPONSES)
     async def create_task(body: TaskCreate) -> dict[str, str]:
-        """Admit one operator task (pull, install, module, engine or engine-restart), or
-        refuse by name. One task at a time (`409 task_busy` names the one running).
+        """Admit one operator task (pull, install, module, engine, engine-restart, repair
+        or measure), or refuse by name. One task at a time (`409 task_busy` names the one
+        running). A `measure` task (`model`, optional `form` and `context`) loads the model
+        through Crucible's own doors, serves one chat while it samples the card and the
+        model's host memory twice a second, unloads it, and keeps what it took in the task's
+        `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as
+        `card.measured_memory`). It is refused `409 machine_not_idle` while anything is
+        resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic
+        says the load needs more than is free.
         Nothing on the card stops a task: an install ends by adding the job types it
         turned on, never by replacing one a job is running on. A module judges each of
         its job types and subjects against this card first and skips what cannot run

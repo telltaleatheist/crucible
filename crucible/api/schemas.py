@@ -112,6 +112,9 @@ class TaskCreate(BaseModel):
     module: dict[str, Any] | None = None
     target: str | None = None
     scope: dict[str, Any] | None = None
+    model: str | None = None
+    form: str | None = None
+    context: int | None = Field(default=None, strict=True, ge=1)
 
     FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),
@@ -120,6 +123,7 @@ class TaskCreate(BaseModel):
         "engine": ("target",),
         "engine-restart": (),
         "repair": ("scope",),
+        "measure": ("model", "form", "context"),
     }
     REQUIRED: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),
@@ -128,6 +132,7 @@ class TaskCreate(BaseModel):
         "engine": ("target",),
         "engine-restart": (),
         "repair": (),
+        "measure": ("model",),
     }
 
     @model_validator(mode="after")

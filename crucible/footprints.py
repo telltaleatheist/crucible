@@ -206,6 +206,7 @@ class Watch:
         say: Callable[[str], None],
         sample_s: float = SAMPLE_S,
         ram_of: Callable[[Iterable[int]], int] = procmemory.process_bytes,
+        keep_run: bool = True,
     ) -> None:
         self._home = home
         self._model = model
@@ -217,11 +218,15 @@ class Watch:
         self._say = say
         self._sample_s = sample_s
         self._ram_of = ram_of
+        # A measuring run (crucible/measure.py) reads the peaks itself and keeps its own
+        # record; it asks for no footprint run on top of the server's own.
+        self._keep_run = keep_run
         self._run_id = f"{model}@{utcnow()}"
         self._card_peak: int | None = None
         self._ram_peak: int | None = None
         self._ram_now: int | None = None
         self._served = False
+        self._reads = 0
         self._written: tuple[int, int] = (0, 0)
         self._complained: set[str] = set()
         self._stop = threading.Event()
@@ -229,6 +234,21 @@ class Watch:
         self._thread = threading.Thread(
             target=self._loop, name=f"footprint-{model}", daemon=True
         )
+
+    @property
+    def card_peak(self) -> int | None:
+        """The most the card's used memory rose by from `card_before` while watched."""
+        return self._card_peak
+
+    @property
+    def ram_peak(self) -> int | None:
+        """The most the model's processes held in host memory at one read."""
+        return self._ram_peak
+
+    @property
+    def reads(self) -> int:
+        """How many times the card and host memory were read."""
+        return self._reads
 
     @property
     def ram_now(self) -> int | None:
@@ -270,11 +290,12 @@ class Watch:
             if ram is not None:
                 self._ram_peak = ram if self._ram_peak is None else max(self._ram_peak, ram)
             self._served = self._served or working
+            self._reads += 1
             grew = (
                 (self._card_peak or 0) - self._written[0] >= WRITE_GROWTH_BYTES
                 or (self._ram_peak or 0) - self._written[1] >= WRITE_GROWTH_BYTES
             )
-        if self._served and grew:
+        if self._served and grew and self._keep_run:
             self._write()
 
     def _loop(self) -> None:
@@ -283,7 +304,7 @@ class Watch:
 
     def _write(self) -> Footprint | None:
         with self._lock:
-            if not self._served:
+            if not self._served or not self._keep_run:
                 return None
             run = Run(
                 run_id=self._run_id,

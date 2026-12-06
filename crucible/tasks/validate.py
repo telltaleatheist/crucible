@@ -161,6 +161,41 @@ def validate_repair(config: Config, backend: Backend, request: dict[str, Any]) -
         raise ApiError(400, "invalid_request", "; ".join(problems))
 
 
+def validate_measure(config: Config, backend: Backend, request: dict[str, Any]) -> None:
+    """A measure task names a model this backend has a block for, one of its forms, and a
+    context the model serves (crucible/measure.py)."""
+    from .. import manifests
+
+    model = request["model"]
+    try:
+        manifest = manifests.load_manifest(model)
+    except manifests.ManifestError:
+        raise ApiError(
+            404, "unknown_model", f"this server has no model called {model!r}; "
+            "GET /v1/models lists them", {"model": model},
+        ) from None
+    if not manifest.supports(backend.kind):
+        raise ApiError(
+            400, "model_not_for_this_host",
+            f"{model!r} has no {backend.kind} block, so it cannot be measured here",
+            {"model": model, "backend": backend.kind},
+        )
+    try:
+        manifest.spec(backend.kind, request.get("form"), host=manifests.host_fit(backend.kind))
+    except manifests.UnknownForm as exc:
+        raise ApiError(400, exc.code, str(exc), exc.details()) from None
+    context = request.get("context")
+    if context is None:
+        return
+    ceiling = manifest.max_context_for(backend.kind)
+    if context < 2048 or context > ceiling:
+        raise ApiError(
+            400, "context_over_limit",
+            f"context {context} is outside what {model!r} serves here: 2048 to {ceiling}",
+            {"context": context, "max_context": ceiling, "least": 2048},
+        )
+
+
 VALIDATORS: dict[str, RequestValidator] = {
     "pull": validate_pull,
     "install": validate_install,
@@ -168,6 +203,7 @@ VALIDATORS: dict[str, RequestValidator] = {
     "engine": validate_engine,
     "engine-restart": validate_engine_restart,
     "repair": validate_repair,
+    "measure": validate_measure,
 }
 
 

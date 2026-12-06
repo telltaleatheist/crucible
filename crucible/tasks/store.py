@@ -8,8 +8,11 @@ from typing import Any, Awaitable, Callable
 
 from .. import (
     catalog,
+    hosttools,
     jobenv,
     jobflags,
+    manifests,
+    measure,
     pagecache,
     removedmodels,
     repair,
@@ -72,12 +75,16 @@ class TaskStore:
         take_up: Callable[[], list[str]],
         in_use: Callable[[catalog.Subject], dict[str, Any] | None] | None = None,
         env_in_use: Callable[[jobenv.EnvSpec], str | None] | None = None,
+        measure_machine: Callable[[], measure.Machine] | None = None,
     ) -> None:
         self._config = config
         self._backend = backend
         self._take_up = take_up
         self._in_use = in_use
         self._env_in_use = env_in_use
+        # This machine as a measuring run reads it (crucible/measure.py); None where the
+        # server was built without one, and a measure task is then refused.
+        self._measure_machine = measure_machine
         self._tasks: dict[str, Task] = {}
         self._order: list[str] = []
         self._running_id: str | None = None
@@ -144,6 +151,8 @@ class TaskStore:
         validate_request(self._config, self._backend, request)
         self.updating.refuse_if_holding(f"a {request['type']} task")
         self.refuse_if_busy()
+        if request["type"] == "measure":
+            self._gate_measure(request)
 
         now = utcnow()
         task = Task(
@@ -256,6 +265,7 @@ class TaskStore:
             "engine-restart": self._run_engine_restart,
             "module": self._run_module,
             "repair": self._run_repair,
+            "measure": self._run_measure,
         }
 
     async def _run(self, task: Task) -> None:
@@ -305,6 +315,78 @@ class TaskStore:
         else:
             self.append_event(task, "cancelled", {})
         self._publish_end(task)
+
+    def _measure_plan(self, request: dict[str, Any]) -> tuple[measure.Plan, Any]:
+        """The model, form and context a measure task loads, and the block it loads: the
+        card's own arithmetic for what that needs (the manifest's terms at that context,
+        else its estimate)."""
+        kind = self._backend.kind
+        manifest = manifests.load_manifest(request["model"])
+        spec = manifest.spec(kind, request.get("form"), host=manifests.host_fit(kind))
+        context = request.get("context") or manifest.context_for(kind)
+        need = (
+            spec.memory_bytes_estimate
+            if spec.memory is None
+            else spec.memory.bytes_for(context=context, concurrency=1)
+        )
+        return measure.Plan(manifest.id, kind, spec.form, context, need), spec
+
+    def _gate_measure(self, request: dict[str, Any]) -> None:
+        if self._measure_machine is None:
+            raise ApiError(
+                503, "measure_unavailable", "this server was started without a way to read "
+                "its machine, so it cannot measure a model"
+            )
+        machine = self._measure_machine()
+        plan, _ = self._measure_plan(request)
+        measure.refuse_unless_idle(machine)
+        measure.refuse_unless_it_fits(plan, machine)
+
+    def _engine_build(self, spec: Any) -> str:
+        from ..jobs.llm import llm_engine_status
+
+        build = llm_engine_status(self._config, self._backend, spec.engine).detail
+        if spec.engine == "llama-server":
+            tool = hosttools.llama_server_build()
+            if tool is not None:
+                build = f"llama.cpp {tool.version}; {build}"
+        return build
+
+    async def _run_measure(self, task: Task) -> None:
+        from ..client.connection import Connection
+
+        assert self._measure_machine is not None
+        task.raise_if_cancelled()
+        machine = self._measure_machine()
+        plan, spec = self._measure_plan(task.request)
+        door = measure.HttpDoor(
+            Connection(
+                url=f"http://127.0.0.1:{self._config.port}",
+                token=self._config.token or None,
+                name=None,
+                source="loopback",
+            )
+        )
+        stages = 0
+
+        def step(text: str) -> None:
+            nonlocal stages
+            stages += 1
+            self._from_thread(task, "step", {"name": text, "index": min(stages, 5), "total": 5})
+
+        from .. import VERSION
+
+        try:
+            found = await asyncio.to_thread(
+                measure.run, plan, machine, door,
+                home=self._config.home, engine=spec.engine,
+                engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
+                crucible_version=VERSION, step=step,
+                cancelled=lambda: task.cancel_requested,
+            )
+        except measure.Cancelled:
+            raise TaskCancelled(f"task {task.id} was cancelled") from None
+        task.result = {"measurement": found.to_dict(), "snippet": measure.snippet(found)}
 
     async def _run_pull(self, task: Task) -> None:
         task.raise_if_cancelled()

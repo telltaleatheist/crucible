@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
-from .. import VERSION, catalog, manifests, pagecache, upstreams, verbmodel
+from .. import VERSION, catalog, manifests, measure, pagecache, procmemory, upstreams, verbmodel
 from .. import peer as peer_module
 from .. import settings as settings_module
 from ..backend import Backend
@@ -274,12 +274,35 @@ def _services(
             item, store=store, residency=residency, settlement=settlement
         )
     )
+    def at_rest() -> str | None:
+        """Why this server is not at rest for a measuring run, or None: a resident model,
+        a job or a call, a queue session, a stream or a call waiting (the baseline is the
+        machine, and the peak the model's alone)."""
+        if residency.resident is not None:
+            return f"{residency.resident.id} is resident"
+        if not store.lane_free or store.queue_depth > 0:
+            return "a job is running or queued"
+        if len(inflight) > 0 or len(line) > 0:
+            return "a call is in flight or waiting"
+        if sessions.current() is not None or streams.session is not None:
+            return "a queue session or a stream is open"
+        return None
+
     task_store = TaskStore(
         config,
         backend,
         take_up=keeper.take_up_installed,
         in_use=lambda subject: catalog_routes.held_on_card(residency, subject),
         env_in_use=lambda spec: catalog_routes.env_holder(residency, store, spec),
+        measure_machine=lambda: measure.machine_here(
+            name=config.name,
+            backend=backend.kind,
+            pids=lambda: procmemory.with_children(residency.owned_pids()),
+            idle_reason=at_rest,
+            resident_models=lambda: (
+                [] if residency.resident is None else [residency.resident.id]
+            ),
+        ),
     )
     for owner in (store, residency, inflight, task_store, settings_history):
         owner.events = events

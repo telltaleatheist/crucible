@@ -14,6 +14,7 @@ from . import (
     init,
     install,
     jobs_cmd,
+    measure_cmd,
     orchestrator,
     pair,
     serve,
@@ -69,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_lan_parser(subparsers)
 
     api_cmd.add_parser(subparsers)
+    measure_cmd.add_parser(subparsers)
     pair.add_pair_parser(subparsers)
     return parser
 

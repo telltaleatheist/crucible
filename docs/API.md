@@ -139,7 +139,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/settings/upstreams/{name}/test` | List what an upstream serves, using the body's `key` or `url` when given, else the stored record. |
 | `GET /v1/setup` | Everything an app needs to be pointed at this server in one read, including its token and pairing lines, and `network`: whether other devices can reach it (`reachable`, `urls`), said as a `sentence`, and when they cannot, `how` to open it, the one `command` that does (when one exists) and what that `changes`. |
 | `GET /v1/tasks` | The last few tasks, newest first. |
-| `POST /v1/tasks` | Admit one operator task (pull, install, module, engine or engine-restart), or refuse by name. |
+| `POST /v1/tasks` | Admit one operator task (pull, install, module, engine, engine-restart, repair or measure), or refuse by name. |
 | `GET /v1/tasks/{task_id}` | One task's state: type, status, progress, and its error when it failed. |
 | `DELETE /v1/tasks/{task_id}` | Cancel a task. |
 | `GET /v1/tasks/{task_id}/events` | The task's events as SSE, ending with `done`, `failed` or `cancelled`; the same shape and resume rules as a job's. |
@@ -686,7 +686,7 @@ The last few tasks, newest first. In memory; a restart forgets them.
 
 ### `POST /v1/tasks`
 
-Admit one operator task (pull, install, module, engine or engine-restart), or refuse by name. One task at a time (`409 task_busy` names the one running). Nothing on the card stops a task: an install ends by adding the job types it turned on, never by replacing one a job is running on. A module judges each of its job types and subjects against this card first and skips what cannot run here (a `skipped` event, and rows in the task's `unmet`), then turns on the job type that serves each entry (`enable <type>` steps), so one module leaves the server ready to serve what it asked for. An install whose env is already built builds nothing and takes the same `enable <type>` steps, so it is the request a `job_type_disabled` refusal names whether or not the env is on disk.
+Admit one operator task (pull, install, module, engine, engine-restart, repair or measure), or refuse by name. One task at a time (`409 task_busy` names the one running). A `measure` task (`model`, optional `form` and `context`) loads the model through Crucible's own doors, serves one chat while it samples the card and the model's host memory twice a second, unloads it, and keeps what it took in the task's `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as `card.measured_memory`). It is refused `409 machine_not_idle` while anything is resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic says the load needs more than is free. Nothing on the card stops a task: an install ends by adding the job types it turned on, never by replacing one a job is running on. A module judges each of its job types and subjects against this card first and skips what cannot run here (a `skipped` event, and rows in the task's `unmet`), then turns on the job type that serves each entry (`enable <type>` steps), so one module leaves the server ready to serve what it asked for. An install whose env is already built builds nothing and takes the same `enable <type>` steps, so it is the request a `job_type_disabled` refusal names whether or not the env is on disk.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -702,6 +702,9 @@ Admit one operator task (pull, install, module, engine or engine-restart), or re
 | `module` | object or null | no | — |  |
 | `target` | string or null | no | — |  |
 | `scope` | object or null | no | — |  |
+| `model` | string or null | no | — |  |
+| `form` | string or null | no | — |  |
+| `context` | integer or null | no | — |  |
 
 *Answers:* `202`, `409` ErrorEnvelope, `422` HTTPValidationError
 
@@ -3625,6 +3628,9 @@ A queue session: one client's claim on the server for a run of requests. Not a T
 | `module` | object or null | no | — |  |
 | `target` | string or null | no | — |  |
 | `scope` | object or null | no | — |  |
+| `model` | string or null | no | — |  |
+| `form` | string or null | no | — |  |
+| `context` | integer or null | no | — |  |
 
 ### `TerminalStates`
 

@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import Query
 
 from ... import jobs as jobs_module
-from ... import playground, rerank, upstreamrecord, verbmodel
+from ... import measure, playground, rerank, upstreamrecord, verbmodel
 from ...capabilityclasses import BY_NAME
 from ...classnames import CHAT_VERBS, DEFAULT_CHAT_VERB
 from ...decide import check_image_count
@@ -189,7 +189,12 @@ def _text_facts(ctx: AppContext, verb: str, model: str, form: str | None) -> dic
         "params_b": manifest.params_b,
         "architecture": manifest.architecture,
         "active_params_b": manifest.active_params_b,
-        "card": None if spec is None or spec.card is None else spec.card.to_dict(),
+        "card": (
+            None if spec is None else measure.merge_card(
+                ctx.config.home, manifest.id, ctx.backend.kind, spec.form,
+                None if spec.card is None else spec.card.to_dict(),
+            )
+        ),
         "bits": None if spec is None else spec.bits,
         "engine": None if spec is None else spec.engine,
         "form": form if form is not None else (None if row is None else row.get("form")),

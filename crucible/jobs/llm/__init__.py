@@ -13,6 +13,7 @@ from ... import (
     hosttools,
     jobenv,
     llamacpp,
+    measure,
     ollamastore,
     verbmodel,
     vram,
@@ -297,6 +298,7 @@ def model_rows(
         max_model_len: int | None = None
         terms: Any = None
         card: Any = None
+        card_form: str | None = None
         ceiling: dict[str, Any] | None = None
         already_here: dict[str, Any] | None = None
         is_installed = False
@@ -313,6 +315,7 @@ def model_rows(
             revision = spec.revision
             terms = spec.memory
             card = spec.card
+            card_form = spec.form
             if terms is not None:
                 ceiling_here = Candidate.of(manifest, backend_kind, spec.form).context_ceiling(
                     available_bytes(
@@ -372,7 +375,14 @@ def model_rows(
             "params_b": manifest.params_b,
             "architecture": manifest.architecture,
             "active_params_b": manifest.active_params_b,
-            "card": None if card is None else card.to_dict(),
+            "card": (
+                measure.merge_card(
+                    config.home, manifest.id, backend_kind, card_form,
+                    None if card is None else card.to_dict(),
+                )
+                if supported
+                else None
+            ),
             "revision": revision,
             "fingerprint": (
                 None if revision is None else fingerprint(manifest.id, revision)
@@ -522,7 +532,10 @@ def form_rows(
                 "bits": entry.bits,
                 "file": entry.file,
                 "memory_bytes_estimate": entry.memory_bytes_estimate,
-                "card": None if entry.card is None else entry.card.to_dict(),
+                "card": measure.merge_card(
+                    config.home, manifest.id, backend_kind, entry.name,
+                    None if entry.card is None else entry.card.to_dict(),
+                ),
                 "fits": pick.form_fits(entry.name),
                 "installed": entry.name in here,
                 "picked": entry.name == pick.form.name,
