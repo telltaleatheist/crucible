@@ -38,6 +38,11 @@ control and, until the work below, did not consult.
 * `scripts/measure-llm-memory.sh <model>` — the engine's **share** of the
   accelerator, at rest and under a request that fills `context_default`. Works on
   both backends. This is where `memory_bytes_estimate` comes from.
+* `crucible measure <model> [--form F] [--context N]` (CRU-20) — the same reading through
+  Crucible's own doors: it loads the model, serves one chat, samples the card and the
+  model's host memory every 0.5 s, unloads, and keeps peak minus the baseline in
+  `measurements.json` with machine, date, engine build and launch flags. It never edits a
+  manifest; it prints the snippet to paste for a shipped one.
 * `scripts/calibrate-kv.sh <model> <util> [context]` — two-point calibration
   (`FITS-AND-THE-CARD.md` section 4): the KV slope and the intercept, per model
   per host, read off vLLM's own DEBUG memory profiler. cuda-linux only, because
