@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.54 — 2026-12-06
+
 - **A measurement taken under an older engine build is marked stale (CRU-24).** Owen, 2026-12-06: "theres a lot of software now that's making models significantly more efficient". When Crucible places a newer vLLM, mlx-lm or llama.cpp than a run on this machine was measured under, `GET /v1/models` shows that run's `card.measured_memory` (and `card.measured_limit`) with `stale: true` and a `stale_reason` naming both builds. `crucible measure --stale` lists those runs and measures each again. A stale run's terms still stand in this machine's fit: they are this machine's own reading, a newer build is usually no bigger, and refusing a load on a guess is worse. A manifest card figure may now state the `engine_build` it was taken under; docs/MODELS.md marks it `stale` when that build's version is not the one Crucible pins for the backend. Each new run also records which weights it loaded (repo, revision and files, as `weights`), so a later release can tell a changed model from the one measured.
 
 ## 2.0.53 — 2026-12-06
