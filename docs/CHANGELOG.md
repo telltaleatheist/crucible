@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.49 — 2026-12-06
+
 - **Every model and quantization has a card, shown in one generated table and in the API (CRU-15, with CRU-13).** Owen, 2026-12-06: "we should probably create a table of measured values for every model, and we can compare that table of measured values (dense or moe? how much ram does the 4 bit use? how much ram does the 8 bit use? etc) against what the user has available on their gpu", and "a model card in each model file. and maybe we should have a separate model card for each quant". Every manifest now says `architecture = "dense"` or `"moe"` (required; an MoE also states `active_params_b`, which Qwen4-35B-A3B gives as 3), and a backend block or form can carry a `[backends.<kind>.card]` of writing speed alone and four at once, prompt reading speed and long-context recall, each with its basis, machine and date. The cards are filled from what `docs/MEASUREMENTS.md` and the manifests already record (Qwen4 on both machines, the 9B and 27B 4-bit on the PC, the 27B 8-bit on the Mac); the rest stays blank. `docs/MODELS.md` is the table, generated from the manifests and checked by `scripts/check-generated.sh`. `GET /v1/models` rows (and each form in them) and `GET /v1/resolve` carry `architecture`, `active_params_b` and the `card` for the backend and form.
 
 ## 2.0.48 — 2026-12-06
