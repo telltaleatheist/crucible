@@ -92,7 +92,23 @@ def rows() -> list[dict[str, object]]:
                         _recall(card),
                     ],
                 })
-    return found
+    return sorted(found, key=_size_order)
+
+
+def _size_order(row: dict[str, object]) -> tuple[object, ...]:
+    """Smallest to largest, parameter count first and bits second (Owen, 2026-12-06: "it
+    should have the model cards sorted from smallest to largest, preferring high parameter
+    count over high bit quant"), the order the `largest` pick ranks by. A tie falls to the
+    model id, the form and the backend."""
+    manifest = row["manifest"]
+    spec = row["spec"]
+    return (
+        manifest.params_b,  # type: ignore[attr-defined]
+        0 if spec.bits is None else spec.bits,  # type: ignore[attr-defined]
+        manifest.id,  # type: ignore[attr-defined]
+        "" if row["form"] == DASH else row["form"],
+        BACKEND_ORDER.index(row["kind"]),  # type: ignore[arg-type]
+    )
 
 
 HEADER = (
@@ -136,7 +152,8 @@ def render() -> str:
         "by hand: change a manifest, then run ./scripts/check-generated.sh --fix. -->",
         "",
         "Every model Crucible ships, one row per model, form (precision) and backend, with what "
-        "has been measured of it. Owen, 2026-12-06: \"we should probably create a table of "
+        "has been measured of it. Rows run from smallest to largest: by parameter count (the "
+        "total, so Qwen4's 35B sorts at 35), then bits, then model id, form and backend. Owen, 2026-12-06: \"we should probably create a table of "
         "measured values for every model, and we can compare that table of measured values "
         "(dense or moe? how much ram does the 4 bit use? how much ram does the 8 bit use? "
         "etc) against what the user has available on their gpu\".",
