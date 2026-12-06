@@ -4,7 +4,14 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import EngineError
-from .base import BIND_FAILURE_LINES, PORT_IN_USE, SubprocessEngine, plan_flags, port_in_use_error
+from .base import (
+    BIND_FAILURE_LINES,
+    PORT_IN_USE,
+    SubprocessEngine,
+    int_flag,
+    plan_flags,
+    port_in_use_error,
+)
 
 ENGINE_NAME = "llama-server"
 
@@ -77,6 +84,20 @@ def fatal_reason(line: str) -> tuple[str, str] | None:
         if needle in lowered:
             return (code, reason)
     return None
+
+
+def slots_context(spec: Any, context: int) -> int:
+    """llama-server's -c for a load whose every request may need `context` tokens. -c is the
+    whole KV for all --parallel slots (split between them, or one pool with --kv-unified), so
+    N slots each holding `context` need N x `context`; capped at the block's max_context, the
+    most it was sized for, and never below `context`. Owens-pc 2026-12-06: a BookForge session
+    asked qwen4-35b-a3b (--parallel 4 --kv-unified) for 2,048 tokens a request, was started
+    with -c 2048, and its 4 requests in flight shared those 2,048 tokens."""
+    slots = int_flag(spec.engine_args, "--parallel") or 1
+    if slots <= 1:
+        return context
+    ceiling = spec.max_context if spec.max_context is not None else context
+    return max(context, min(context * slots, ceiling))
 
 
 class LlamaServerEngine(SubprocessEngine):
@@ -245,7 +266,7 @@ class LlamaServerEngine(SubprocessEngine):
             *spec.engine_args,
             *mmproj,
             "-c",
-            str(context),
+            str(slots_context(spec, context)),
             *plan_flags(plan),
         ]
 

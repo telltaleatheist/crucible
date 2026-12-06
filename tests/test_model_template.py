@@ -61,3 +61,16 @@ def test_a_template_path_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("CRUCIBLE_MODELS_DIR", str(_write(tmp_path, "../x.jinja")))
     with pytest.raises(ManifestError, match="file name"):
         load_manifest(QWEN4)
+
+
+def test_a_multi_slot_load_gives_every_slot_the_context_asked_for() -> None:
+    """A session that needs 2,048 tokens a request gets a pool for all 4 of Qwen4's slots,
+    not 2,048 shared by four (owens-pc, 2026-12-06)."""
+    from crucible.engines.llama_server import slots_context
+
+    spec = load_manifest(QWEN4).spec("cuda-linux")
+    assert slots_context(spec, 2048) == 8192
+    assert slots_context(spec, spec.max_context) == spec.max_context
+    assert slots_context(spec, 100_000) == spec.max_context
+    one_slot = load_manifest("qwen3.5-4b-bside").spec("cuda-linux")
+    assert slots_context(one_slot, 2048) == 2048
