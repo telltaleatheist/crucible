@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.51 — 2026-12-06
+
 - **A measuring run cannot take the machine down (CRU-21).** Owen, 2026-12-06: "i dont want to OOM the user's system while trying to measure". While `crucible measure` has a model loaded, a watchdog reads the engine's host memory and the machine's every 250 ms and ends the engine (SIGTERM resent every 10 s; a Mac engine is SIGKILLed after 120 s, an engine that may hold CUDA never is) if it passes a cap (what was free when the run began, less 2 GiB or a tenth; `--cap-bytes` sets it, for testing), if free memory falls under a floor (15 % on a Mac, 8 % elsewhere; `--free-floor`), if swap grows by 512 MB, or if a Mac reports critical memory pressure. A cgroup `MemoryMax` was tried first and is not available to a user's Crucible on owens-pc's WSL (no user systemd bus, `/sys/fs/cgroup` root-owned and not delegated); the watchdog is the same code on every system. A run it ends is a result: the card keeps "did not fit at context N: stopped by <guard> at <bytes>" (`card.measured_limit` in `GET /v1/models`), nothing is left resident, and `crucible measure` exits 3. A run is refused `409 measure_spill_risk` while `GGML_CUDA_ENABLE_UNIFIED_MEMORY` is set, the one switch that lets a CUDA engine spill VRAM into system memory. The Mac summary says "unified memory" where a PC says "card".
 
 ## 2.0.50 — 2026-12-06
