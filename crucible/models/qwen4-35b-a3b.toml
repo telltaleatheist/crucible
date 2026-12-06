@@ -93,6 +93,12 @@ measured_at_context = 204800
 # 1,842 s (498 tok/s on average, falling with depth), generation 19.2 tok/s at that depth and
 # 51.6 tok/s on a short chat. Do not load it beside another big model: past about 48 GB the Mac
 # thrashes rather than failing (it sat at memory-pressure level 2 throughout, 13 % free at worst).
+# Four slots over one shared 1,048,576-token pool, as on the PC. Owen, 2026-12-06: "maybe MoE
+# models should be treated differently ... maybe we should reduce MoE batches to something that
+# works best for MoE". Measured on the Mac through Crucible (a staged alias, 2.0.47): 4 chats at
+# once wrote 95.2 tok/s in total against 44.9 for one, free memory never below 14 % (the same
+# "warn" level as one slot at 1M, since the pool is shared, not multiplied). The cost is about
+# 12 % for a request alone (44.9 against 51 tok/s with one slot).
 [backends.mlx-darwin]
 engine = "llama-server"
 hf_repo = "bartowski/Qwen4-35B-A3B-GGUF"
@@ -104,7 +110,8 @@ memory_bytes_estimate = 40_500_000_000
 context_default = 1048576
 max_context = 1048576
 engine_args = [
-    "--parallel", "1",
+    "--parallel", "4",
+    "--kv-unified",
     "--n-gpu-layers", "all",
     "-fa", "on",
     "-ot", "per_layer_token_embd=CPU",
