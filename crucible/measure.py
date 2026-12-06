@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
-from . import accelerator, footprints, procgroup, procmemory
+from . import accelerator, enginebuild, footprints, procgroup, procmemory
 from .backend import CUDA_LINUX, LLAMA_WINDOWS
 from .errors import ApiError, CrucibleError
 from .memorybudget import GIB, MIB, gib_text
@@ -214,6 +214,9 @@ class Limit:
     # Models still resident when the run ended: an engine that had not finished ending, left
     # to Crucible's own stop (never SIGKILLed).
     left_resident: tuple[str, ...] = ()
+    # Which weights were loaded (`weights_identity`), so a changed model can be told from the
+    # one measured (CRU-27).
+    weights: "dict[str, Any] | None" = None
 
     @property
     def message(self) -> str:
@@ -250,6 +253,7 @@ class Limit:
             "launch_flags": list(self.launch_flags),
             "crucible_version": self.crucible_version,
             "left_resident": list(self.left_resident),
+            "weights": self.weights,
         }
 
 
@@ -281,6 +285,9 @@ class Measurement:
     # (vLLM's log); None for an engine that allocates by context.
     engine_kv_bytes: int | None = None
     engine_kv_tokens: int | None = None
+    # Which weights were loaded (`weights_identity`), so a changed model can be told from the
+    # one measured (CRU-27).
+    weights: "dict[str, Any] | None" = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -306,6 +313,7 @@ class Measurement:
             "engine_build": self.engine_build,
             "launch_flags": list(self.launch_flags),
             "crucible_version": self.crucible_version,
+            "weights": self.weights,
         }
 
     @property
@@ -391,15 +399,30 @@ def read(
         return None
 
 
+def stale_reason(row: dict[str, Any]) -> str | None:
+    """Why a kept run no longer speaks for this machine, or None: its engine build is not the
+    one Crucible places on its backend now (CRU-24, crucible/enginebuild.py)."""
+    return enginebuild.stale_reason(
+        row.get("engine") or "", row.get("backend") or "", row.get("engine_build")
+    )
+
+
+def _with_staleness(figures: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    reason = stale_reason(row)
+    return {**figures, "stale": reason is not None, "stale_reason": reason}
+
+
 def measured_memory(row: dict[str, Any]) -> dict[str, Any]:
-    """The part of a kept run an API card carries (`card.measured_memory`)."""
-    return {
+    """The part of a kept run an API card carries (`card.measured_memory`), with `stale` and
+    `stale_reason`. A stale run is still shown and its terms still stand in the fit (see
+    terms_for); the flag says to re-measure it."""
+    return _with_staleness({
         key: row.get(key)
         for key in (
             "basis", "machine", "date", "context", "card_bytes", "host_bytes",
-            "engine", "engine_build", "launch_flags", "crucible_version", "terms",
+            "engine", "engine_build", "launch_flags", "crucible_version", "terms", "weights",
         )
-    }
+    }, row)
 
 
 def merge_card(
@@ -419,14 +442,24 @@ def merge_card(
     if row is not None:
         merged["measured_memory"] = measured_memory(row)
     if stopped is not None:
-        merged["measured_limit"] = {
+        merged["measured_limit"] = _with_staleness({
             key: stopped.get(key)
             for key in (
                 "message", "context", "guard", "observed_bytes", "limit_bytes", "machine",
                 "date", "engine_build", "launch_flags", "crucible_version",
             )
-        }
+        }, stopped)
     return merged
+
+
+def weights_identity(spec: Any) -> dict[str, Any]:
+    """Which weights a run loaded, from the spec it loaded: the repo, its revision (a full
+    commit, which fixes every byte of every file) and the files the engine opens. Recorded
+    with each run so that a model whose weights change can be marked stale (CRU-27); nothing
+    reads it yet."""
+    return {
+        "repo": spec.hf_repo, "revision": spec.revision, "files": list(spec.files),
+    }
 
 
 def snippet(measurement: Measurement) -> str:
@@ -689,6 +722,7 @@ def run(
     free_floor: float | None = None,
     guard_interval_s: float = GUARD_INTERVAL_S,
     environ: "dict[str, str] | os._Environ[str] | None" = None,
+    weights: "dict[str, Any] | None" = None,
 ) -> "Measurement | Limit":
     """Measure `plan` on `machine` through `door`: a Measurement, or a Limit when a guard
     ended the run (a result too; both are kept). Raises ApiError (a refusal), Cancelled, or
@@ -762,7 +796,7 @@ def run(
             limit_bytes=stopped.limit_bytes, detail=stopped.detail, machine=machine.name,
             date=now.date().isoformat(), measured_at=now.isoformat(), engine=engine,
             engine_build=engine_build, launch_flags=launch_flags,
-            crucible_version=crucible_version, left_resident=tuple(left),
+            crucible_version=crucible_version, left_resident=tuple(left), weights=weights,
         )
         keep_limit(home, limit)
         return limit
@@ -791,6 +825,7 @@ def run(
         crucible_version=crucible_version,
         engine_kv_bytes=None if engine_kv is None else engine_kv[0],
         engine_kv_tokens=None if engine_kv is None else engine_kv[1],
+        weights=weights,
     )
     if measurement.total_bytes is None:
         raise MeasureError(
@@ -1001,7 +1036,13 @@ def terms_for(
     the fit and the admission before the manifest's (crucible/manifests.py use_measured_terms),
     or None. Only a run that is measured, of an engine that allocates by context, with a
     per-token cost the two loads separated from noise: a vLLM block states its KV in blocks,
-    which one rate cannot say, and a low-confidence rate is no better than the manifest's."""
+    which one rate cannot say, and a low-confidence rate is no better than the manifest's.
+
+    A run measured under an older engine build (stale, CRU-24) still stands here; its card
+    says it is stale. It is this machine's own reading, where the manifest's is another
+    machine's or a computation; a newer build is usually no bigger, and refusing a load on a
+    guess would be worse than a figure that is a release old. The load's own guards stand
+    behind it either way."""
     from .manifests import MemoryTerms
 
     if manifest is None or manifest.kv_blocks is not None:

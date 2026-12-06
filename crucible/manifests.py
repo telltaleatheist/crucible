@@ -164,7 +164,11 @@ ARCHITECTURES: tuple[str, ...] = ("dense", "moe")
 # A figure nobody took is left out, and docs/MODELS.md prints a dash.
 _CARD_SPEED_FIGURES: tuple[str, ...] = ("write_alone", "write_at_4", "read")
 _CARD_FIGURE_COMMON: dict[str, type] = {"basis": str, "machine": str, "date": str}
-_CARD_FIGURE_OPTIONAL: dict[str, type] = {"note": str}
+# `engine_build` (CRU-24): the engine the figure was taken under, as its measuring run said it
+# ("vllm 0.29.0", "llama.cpp b13002-metal"). Optional; where it is stated and its version is not
+# the build Crucible pins for the block's engine and backend, docs/MODELS.md marks the figure
+# stale (crucible/enginebuild.py).
+_CARD_FIGURE_OPTIONAL: dict[str, type] = {"note": str, "engine_build": str}
 _CARD_SPEED_REQUIRED: dict[str, Any] = {"tok_s": NUMBER, **_CARD_FIGURE_COMMON}
 _CARD_RECALL_REQUIRED: dict[str, Any] = {
     "tokens": int, "found": int, "of": int, **_CARD_FIGURE_COMMON,
@@ -346,11 +350,12 @@ class CardFigure:
     machine: str
     date: str
     note: str | None = None
+    engine_build: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "tok_s": self.tok_s, "basis": self.basis, "machine": self.machine,
-            "date": self.date, "note": self.note,
+            "date": self.date, "note": self.note, "engine_build": self.engine_build,
         }
 
 
@@ -366,11 +371,13 @@ class RecallFigure:
     machine: str
     date: str
     note: str | None = None
+    engine_build: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "tokens": self.tokens, "found": self.found, "of": self.of, "basis": self.basis,
             "machine": self.machine, "date": self.date, "note": self.note,
+            "engine_build": self.engine_build,
         }
 
 
@@ -995,7 +1002,8 @@ class ModelManifest:
 
     def _measured_here(self, spec: BackendSpec, backend_kind: str) -> BackendSpec:
         """`spec` with this machine's own measured memory terms in place of the manifest's,
-        where a measuring run found them (use_measured_terms)."""
+        where a measuring run found them (use_measured_terms). Terms measured under an older
+        engine build still stand (measure.terms_for says why); the card flags them stale."""
         if _MEASURED_TERMS is None or spec.memory is None or spec.engine == "vllm":
             return spec
         terms = _MEASURED_TERMS(self.id, backend_kind, spec.form, spec.memory)
@@ -1820,17 +1828,33 @@ def _check_card_figure(where: str, table: dict[str, Any]) -> None:
         raise ManifestError(f"{where}: note is empty; leave it out instead")
 
 
-def _card_table(where: str, table: dict[str, Any], key: str, required: dict[str, Any]) -> dict[str, Any]:
+def _check_engine_build(where: str, table: dict[str, Any], engine: str) -> None:
+    """A stated engine_build must name the engine's version, or it could never be compared
+    with the pinned build and would hide a stale figure."""
+    from .enginebuild import version_of
+
+    if "engine_build" in table and version_of(engine, table["engine_build"]) is None:
+        raise ManifestError(
+            f"{where}: engine_build {table['engine_build']!r} does not name a {engine} "
+            "version; say it as the measuring run printed it (\"vllm 0.29.0\", "
+            "\"llama.cpp b13002\") or leave it out"
+        )
+
+
+def _card_table(
+    where: str, table: dict[str, Any], key: str, required: dict[str, Any], engine: str
+) -> dict[str, Any]:
     figure = table[key]
     figure_where = f"{where}.{key}"
     if not isinstance(figure, dict):
         raise ManifestError(f"{figure_where}: must be a table")
     check_table(figure_where, figure, required, _CARD_FIGURE_OPTIONAL, error=ManifestError)
     _check_card_figure(figure_where, figure)
+    _check_engine_build(figure_where, figure, engine)
     return figure
 
 
-def _parse_card(where: str, block: dict[str, Any]) -> ModelCard | None:
+def _parse_card(where: str, block: dict[str, Any], engine: str) -> ModelCard | None:
     table = block.get("card")
     if table is None:
         return None
@@ -1840,15 +1864,16 @@ def _parse_card(where: str, block: dict[str, Any]) -> ModelCard | None:
     figures: dict[str, Any] = {}
     for key in _CARD_SPEED_FIGURES:
         if key in table:
-            found = _card_table(card_where, table, key, _CARD_SPEED_REQUIRED)
+            found = _card_table(card_where, table, key, _CARD_SPEED_REQUIRED, engine)
             if found["tok_s"] <= 0:
                 raise ManifestError(f"{card_where}.{key}: tok_s must be positive")
             figures[key] = CardFigure(
                 tok_s=found["tok_s"], basis=found["basis"], machine=found["machine"],
                 date=found["date"], note=found.get("note"),
+                engine_build=found.get("engine_build"),
             )
     if "recall" in table:
-        found = _card_table(card_where, table, "recall", _CARD_RECALL_REQUIRED)
+        found = _card_table(card_where, table, "recall", _CARD_RECALL_REQUIRED, engine)
         if found["tokens"] <= 0 or found["of"] <= 0 or not 0 <= found["found"] <= found["of"]:
             raise ManifestError(
                 f"{card_where}.recall: tokens and of must be positive and found between 0 "
@@ -1857,7 +1882,7 @@ def _parse_card(where: str, block: dict[str, Any]) -> ModelCard | None:
         figures["recall"] = RecallFigure(
             tokens=found["tokens"], found=found["found"], of=found["of"],
             basis=found["basis"], machine=found["machine"], date=found["date"],
-            note=found.get("note"),
+            note=found.get("note"), engine_build=found.get("engine_build"),
         )
     return ModelCard(**figures)
 
@@ -1912,7 +1937,7 @@ def _parse_forms(
             file=table["file"],
             memory_bytes_estimate=table["memory_bytes_estimate"],
             memory=_parse_memory(form_where, table, served, shared.engine),
-            card=_parse_card(form_where, table),
+            card=_parse_card(form_where, table, shared.engine),
         )
         _check_stated_bits(form_where, replace(shared, file=form.file, bits=form.bits))
         forms.append(form)
@@ -1957,7 +1982,7 @@ def _parse_backend(kind: str, block: Any, path: Path, model: dict[str, Any]) -> 
         mmproj=block.get("mmproj"),
         serves=serves_here,
         bits=block.get("bits"),
-        card=_parse_card(where, block),
+        card=_parse_card(where, block, block["engine"]),
     )
     if "forms" in block:
         return replace(spec, forms=_parse_forms(where, block, served, spec))

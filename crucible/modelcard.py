@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from . import enginebuild
 from .backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN
 from .manifests import BackendSpec, ModelCard, ModelManifest, load_all_manifests
 
@@ -46,17 +47,31 @@ def _kv(spec: BackendSpec) -> str:
     return f"{terms.kv_bytes_per_token:,} B ({terms.basis})"
 
 
-def _speed(figure: object) -> str:
+def _stale(figure: object, spec: BackendSpec) -> str | None:
+    """Why a card figure is stale (CRU-24): only where it states its engine_build and that
+    build's version is not the one Crucible pins for the block's engine and backend. A figure
+    that states no build is not called stale; nobody knows."""
+    return enginebuild.stale_reason(
+        spec.engine, spec.backend, getattr(figure, "engine_build", None)
+    )
+
+
+def _basis(figure: object, spec: BackendSpec) -> str:
+    basis = figure.basis  # type: ignore[attr-defined]
+    return f"{basis}, stale" if _stale(figure, spec) is not None else basis
+
+
+def _speed(figure: object, spec: BackendSpec) -> str:
     if figure is None:
         return DASH
-    return f"{_number(figure.tok_s)} ({figure.basis})"  # type: ignore[attr-defined]
+    return f"{_number(figure.tok_s)} ({_basis(figure, spec)})"  # type: ignore[attr-defined]
 
 
-def _recall(card: ModelCard | None) -> str:
+def _recall(card: ModelCard | None, spec: BackendSpec) -> str:
     if card is None or card.recall is None:
         return DASH
     found = card.recall
-    return f"{found.found}/{found.of} at {found.tokens:,} ({found.basis})"
+    return f"{found.found}/{found.of} at {found.tokens:,} ({_basis(found, spec)})"
 
 
 def _context(manifest: ModelManifest, kind: str) -> str:
@@ -86,10 +101,10 @@ def rows() -> list[dict[str, object]]:
                         _params(manifest),
                         DASH if spec.bits is None else str(spec.bits),
                         _memory(spec), _kv(spec), _context(manifest, kind),
-                        DASH if card is None else _speed(card.write_alone),
-                        DASH if card is None else _speed(card.write_at_4),
-                        DASH if card is None else _speed(card.read),
-                        _recall(card),
+                        DASH if card is None else _speed(card.write_alone, spec),
+                        DASH if card is None else _speed(card.write_at_4, spec),
+                        DASH if card is None else _speed(card.read, spec),
+                        _recall(card, spec),
                     ],
                 })
     return sorted(found, key=_size_order)
@@ -137,8 +152,14 @@ def _sources(found: list[dict[str, object]]) -> list[str]:
             if figure is None:
                 continue
             note = "" if figure.note is None else f": {figure.note}"
+            engine = (
+                "" if figure.engine_build is None  # type: ignore[attr-defined]
+                else f", {figure.engine_build}"  # type: ignore[attr-defined]
+            )
+            stale = _stale(figure, row["spec"])  # type: ignore[arg-type]
             lines.append(
-                f"- {label}, {name}: {figure.basis}, {figure.machine}, {figure.date}{note}"
+                f"- {label}, {name}: {figure.basis}, {figure.machine}, {figure.date}"
+                f"{engine}{note}" + ("" if stale is None else f". STALE: {stale}")
             )
     return lines
 
@@ -160,7 +181,9 @@ def render() -> str:
         "",
         "Each value carries its basis in brackets: `measured` (taken on a machine), `computed` "
         "(worked out from the model's config) or `declared` (stated, not yet taken). A dash is "
-        "a figure nobody has measured. Memory is the model's whole load at its default context "
+        "a figure nobody has measured. A figure marked `stale` was measured under an engine "
+        "build older than the one Crucible now pins; it is shown, but it should be measured "
+        "again. Memory is the model's whole load at its default context "
         "(`memory_bytes_estimate`); KV per token is what each token of context adds. The "
         "same fields are in `GET /v1/models` (`architecture`, `active_params_b`, `card`).",
         "",

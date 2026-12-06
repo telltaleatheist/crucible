@@ -141,6 +141,26 @@ def test_a_form_owns_its_card(tmp_path: Path) -> None:
     assert "stated on a block that has forms" in _refused(tmp_path, _SPEED + _FORMS)
 
 
+def test_a_figure_states_its_engine_build_and_is_stale_only_when_it_differs(
+    tmp_path: Path,
+) -> None:
+    from crucible import enginebuild
+
+    placed = enginebuild.pinned("llama-server", "cuda-linux")
+    current = _parse(tmp_path, _ONE + _SPEED + f'engine_build = "{placed}"\n')
+    spec = current.spec("cuda-linux")
+    assert spec.card.write_alone.engine_build == placed
+    assert modelcard._speed(spec.card.write_alone, spec) == "97.5 (measured)"
+    older = _parse(tmp_path, _ONE + _SPEED + 'engine_build = "llama.cpp b1"\n')
+    spec = older.spec("cuda-linux")
+    assert modelcard._speed(spec.card.write_alone, spec) == "97.5 (measured, stale)"
+    unstated = _parse(tmp_path, _ONE + _SPEED).spec("cuda-linux")
+    assert modelcard._speed(unstated.card.write_alone, unstated) == "97.5 (measured)"
+    assert "does not name a llama-server version" in _refused(
+        tmp_path, _ONE + _SPEED + "engine_build = 'last week'\n"
+    )
+
+
 def test_every_shipped_manifest_states_its_architecture() -> None:
     manifests = load_all_manifests()
     assert {m.architecture for m in manifests.values()} == {"dense", "moe"}

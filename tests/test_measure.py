@@ -772,3 +772,60 @@ def test_a_cost_far_from_the_manifest_s_does_not_stand_in_the_fit(tmp_path: Path
     assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, near) is not None
     far = replace(near, kv_bytes_per_token=5_000)  # 12x off
     assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, far) is None
+
+
+# ---- a run measured under an older engine build is stale (CRU-24) -------------------------
+
+
+def test_a_run_under_the_placed_build_is_not_stale_and_records_its_weights(
+    tmp_path: Path,
+) -> None:
+    fake = FakeMachine()
+    measure.run(
+        PLAN, fake.machine(), FakeDoor(fake), home=tmp_path, engine="vllm",
+        engine_build="vllm 0.29.0, python 3.11.16, 197 packages", launch_flags=(),
+        crucible_version="9", sample_s=0.01,
+        weights={"repo": "someone/demo", "revision": "a" * 40, "files": []},
+    )
+    memory = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)["measured_memory"]
+    assert memory["stale"] is False and memory["stale_reason"] is None
+    assert memory["weights"]["revision"] == "a" * 40
+
+
+def test_changing_the_recorded_build_marks_the_run_stale_and_its_terms_still_stand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crucible import enginebuild
+
+    fake = FakeMachine(free=22 * GIB)
+    climbed(tmp_path, fake, big_context=65_536)  # recorded as llama-server build "b"
+    path = tmp_path / "measurements.json"
+    document = json.loads(path.read_text())
+    document["demo|cuda-linux|"]["engine_build"] = "llama.cpp b12000; llama.cpp b12000 at /x"
+    path.write_text(json.dumps(document))
+    monkeypatch.setattr(enginebuild, "pinned", lambda engine, kind: "llama.cpp b13002")
+    memory = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)["measured_memory"]
+    assert memory["stale"] is True
+    assert "b12000" in memory["stale_reason"] and "b13002" in memory["stale_reason"]
+    # the stale run's terms still stand in the fit, flagged on the card
+    assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, _manifest_terms()) is not None
+    # and once the placed build is the measured one again, it is not stale
+    monkeypatch.setattr(enginebuild, "pinned", lambda engine, kind: "llama.cpp b12000")
+    again = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)["measured_memory"]
+    assert again["stale"] is False
+
+
+def test_crucible_measure_stale_lists_each_stale_model_and_form() -> None:
+    from crucible.cli.measure_cmd import stale_runs
+
+    stale = {"measured_memory": {"stale": True, "stale_reason": "older vllm"}}
+    fresh = {"measured_memory": {"stale": False, "stale_reason": None}}
+    rows = [
+        {"id": "a", "form": None, "forms": None, "card": stale},
+        {"id": "b", "form": None, "forms": None, "card": fresh},
+        {"id": "c", "form": None, "forms": None, "card": None},
+        {"id": "d", "form": "q8", "card": stale, "forms": [
+            {"name": "bf16", "card": stale}, {"name": "q8", "card": fresh},
+        ]},
+    ]
+    assert stale_runs(rows) == [("a", None, "older vllm"), ("d", "bf16", "older vllm")]

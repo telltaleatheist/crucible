@@ -391,7 +391,7 @@ class TaskStore:
         options = dict(
             home=self._config.home, engine=spec.engine,
             engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
-            crucible_version=VERSION, step=step, cancelled=lambda: task.cancel_requested,
+            crucible_version=VERSION, weights=measure.weights_identity(spec), step=step, cancelled=lambda: task.cancel_requested,
             **limits,
         )
         try:

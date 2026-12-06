@@ -23,14 +23,66 @@ DESCRIPTION = (
     "the model's card in `GET /v1/models` (`card.measured_memory`); a snippet for a shipped "
     "manifest is printed. A watchdog ends the engine if it passes a memory cap, if free "
     "memory falls under a floor or if swap grows; that run is kept as a limit (\"did not "
-    "fit at context N\"), nothing is left resident, and the exit status is 3."
+    "fit at context N\"), nothing is left resident, and the exit status is 3. A run "
+    "measured under an engine build older than the one Crucible now places is stale "
+    "(`card.measured_memory.stale`); `crucible measure --stale` lists those and measures "
+    "each again."
 )
 
 
+def stale_runs(rows: list[dict[str, Any]]) -> list[tuple[str, str | None, str]]:
+    """(model, form, reason) for every model and form whose run on this machine is stale,
+    from GET /v1/models rows: the row's own card, or each form's where the model has forms."""
+    found: list[tuple[str, str | None, str]] = []
+    for row in rows:
+        cards = (
+            [(entry["name"], entry.get("card")) for entry in row["forms"]]
+            if row.get("forms")
+            else [(row.get("form"), row.get("card"))]
+        )
+        for form, card in cards:
+            memory = (card or {}).get("measured_memory") or {}
+            if memory.get("stale"):
+                found.append((row["id"], form, memory.get("stale_reason") or "stale"))
+    return found
+
+
 def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
-    body: dict[str, Any] = {"type": "measure", "model": args.model}
-    if args.form is not None:
-        body["form"] = args.form
+    if args.stale:
+        if args.model is not None or args.form is not None:
+            print("crucible: --stale measures every stale model again; give it no model "
+                  "or --form", file=sys.stderr)
+            return EXIT_REFUSED
+        return _measure_stale(connection, args)
+    if args.model is None:
+        print("crucible: say which model to measure, or --stale", file=sys.stderr)
+        return EXIT_REFUSED
+    return _measure_one(connection, args, args.model, args.form)
+
+
+def _measure_stale(connection: Connection, args: argparse.Namespace) -> int:
+    found = stale_runs(call(connection, "GET", "/v1/models"))
+    if not found:
+        print("nothing measured on this machine is stale")
+        return EXIT_OK
+    print(f"{len(found)} stale on this machine:")
+    for model, form, reason in found:
+        print(f"  {model}" + (f" ({form})" if form else "") + f": {reason}")
+    worst = EXIT_OK
+    for index, (model, form, _) in enumerate(found, 1):
+        print()
+        print(f"[{index}/{len(found)}] measuring {model}" + (f" ({form})" if form else ""))
+        status = _measure_one(connection, args, model, form)
+        worst = max(worst, status)
+    return worst
+
+
+def _measure_one(
+    connection: Connection, args: argparse.Namespace, model: str, form: str | None
+) -> int:
+    body: dict[str, Any] = {"type": "measure", "model": model}
+    if form is not None:
+        body["form"] = form
     if args.context is not None:
         body["context"] = args.context
     if args.single:
@@ -51,7 +103,7 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
     if state["state"] != "done":
         error = state.get("error") or {}
         print(
-            f"crucible: measuring {args.model} {state['state']}: "
+            f"crucible: measuring {model} {state['state']}: "
             f"{error.get('code', '')} {error.get('message', '')}".rstrip(),
             file=sys.stderr,
         )
@@ -102,7 +154,12 @@ def add_parser(subparsers: Any) -> None:
         "measure", help="measure what a model really takes on this machine",
         description=DESCRIPTION,
     )
-    parser.add_argument("model", help="the model id (GET /v1/models)")
+    parser.add_argument("model", nargs="?", default=None,
+                        help="the model id (GET /v1/models); leave it out with --stale")
+    parser.add_argument("--stale", action="store_true",
+                        help="list every model whose run here was measured under an older "
+                             "engine build than the one Crucible now places, and measure "
+                             "each again in turn")
     parser.add_argument("--form", default=None,
                         help="which form of a model that has several (default: the one "
                              "this card takes)")

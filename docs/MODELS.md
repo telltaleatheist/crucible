@@ -4,7 +4,7 @@
 
 Every model Crucible ships, one row per model, form (precision) and backend, with what has been measured of it. Rows run from smallest to largest: by parameter count (the total, so Qwen4's 35B sorts at 35), then bits, then model id, form and backend. Owen, 2026-12-06: "we should probably create a table of measured values for every model, and we can compare that table of measured values (dense or moe? how much ram does the 4 bit use? how much ram does the 8 bit use? etc) against what the user has available on their gpu".
 
-Each value carries its basis in brackets: `measured` (taken on a machine), `computed` (worked out from the model's config) or `declared` (stated, not yet taken). A dash is a figure nobody has measured. Memory is the model's whole load at its default context (`memory_bytes_estimate`); KV per token is what each token of context adds. The same fields are in `GET /v1/models` (`architecture`, `active_params_b`, `card`).
+Each value carries its basis in brackets: `measured` (taken on a machine), `computed` (worked out from the model's config) or `declared` (stated, not yet taken). A dash is a figure nobody has measured. A figure marked `stale` was measured under an engine build older than the one Crucible now pins; it is shown, but it should be measured again. Memory is the model's whole load at its default context (`memory_bytes_estimate`); KV per token is what each token of context adds. The same fields are in `GET /v1/models` (`architecture`, `active_params_b`, `card`).
 
 | Model | Form | Backend | Architecture | Parameters | Bits | Memory | KV per token | Context | Writing alone, tok/s | Writing 4 at once, tok/s | Reading, tok/s | Recall |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
