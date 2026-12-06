@@ -24,8 +24,8 @@ the repair `--check` names when they disagree.
   regenerates both (`GENERATORS`). v0.6.3 shipped stale module files because nothing
   compared them.
 - **`check-generated.sh` is the one generated-files check**: `docs/API.md`,
-  `modules/*.module.json` and `foundry-lineup.json`, each generator's own `--check`. CI and
-  `release.sh` both run it, so neither can check a subset. `--fix` regenerates all three.
+  `modules/*.module.json`, `foundry-lineup.json` and `docs/MODELS.md`, each generator's own `--check`. CI and
+  `release.sh` both run it, so neither can check a subset. `--fix` regenerates all four.
 - The standalone installers contain no version: they resolve the release at run time.
 - The proof a bump worked is `release.sh --dry-run`, the same gate the cut uses.
 

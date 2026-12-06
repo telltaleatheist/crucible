@@ -6,14 +6,14 @@ cd "$REPO" || exit 1
 
 PYTHON="${PYTHON:-python}"
 
-GENERATORS="gen-api-docs.py:docs/API.md gen-modules.py:modules/*.module.json gen-foundry-lineup.py:foundry-lineup.json"
+GENERATORS="gen-api-docs.py:docs/API.md gen-modules.py:modules/*.module.json gen-foundry-lineup.py:foundry-lineup.json gen-models-doc.py:docs/MODELS.md"
 
 usage() {
   cat <<'USAGE'
 Every file a script generates is what that script would write today.
 
-  ./scripts/check-generated.sh         check docs/API.md, modules/*.module.json, foundry-lineup.json
-  ./scripts/check-generated.sh --fix   regenerate all three (then commit what changed)
+  ./scripts/check-generated.sh         check docs/API.md, modules/*.module.json, foundry-lineup.json, docs/MODELS.md
+  ./scripts/check-generated.sh --fix   regenerate all four (then commit what changed)
 
 Runs with $PYTHON (default: python), which must import this checkout's crucible.
 USAGE

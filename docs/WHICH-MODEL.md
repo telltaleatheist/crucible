@@ -57,6 +57,19 @@ requests the biggest".
   `POST /v1/holds` or `holdModel()`, a queue session, or work in flight); otherwise every chat
   pays the ~20 s load.
 
+## Every model's card
+
+`docs/MODELS.md` is one table of every model, form (precision) and backend: dense or MoE,
+parameters (and an MoE's active ones), bits, memory, KV per token, context, writing speed alone
+and four at once, reading speed and long-context recall, each with its basis (measured,
+computed or declared), and below it the machine and date of every speed. A dash is a figure
+nobody has taken. Owen, 2026-12-06: "we should probably create a table of measured values for
+every model, and we can compare that table of measured values (dense or moe? how much ram does
+the 4 bit use? how much ram does the 8 bit use? etc) against what the user has available on
+their gpu". It is generated from the manifests (`[model] architecture`, `active_params_b`,
+and each block's or form's `[backends.<kind>.card]`) and `GET /v1/models` and
+`GET /v1/resolve` carry the same fields.
+
 ## Open measurements
 
 - The 27B batched, and Qwen4 against it at 8 at once (the pronunciation guide's width).

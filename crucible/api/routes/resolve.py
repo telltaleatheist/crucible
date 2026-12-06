@@ -187,6 +187,9 @@ def _text_facts(ctx: AppContext, verb: str, model: str, form: str | None) -> dic
     spec = manifest.spec(ctx.backend.kind) if manifest.supports(ctx.backend.kind) else None
     return {
         "params_b": manifest.params_b,
+        "architecture": manifest.architecture,
+        "active_params_b": manifest.active_params_b,
+        "card": None if spec is None or spec.card is None else spec.card.to_dict(),
         "bits": None if spec is None else spec.bits,
         "engine": None if spec is None else spec.engine,
         "form": form if form is not None else (None if row is None else row.get("form")),
@@ -212,6 +215,9 @@ def _image_facts(ctx: AppContext, model: str) -> dict[str, Any]:
     need = None if row is None else row.vram_bytes
     return {
         "params_b": None,
+        "architecture": None,
+        "active_params_b": None,
+        "card": None,
         "bits": None,
         "engine": None,
         "form": None,
@@ -242,6 +248,9 @@ def preview(ctx: AppContext, query: dict[str, str | None]) -> dict[str, Any]:
         "model": None,
         "source": None,
         "params_b": None,
+        "architecture": None,
+        "active_params_b": None,
+        "card": None,
         "bits": None,
         "engine": None,
         "form": None,
@@ -308,7 +317,10 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `model`, `max_params_b`,
         `form`, and for `decide` `images` (how many the decision carries). The answer
         names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its
-        `params_b`, `bits`, `engine` and `form`, whether it is `installed` and `resident`,
+        `params_b`, `architecture` (`dense` or `moe`), `active_params_b` (an MoE's parameters
+        read a token, else null), `card` (what was measured of this form on this backend: writing
+        alone and 4 at once, reading, recall, each with basis, machine and date; null where none),
+        `bits`, `engine` and `form`, whether it is `installed` and `resident`,
         its `fit` for the verb's working context (`need_bytes`, `available_bytes`), its
         `context` on this machine (`tokens`, the most an app may use; `starts_at`, what it loads
         with; `limited_by`; `basis`: size the work to `context.tokens`), and its
