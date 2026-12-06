@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.52 — 2026-12-06
+
 - Stopping or unloading a model now ends the requests Crucible has open to it first; a caller gets `engine_stopped` (503) instead of both sides waiting on each other. Found live: a measuring run's guard ended vLLM mid-chat and the run hung for ten minutes until the service was restarted.
 - `crucible measure`: a stopped run ends promptly and is recorded as a limit, even when the engine is still shutting down; the guard never SIGKILLs an engine that may hold CUDA.
 
