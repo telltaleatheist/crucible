@@ -22,6 +22,8 @@ from .. import (
 from ..backend import Backend
 from ..clock import utcnow
 from ..config import Config, load_config
+from ..engines import llama_server
+from ..engines.base import int_flag
 from ..errors import ApiError
 from ..events import TASK, EventHub
 from ..updating import UpdateHold
@@ -405,6 +407,28 @@ class TaskStore:
             manifest = manifests.load_manifest(plan.model)
             kind = self._backend.kind
 
+            def pool_for(context: int) -> int:
+                """The tokens of KV pool a load at `context` holds: llama-server holds every
+                slot's request, capped at the model's maximum."""
+                if spec.engine == "llama-server":
+                    return llama_server.slots_context(spec, context)
+                return context
+
+            slots = (
+                (int_flag(spec.engine_args, "--parallel") or 1)
+                if spec.engine == "llama-server" else 1
+            )
+            unified = "--kv-unified" in spec.engine_args
+            # One request uses the whole pool when the slots share it; else its slot's part.
+            slot_share = 1 if unified else slots
+
+            def load_context_for(max_context: int) -> int:
+                """The context to start at so that the pool is `max_context` tokens: with a
+                unified pool the slots' requests add up to it."""
+                if unified and slots > 1:
+                    return -(-max_context // slots // 1024) * 1024
+                return max_context
+
             def need_for(context: int) -> int | None:
                 terms = spec.memory
                 return (
@@ -416,6 +440,8 @@ class TaskStore:
                 lambda: measure.climb(
                     plan, machine, door, need_for=need_for,
                     ceiling_context=manifest.max_context_for(kind),
+                    pool_for=pool_for, slot_share=slot_share,
+                    load_context_for=load_context_for,
                     big_context=task.request.get("context"),
                     confirm=bool(task.request.get("confirm")), **options,
                 )

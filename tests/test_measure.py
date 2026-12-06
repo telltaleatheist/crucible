@@ -616,7 +616,7 @@ def test_a_small_gap_is_low_confidence_and_not_taken_as_the_fit(tmp_path: Path) 
 def _manifest_terms() -> Any:
     from crucible.manifests import MemoryTerms
 
-    return MemoryTerms(weights_bytes=10 * GIB, overhead_bytes=GIB, kv_bytes_per_token=1,
+    return MemoryTerms(weights_bytes=10 * GIB, overhead_bytes=GIB, kv_bytes_per_token=50_000,
                        basis="computed", measured_at_context=4096)
 
 
@@ -683,7 +683,7 @@ def test_confirm_loads_once_more_at_the_computed_maximum(tmp_path: Path) -> None
     assert loads == [4096, 65_536, found.terms.max_context] and found.terms.confirmed is True
 
 
-def test_vllm_s_cost_comes_from_its_own_log_not_a_difference(tmp_path: Path) -> None:
+def test_vllm_s_cost_comes_from_its_own_log_and_one_load_is_enough(tmp_path: Path) -> None:
     log = tmp_path / "engine.log"
     log.write_text(
         "noise\n(EngineCore) reserved 2.25 GiB memory for KV Cache as specified\n"
@@ -693,26 +693,82 @@ def test_vllm_s_cost_comes_from_its_own_log_not_a_difference(tmp_path: Path) -> 
     )
     assert measure.kv_from_log(log) == (int(2.41 * GIB), 64_242)
     assert measure.kv_from_log(tmp_path / "missing.log") is None
-    fake = FakeMachine()
 
-    def point(context: int, kv: float, total: float) -> measure.Measurement:
+    class VllmDoor(ContextDoor):
+        def load(self, model: str, form: str | None, context: int) -> dict[str, Any]:
+            self.calls.append(("load", (model, form, context)))
+            self.machine.resident = [model]
+            self.machine.used = 2 * GIB + 20 * GIB  # the same at every context
+            return {}
+
+    fake = FakeMachine(free=22 * GIB)
+    door = VllmDoor(fake)
+    found = measure.climb(
+        measure.Plan("demo", "cuda-linux", None, 4096, need_bytes=None), fake.machine(), door,
+        home=tmp_path, engine="vllm", engine_build="b", launch_flags=(),
+        crucible_version="9", sample_s=0.01, guard_interval_s=0.01, environ={},
+        need_for=lambda context: None, ceiling_context=65_536,
+    )
+    assert len([call for call in door.calls if call[0] == "load"]) == 2  # no log: two loads
+    assert found.terms.kv_source == "difference" and found.terms.confidence == "low"
+    # with the engine's own report, the pool is the cost of a token and one load is enough
+    point = measure.Measurement(
+        model="demo", backend="cuda-linux", form=None, context=16_384,
+        card_bytes=20 * GIB, host_bytes=None, card_before_bytes=0,
+        host_available_before_bytes=0, reads=3, sample_s=0.5, prompt_tokens=1,
+        reply_tokens=1, basis="measured", machine="m", date="2026-12-06", measured_at="x",
+        engine="vllm", engine_build="b", launch_flags=(), crucible_version="9",
+        engine_kv_bytes=int(2.41 * GIB), engine_kv_tokens=64_242,
+    )
+    terms = measure.derive_terms_from_pool(point, budget_bytes=22 * GIB, ceiling_context=65_536)
+    assert terms.kv_source == "engine log" and terms.fixed_bytes == 20 * GIB - int(2.41 * GIB)
+    assert terms.kv_bytes_per_token == int(int(2.41 * GIB) / 64_242)
+    # one rate cannot say a vLLM block's KV, so its measured terms never stand in the fit
+    measure.keep(tmp_path, point)
+    measure.keep_terms(tmp_path, "demo", "cuda-linux", None, terms)
+    assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, _manifest_terms()) is None
+
+
+def test_a_cost_per_token_is_per_token_of_pool_when_slots_share_it(tmp_path: Path) -> None:
+    def pool(context: int) -> int:  # four slots, capped at the model's maximum
+        return max(context, min(context * 4, 204_800))
+
+    def point(context: int) -> measure.Measurement:
+        total = 12 * GIB + PER_TOKEN * pool(context)
         return measure.Measurement(
             model="demo", backend="cuda-linux", form=None, context=context,
-            card_bytes=int(total * GIB), host_bytes=None, card_before_bytes=0,
+            card_bytes=total, host_bytes=None, card_before_bytes=0,
             host_available_before_bytes=0, reads=3, sample_s=0.5, prompt_tokens=1,
             reply_tokens=1, basis="measured", machine="m", date="2026-12-06",
-            measured_at="x", engine="vllm", engine_build="b", launch_flags=(),
-            crucible_version="9", engine_kv_bytes=int(kv * GIB), engine_kv_tokens=60_000,
+            measured_at="x", engine="llama-server", engine_build="b", launch_flags=(),
+            crucible_version="9",
         )
 
-    del fake
     terms = measure.derive_terms(
-        point(4096, 0.6, 17.0), point(16_384, 2.4, 19.0), budget_bytes=22 * GIB,
-        ceiling_context=65_536,
+        point(4096), point(65_536), budget_bytes=22 * GIB, ceiling_context=204_800,
+        pool_for=pool,
     )
-    assert terms.kv_source == "engine log"
-    assert terms.fixed_bytes == int(19.0 * GIB) - int(2.4 * GIB)
-    assert terms.kv_bytes_per_token == int((int(2.4 * GIB) - int(0.6 * GIB)) / 12_288)
-    assert terms.engine_bytes_per_pool_token == int(int(2.4 * GIB) / 60_000)
-    # one rate cannot say a vLLM block's KV, so its measured terms never stand in the fit
-    assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, _manifest_terms()) is None
+    assert terms.kv_bytes_per_token == PER_TOKEN and terms.fixed_bytes == 12 * GIB
+    # the context that fits is found through the pool, not as if one slot held it all
+    most, limited = measure.largest_context(12 * GIB, PER_TOKEN, 14 * GIB, 204_800)
+    assert limited == "card" and 12 * GIB + PER_TOKEN * most <= 14 * GIB
+    assert 12 * GIB + PER_TOKEN * (most + 1024) > 14 * GIB
+    # a unified pool of four slots: one request may use all of it
+    assert terms.max_context == measure.largest_context(
+        terms.fixed_bytes, PER_TOKEN, 22 * GIB, 204_800)[0]
+    with pytest.raises(ApiError):  # both ends at the cap: one pool, nothing to climb
+        measure.derive_terms(
+            point(60_000), point(204_800), budget_bytes=22 * GIB, ceiling_context=204_800,
+            pool_for=pool,
+        )
+
+
+def test_a_cost_far_from_the_manifest_s_does_not_stand_in_the_fit(tmp_path: Path) -> None:
+    fake = FakeMachine(free=22 * GIB)
+    climbed(tmp_path, fake, big_context=65_536)  # 60,000 B a token
+    from dataclasses import replace
+
+    near = _manifest_terms()
+    assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, near) is not None
+    far = replace(near, kv_bytes_per_token=5_000)  # 12x off
+    assert measure.terms_for(tmp_path, "demo", "cuda-linux", None, far) is None

@@ -87,7 +87,7 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
     if terms is not None:
         print(f"  fixed cost:      {gib_text(terms['fixed_bytes'], 2)} "
               f"({terms['fixed_bytes']:,} B, weights and overhead)")
-        print(f"  per token:       {terms['kv_bytes_per_token']:,} B of context "
+        print(f"  per token:       {terms['kv_bytes_per_token']:,} B per token of KV pool "
               f"({terms['kv_source']}; {terms['confidence']} confidence)")
         print(f"  largest context: {terms['max_context']:,} tokens within "
               f"{terms['margin']:.0%} of what was free (limited by {terms['limited_by']})"

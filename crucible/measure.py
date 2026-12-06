@@ -820,6 +820,10 @@ FIT_MARGIN = 0.05
 # used in place of the manifest's.
 LOW_GAP_BYTES = 96 * MIB
 
+# The cost of a token that stands in a fit must be within this factor either way of the
+# manifest's; further off, the manifest's stands and the measurement is only shown.
+PLAUSIBLE_RATE = (0.25, 4.0)
+
 # Contexts are rounded down to this.
 CONTEXT_STEP = 1024
 
@@ -868,9 +872,6 @@ class Terms:
     max_context: int
     limited_by: str
     confirmed: bool | None = None
-    # vLLM only: the pool's own bytes per token (what the engine reports), which is not the
-    # same as the bytes per token of context asked for when the pool is sized with headroom.
-    engine_bytes_per_pool_token: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -887,7 +888,6 @@ class Terms:
             "max_context": self.max_context,
             "limited_by": self.limited_by,
             "confirmed": self.confirmed,
-            "engine_bytes_per_pool_token": self.engine_bytes_per_pool_token,
         }
 
 
@@ -899,56 +899,64 @@ def split_fixed(fixed: int, manifest_weights: int | None) -> tuple[int, int]:
     return max(1, int(fixed * 0.9)), fixed - max(1, int(fixed * 0.9))
 
 
-def largest_context(
-    fixed: int, per_token: int, budget: int, ceiling: int
-) -> tuple[int, str]:
-    """The most context whose fixed + per-token cost fits `budget`, at most `ceiling`, rounded
-    down to `CONTEXT_STEP`, and what limited it."""
-    if per_token <= 0:
+def largest_context(fixed: int, per_token: int, budget: int, ceiling: int) -> tuple[int, str]:
+    """The most tokens of KV pool whose fixed + per-token cost fits `budget`, at most
+    `ceiling`, rounded down to `CONTEXT_STEP`, and what limited it. With a unified pool one
+    request may use all of it, so this is also the longest single context."""
+    if per_token <= 0 or fixed + per_token * ceiling <= budget:
         return ceiling, "max_context"
     fits = max(0, (budget - fixed) // per_token)
-    if fits >= ceiling:
-        return ceiling, "max_context"
     return (fits // CONTEXT_STEP) * CONTEXT_STEP, "card"
 
 
 def derive_terms(
     small: Measurement, big: Measurement, *, budget_bytes: int, ceiling_context: int,
-    margin: float = FIT_MARGIN,
+    margin: float = FIT_MARGIN, pool_for: Callable[[int], int] = lambda context: context,
+    slot_share: int = 1,
 ) -> Terms:
-    """The terms two measurements of one model say. An engine that preallocates its KV pool
-    (vLLM) reports the pool, and the per-token cost and the fixed cost are read from that;
-    any other allocates by context, and they are the difference of the two loads."""
+    """The terms two loads of an engine that allocates by context say: the cost of a token is
+    the difference over the pool tokens the two loads hold, the fixed cost what is left."""
     small_total, big_total = small.total_bytes, big.total_bytes
     assert small_total is not None and big_total is not None
-    gap = big.context - small.context
-    reported = (
-        small.engine_kv_bytes is not None and big.engine_kv_bytes is not None
-        and big.engine_kv_tokens
+    gap = pool_for(big.context) - pool_for(small.context)
+    if gap <= 0:
+        raise ApiError(
+            400, "invalid_request",
+            f"loads at {small.context:,} and {big.context:,} tokens take the same KV pool "
+            "here (both are at the model's maximum); there is nothing to climb. Ask for a "
+            "smaller `context`",
+        )
+    difference = big_total - small_total
+    per_token = max(0, int(difference / gap))
+    fixed = max(0, small_total - per_token * pool_for(small.context))
+    pool_most, limited = largest_context(fixed, per_token, budget_bytes, ceiling_context)
+    return Terms(
+        fixed_bytes=fixed, kv_bytes_per_token=per_token, kv_source="difference",
+        small_context=small.context, big_context=big.context, small_bytes=small_total,
+        big_bytes=big_total, confidence="ok" if difference >= LOW_GAP_BYTES else "low",
+        budget_bytes=budget_bytes, margin=margin, max_context=pool_most // slot_share,
+        limited_by=limited,
     )
-    if reported:
-        assert big.engine_kv_bytes is not None and small.engine_kv_bytes is not None
-        slope = (big.engine_kv_bytes - small.engine_kv_bytes) / gap
-        if slope <= 0:
-            slope = big.engine_kv_bytes / big.context
-        per_token = int(slope)
-        fixed = big_total - big.engine_kv_bytes
-        source, confidence = "engine log", "ok"
-        pool = int(big.engine_kv_bytes / big.engine_kv_tokens)  # type: ignore[operator]
-    else:
-        difference = big_total - small_total
-        per_token = max(0, int(difference / gap))
-        fixed = small_total - per_token * small.context
-        source = "difference"
-        confidence = "ok" if difference >= LOW_GAP_BYTES else "low"
-        pool = None
-    fixed = max(0, fixed)
+
+
+def derive_terms_from_pool(
+    point: Measurement, *, budget_bytes: int, ceiling_context: int, margin: float = FIT_MARGIN
+) -> Terms:
+    """The terms one load of an engine that preallocates its KV pool says (vLLM). Its card use
+    is set by `--gpu-memory-utilization` and is the same at any context (2026-12-06, qwen3.5-9b:
+    21,712,863,232 B at 4,096 and 21,711,814,656 B at 16,384), so a second load adds nothing.
+    What the engine says it set aside, and for how many tokens, is the cost of a token; the
+    fixed cost is the card use less that pool."""
+    total = point.total_bytes
+    assert total is not None and point.engine_kv_bytes and point.engine_kv_tokens
+    per_token = int(point.engine_kv_bytes / point.engine_kv_tokens)
+    fixed = max(0, total - point.engine_kv_bytes)
     biggest, limited = largest_context(fixed, per_token, budget_bytes, ceiling_context)
     return Terms(
-        fixed_bytes=fixed, kv_bytes_per_token=per_token, kv_source=source,
-        small_context=small.context, big_context=big.context, small_bytes=small_total,
-        big_bytes=big_total, confidence=confidence, budget_bytes=budget_bytes, margin=margin,
-        max_context=biggest, limited_by=limited, engine_bytes_per_pool_token=pool,
+        fixed_bytes=fixed, kv_bytes_per_token=per_token, kv_source="engine log",
+        small_context=point.context, big_context=point.context, small_bytes=total,
+        big_bytes=total, confidence="ok", budget_bytes=budget_bytes, margin=margin,
+        max_context=biggest, limited_by=limited,
     )
 
 
@@ -1005,6 +1013,11 @@ def terms_for(
         or terms["kv_source"] != "difference" or terms["kv_bytes_per_token"] <= 0
     ):
         return None
+    # A rate far from the manifest's is not the same quantity measured better (a load whose
+    # pool the climb did not model, 2026-12-06: 5x Qwen4's, and a load refused as too big).
+    ratio = terms["kv_bytes_per_token"] / manifest.kv_bytes_per_token
+    if not PLAUSIBLE_RATE[0] <= ratio <= PLAUSIBLE_RATE[1]:
+        return None
     weights, overhead = split_fixed(terms["fixed_bytes"], manifest.weights_bytes)
     return MemoryTerms(
         weights_bytes=weights, overhead_bytes=overhead,
@@ -1035,9 +1048,8 @@ def terms_snippet(measurement: Measurement, terms: Terms, manifest_weights: int 
     lines += [block, f"weights_bytes = {weights}", f"overhead_bytes = {overhead}"]
     if terms.kv_source == "engine log":
         lines.append(
-            f"# vLLM states its KV as kv_blocks; the engine's pool reads "
-            f"{terms.engine_bytes_per_pool_token} B per pool token and "
-            f"{terms.kv_bytes_per_token} B per token of context asked for"
+            f"# vLLM states its KV as kv_blocks (tokens, bytes, state_blocks); its log reads "
+            f"{terms.kv_bytes_per_token} B per token of the pool it set aside"
         )
     else:
         lines.append(f"kv_bytes_per_token = {terms.kv_bytes_per_token}")
@@ -1073,6 +1085,9 @@ def climb(
     small_context: int = SMALL_CONTEXT,
     big_context: int | None = None,
     confirm: bool = False,
+    pool_for: Callable[[int], int] = lambda context: context,
+    slot_share: int = 1,
+    load_context_for: Callable[[int], int] = lambda context: context,
     **run_options: Any,
 ) -> Climb:
     """Two loads (a small context and a larger one) and the arithmetic; with `confirm`, a
@@ -1093,16 +1108,26 @@ def climb(
     first = run(plan_at(small_context), machine, door, **run_options)
     if isinstance(first, Limit):
         return Climb((), None, first)
+    if first.engine_kv_bytes and first.engine_kv_tokens:
+        # An engine that preallocates its pool says what it set aside: one load is enough.
+        terms = derive_terms_from_pool(
+            first, budget_bytes=budget, ceiling_context=ceiling_context
+        )
+        keep_terms(run_options["home"], base.model, base.backend, base.form, terms)
+        return Climb((first,), terms, None)
     _wait_until_idle(machine, 30.0)
     second = run(plan_at(big_context), machine, door, **run_options)
     if isinstance(second, Limit):
         return Climb((first,), None, second)
-    terms = derive_terms(first, second, budget_bytes=budget, ceiling_context=ceiling_context)
+    terms = derive_terms(
+        first, second, budget_bytes=budget, ceiling_context=ceiling_context,
+        pool_for=pool_for, slot_share=slot_share,
+    )
     keep_terms(run_options["home"], base.model, base.backend, base.form, terms)
     if not confirm or terms.max_context <= big_context:
         return Climb((first, second), terms, None)
     _wait_until_idle(machine, 30.0)
-    third = run(plan_at(terms.max_context), machine, door, **run_options)
+    third = run(plan_at(load_context_for(terms.max_context)), machine, door, **run_options)
     terms = replace(terms, confirmed=not isinstance(third, Limit))
     if isinstance(third, Limit):
         return Climb((first, second), terms, third, third)
