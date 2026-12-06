@@ -317,6 +317,7 @@ def _services(
             pids=lambda: procmemory.with_children(residency.owned_pids()),
             idle_reason=at_rest,
             on_trip=abort_engine_relays,
+            engine_log=lambda: getattr(residency.resident, "log_path", None),
             resident_models=lambda: (
                 [] if residency.resident is None else [residency.resident.id]
             ),
@@ -599,6 +600,9 @@ def create_app(config: Config, backend: Backend) -> FastAPI:
     # Before anything reads a model's block: a block with forms is read as the form this
     # card takes (docs/FITS-AND-THE-CARD.md section 8).
     manifests.use_host(config, backend)
+    manifests.use_measured_terms(
+        lambda model, kind, form, terms: measure.terms_for(config.home, model, kind, form, terms)
+    )
     residency = Residency(config)
     keeper = RegistryKeeper(config, backend, residency)
     app = FastAPI(

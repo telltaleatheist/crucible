@@ -323,7 +323,10 @@ class TaskStore:
         kind = self._backend.kind
         manifest = manifests.load_manifest(request["model"])
         spec = manifest.spec(kind, request.get("form"), host=manifests.host_fit(kind))
-        context = request.get("context") or manifest.context_for(kind)
+        # A climb starts at its small context; one load (`single`) at the one asked for.
+        context = request.get("context") or (
+            manifest.context_for(kind) if request.get("single") else measure.SMALL_CONTEXT
+        )
         need = (
             spec.memory_bytes_estimate
             if spec.memory is None
@@ -371,28 +374,69 @@ class TaskStore:
         limits = {
             name: task.request.get(name) for name in ("cap_bytes", "free_floor")
         }
+        single = bool(task.request.get("single"))
+        loads = 1 if single else (3 if task.request.get("confirm") else 2)
 
         def step(text: str) -> None:
             nonlocal stages
             stages += 1
-            self._from_thread(task, "step", {"name": text, "index": min(stages, 5), "total": 5})
+            self._from_thread(
+                task, "step", {"name": text, "index": min(stages, 5 * loads), "total": 5 * loads}
+            )
 
         from .. import VERSION
 
+        options = dict(
+            home=self._config.home, engine=spec.engine,
+            engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
+            crucible_version=VERSION, step=step, cancelled=lambda: task.cancel_requested,
+            **limits,
+        )
         try:
+            if single:
+                found = await asyncio.to_thread(measure.run, plan, machine, door, **options)
+                if isinstance(found, measure.Limit):
+                    task.result = {"limit": found.to_dict(), "message": found.message}
+                    return
+                task.result = {
+                    "measurement": found.to_dict(), "snippet": measure.snippet(found),
+                }
+                return
+            manifest = manifests.load_manifest(plan.model)
+            kind = self._backend.kind
+
+            def need_for(context: int) -> int | None:
+                terms = spec.memory
+                return (
+                    spec.memory_bytes_estimate if terms is None
+                    else terms.bytes_for(context=context, concurrency=1)
+                )
+
             found = await asyncio.to_thread(
-                measure.run, plan, machine, door,
-                home=self._config.home, engine=spec.engine,
-                engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
-                crucible_version=VERSION, step=step,
-                cancelled=lambda: task.cancel_requested, **limits,
+                lambda: measure.climb(
+                    plan, machine, door, need_for=need_for,
+                    ceiling_context=manifest.max_context_for(kind),
+                    big_context=task.request.get("context"),
+                    confirm=bool(task.request.get("confirm")), **options,
+                )
             )
         except measure.Cancelled:
             raise TaskCancelled(f"task {task.id} was cancelled") from None
-        if isinstance(found, measure.Limit):
-            task.result = {"limit": found.to_dict(), "message": found.message}
-            return
-        task.result = {"measurement": found.to_dict(), "snippet": measure.snippet(found)}
+        points = [point.to_dict() for point in found.points]
+        result: dict[str, Any] = {
+            "points": points, "terms": None if found.terms is None else found.terms.to_dict(),
+        }
+        if found.limit is not None:
+            result["limit"] = found.limit.to_dict()
+            result["message"] = found.limit.message
+        if found.points:
+            result["measurement"] = points[-1]
+            if found.terms is not None:
+                weights = None if spec.memory is None else spec.memory.weights_bytes
+                result["snippet"] = measure.terms_snippet(found.points[-1], found.terms, weights)
+            else:
+                result["snippet"] = measure.snippet(found.points[-1])
+        task.result = result
 
     async def _run_pull(self, task: Task) -> None:
         task.raise_if_cancelled()

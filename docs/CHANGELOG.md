@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **`crucible measure` climbs: two loads give the fixed cost, the cost of a token of context and the largest context that fits (CRU-22).** Owen, 2026-12-06: "context has been cracked largely. it isnt really the thing that's dragging models down anymore ... so context might not be the lever we need. or at least not the only lever". So the climb is short: a load at 4,096 tokens and one at a larger context (`--context`, default the smaller of the model's own and 16,384), with the guards on both; the difference is the cost of a token, the rest the fixed cost (weights and overhead, the main figure), and the largest context is what fits within 5 % of what was free, capped at what the model serves. `--confirm` loads once at that computed maximum; `--single` keeps the old one-load measurement. A vLLM engine preallocates its pool, so its cost comes from the engine's own log ("reserved ... for KV Cache", "GPU KV cache size"), not from a difference of memory readings. The terms are kept in `measurements.json` and shown in `card.measured_memory.terms`; for an engine that allocates by context (llama-server, mlx-lm) and a gap the card's reads can resolve, they stand in this machine's fit and admission in place of the manifest's memory terms (`manifests.use_measured_terms`), and the printed snippet is a full `[memory]` table. A guard that stops the second load keeps the first.
+
 ## 2.0.52 — 2026-12-06
 
 - Stopping or unloading a model now ends the requests Crucible has open to it first; a caller gets `engine_stopped` (503) instead of both sides waiting on each other. Found live: a measuring run's guard ended vLLM mid-chat and the run hung for ten minutes until the service was restarted.

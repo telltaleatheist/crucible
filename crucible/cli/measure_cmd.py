@@ -33,6 +33,10 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
         body["form"] = args.form
     if args.context is not None:
         body["context"] = args.context
+    if args.single:
+        body["single"] = True
+    if args.confirm:
+        body["confirm"] = True
     if args.cap_bytes is not None:
         body["cap_bytes"] = args.cap_bytes
     if args.free_floor is not None:
@@ -52,13 +56,17 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return EXIT_REFUSED
-    if "limit" in state["result"]:
-        stopped = state["result"]["limit"]
+    result = state["result"]
+    if "limit" in result:
+        stopped = result["limit"]
         print(f"STOPPED  {stopped['model']} {stopped['message']}")
         print(f"  on {stopped['machine']}, {stopped['date']}; kept as this card's limit. "
               "Nothing is left resident.")
+        if result.get("measurement"):
+            print("  (what was measured before it is kept)")
         return EXIT_STOPPED
-    found = state["result"]["measurement"]
+    found = result["measurement"]
+    terms = result.get("terms")
     card = found["card_bytes"]
     host = found["host_bytes"]
     print(
@@ -76,8 +84,16 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
     print(f"  {found['reads']} reads, every {found['sample_s']} s; "
           f"{found['prompt_tokens']} prompt and {found['reply_tokens']} reply tokens")
     print(f"  engine: {found['engine_build']}")
+    if terms is not None:
+        print(f"  fixed cost:      {gib_text(terms['fixed_bytes'], 2)} "
+              f"({terms['fixed_bytes']:,} B, weights and overhead)")
+        print(f"  per token:       {terms['kv_bytes_per_token']:,} B of context "
+              f"({terms['kv_source']}; {terms['confidence']} confidence)")
+        print(f"  largest context: {terms['max_context']:,} tokens within "
+              f"{terms['margin']:.0%} of what was free (limited by {terms['limited_by']})"
+              + ("" if terms["confirmed"] is None else f"; confirmed: {terms['confirmed']}"))
     print()
-    print(state["result"]["snippet"])
+    print(result["snippet"])
     return EXIT_OK
 
 
@@ -91,8 +107,14 @@ def add_parser(subparsers: Any) -> None:
                         help="which form of a model that has several (default: the one "
                              "this card takes)")
     parser.add_argument("--context", type=int, default=None,
-                        help="the context to load at (default: the model's own for this "
-                             "backend)")
+                        help="the larger context of the climb (default: the smaller of the "
+                             "model's own and 4x 4,096); with --single, the one load")
+    parser.add_argument("--single", action="store_true",
+                        help="one load at --context (or the model's default) and no "
+                             "terms, instead of the climb")
+    parser.add_argument("--confirm", action="store_true",
+                        help="after the climb, load once at the largest context it "
+                             "computed to check it")
     parser.add_argument("--cap-bytes", type=int, default=None,
                         help="end the engine if it holds more host memory than this "
                              "(default: what is free less a margin). Mostly for testing "

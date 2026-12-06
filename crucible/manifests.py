@@ -667,6 +667,21 @@ def use_host(config: Any, backend: Any) -> None:
     use_host_fit(lambda: host_fit_of(config, backend))
 
 
+# This machine's own measured memory terms (crucible/measure.py terms_for): given a model, a
+# backend kind, a form and the manifest's terms, the terms a measuring run on this machine
+# found, or None. They stand before the manifest's wherever the block is read as a spec, so a
+# load, a fit and /v1/models all weigh the same figures. Registered by the server and the CLI
+# (`use_measured_terms`); with none registered the manifest's terms stand.
+_MEASURED_TERMS: "Callable[[str, str, str | None, MemoryTerms | None], MemoryTerms | None] | None" = None
+
+
+def use_measured_terms(
+    reader: "Callable[[str, str, str | None, MemoryTerms | None], MemoryTerms | None] | None",
+) -> None:
+    global _MEASURED_TERMS
+    _MEASURED_TERMS = reader
+
+
 def host_fit(backend_kind: str) -> HostFit | None:
     if _host_fit is None:
         return None
@@ -971,12 +986,26 @@ class ModelManifest:
         if not found.forms:
             if form is not None:
                 raise UnknownForm(self.id, backend_kind, form, ())
-            return found
+            return self._measured_here(found, backend_kind)
         if form is None:
             pick = self.form_pick(backend_kind, host)
             assert pick is not None
             form = pick.form.name
-        return found.with_form(form, self.id)
+        return self._measured_here(found.with_form(form, self.id), backend_kind)
+
+    def _measured_here(self, spec: BackendSpec, backend_kind: str) -> BackendSpec:
+        """`spec` with this machine's own measured memory terms in place of the manifest's,
+        where a measuring run found them (use_measured_terms)."""
+        if _MEASURED_TERMS is None or spec.memory is None or spec.engine == "vllm":
+            return spec
+        terms = _MEASURED_TERMS(self.id, backend_kind, spec.form, spec.memory)
+        if terms is None:
+            return spec
+        served = spec.context_default or self.context_default
+        return replace(
+            spec, memory=terms,
+            memory_bytes_estimate=terms.bytes_for(context=served, concurrency=1),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

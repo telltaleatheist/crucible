@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
@@ -161,6 +162,8 @@ class Machine:
     engine_bytes: Callable[[Iterable[int]], int] = procmemory.process_bytes
     swap_used: Callable[[], int | None] = procmemory.swap_used_bytes
     pressure: Callable[[], int | None] = procmemory.mac_pressure_level
+    # The engine's own log, where one that preallocates its KV pool reports its size.
+    engine_log: Callable[[], Path | None] = lambda: None
     # Called when a guard trips, before the engine is ended: a server aborts the requests it has
     # open to the engine (crucible/relays.py) so its shutdown never waits on them.
     on_trip: Callable[[], None] = lambda: None
@@ -274,6 +277,10 @@ class Measurement:
     engine_build: str
     launch_flags: tuple[str, ...]
     crucible_version: str
+    # What an engine that preallocates its KV pool says it set aside, and for how many tokens
+    # (vLLM's log); None for an engine that allocates by context.
+    engine_kv_bytes: int | None = None
+    engine_kv_tokens: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -281,6 +288,8 @@ class Measurement:
             "backend": self.backend,
             "form": self.form,
             "context": self.context,
+            "engine_kv_bytes": self.engine_kv_bytes,
+            "engine_kv_tokens": self.engine_kv_tokens,
             "card_bytes": self.card_bytes,
             "host_bytes": self.host_bytes,
             "card_before_bytes": self.card_before_bytes,
@@ -339,7 +348,10 @@ def keep(home: Path, measurement: Measurement) -> None:
     with _LOCK:
         document = _read_all(home)
         key = _key(measurement.model, measurement.backend, measurement.form)
+        held_terms = (document.get(key) or {}).get("terms")
         document[key] = measurement.to_dict()
+        if held_terms is not None:
+            document[key]["terms"] = held_terms
         # A run that fit at a context makes a limit at that context or below stale.
         held = document.get(key + LIMIT_SUFFIX)
         if held is not None and held["context"] <= measurement.context:
@@ -385,7 +397,7 @@ def measured_memory(row: dict[str, Any]) -> dict[str, Any]:
         key: row.get(key)
         for key in (
             "basis", "machine", "date", "context", "card_bytes", "host_bytes",
-            "engine", "engine_build", "launch_flags", "crucible_version",
+            "engine", "engine_build", "launch_flags", "crucible_version", "terms",
         )
     }
 
@@ -712,6 +724,7 @@ def run(
     )
     guard = Guard(machine, guards, say, guard_interval_s)
     loaded = False
+    engine_kv: tuple[int, int] | None = None
     reply: dict[str, Any] = {}
     try:
         step(f"load {plan.model} at {plan.context} tokens")
@@ -720,6 +733,8 @@ def run(
         loaded = True
         _bounded(lambda: door.load(plan.model, plan.form, plan.context), guard)
         _raise_if(cancelled)
+        if engine == "vllm":
+            engine_kv = kv_from_log(machine.engine_log())
         step("serve one chat while sampling")
         reply = _bounded(lambda: door.chat(plan.model, prompt_text(), REPLY_TOKENS), guard)
         _raise_if(cancelled)
@@ -774,6 +789,8 @@ def run(
         engine_build=engine_build,
         launch_flags=launch_flags,
         crucible_version=crucible_version,
+        engine_kv_bytes=None if engine_kv is None else engine_kv[0],
+        engine_kv_tokens=None if engine_kv is None else engine_kv[1],
     )
     if measurement.total_bytes is None:
         raise MeasureError(
@@ -782,6 +799,315 @@ def run(
         )
     keep(home, measurement)
     return measurement
+
+
+# ---- the climb: fixed cost, per-token cost, the largest context that fits (CRU-22) -------------
+
+# Owen, 2026-12-06: "context has been cracked largely. it isnt really the thing that's dragging
+# models down anymore ... so context might not be the lever we need". So the climb is short:
+# two loads, the small one at SMALL_CONTEXT and a larger one, and the arithmetic; a third load
+# at the computed maximum only when asked. The resident (fixed) cost is the main figure; the
+# per-token cost is kept for every model because it is what separates Qwen4's few KB a token
+# from a dense model's tens of KB.
+SMALL_CONTEXT = 4096
+BIG_FACTOR = 4
+
+# What is kept back of what was free when the run began, when the largest context is worked out.
+FIT_MARGIN = 0.05
+
+# A card-memory gap between the two loads under this is inside what the card's own reads move
+# by from one load to the next, so the per-token cost it gives is marked low confidence and not
+# used in place of the manifest's.
+LOW_GAP_BYTES = 96 * MIB
+
+# Contexts are rounded down to this.
+CONTEXT_STEP = 1024
+
+_KV_RESERVED = re.compile(r"reserved ([\d.]+) GiB memory for KV Cache")
+_KV_AVAILABLE = re.compile(r"Available KV cache memory: ([\d.]+) GiB")
+_KV_TOKENS = re.compile(r"GPU KV cache size: ([\d,]+) tokens")
+LOG_TAIL_BYTES = 8 * MIB
+
+
+def kv_from_log(path: Path | None) -> tuple[int, int] | None:
+    """What vLLM says it set aside for its KV pool and for how many tokens, from the last load
+    in its log: (bytes, tokens). vLLM preallocates the pool (Crucible sizes it by context), so
+    its per-token cost is the engine's own report, not a difference of two memory readings
+    (docs/MEASUREMENTS.md, 2026-09-18). None when the log does not say."""
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - LOG_TAIL_BYTES))
+            text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    reserved = _KV_RESERVED.findall(text) or _KV_AVAILABLE.findall(text)
+    tokens = _KV_TOKENS.findall(text)
+    if not reserved or not tokens:
+        return None
+    return int(float(reserved[-1]) * GIB), int(tokens[-1].replace(",", ""))
+
+
+@dataclass(frozen=True)
+class Terms:
+    """What two loads say about a model here: the fixed cost (weights and overhead), the cost
+    of a token of context, and the largest context that fits what was free."""
+
+    fixed_bytes: int
+    kv_bytes_per_token: int
+    kv_source: str
+    small_context: int
+    big_context: int
+    small_bytes: int
+    big_bytes: int
+    confidence: str
+    budget_bytes: int
+    margin: float
+    max_context: int
+    limited_by: str
+    confirmed: bool | None = None
+    # vLLM only: the pool's own bytes per token (what the engine reports), which is not the
+    # same as the bytes per token of context asked for when the pool is sized with headroom.
+    engine_bytes_per_pool_token: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "fixed_bytes": self.fixed_bytes,
+            "kv_bytes_per_token": self.kv_bytes_per_token,
+            "kv_source": self.kv_source,
+            "small_context": self.small_context,
+            "big_context": self.big_context,
+            "small_bytes": self.small_bytes,
+            "big_bytes": self.big_bytes,
+            "confidence": self.confidence,
+            "budget_bytes": self.budget_bytes,
+            "margin": self.margin,
+            "max_context": self.max_context,
+            "limited_by": self.limited_by,
+            "confirmed": self.confirmed,
+            "engine_bytes_per_pool_token": self.engine_bytes_per_pool_token,
+        }
+
+
+def split_fixed(fixed: int, manifest_weights: int | None) -> tuple[int, int]:
+    """(weights, overhead) for a fixed cost: a load cannot tell the two apart, so the weights
+    are the manifest's where the fixed cost holds them, and the rest is overhead."""
+    if manifest_weights is not None and 0 < manifest_weights < fixed:
+        return manifest_weights, fixed - manifest_weights
+    return max(1, int(fixed * 0.9)), fixed - max(1, int(fixed * 0.9))
+
+
+def largest_context(
+    fixed: int, per_token: int, budget: int, ceiling: int
+) -> tuple[int, str]:
+    """The most context whose fixed + per-token cost fits `budget`, at most `ceiling`, rounded
+    down to `CONTEXT_STEP`, and what limited it."""
+    if per_token <= 0:
+        return ceiling, "max_context"
+    fits = max(0, (budget - fixed) // per_token)
+    if fits >= ceiling:
+        return ceiling, "max_context"
+    return (fits // CONTEXT_STEP) * CONTEXT_STEP, "card"
+
+
+def derive_terms(
+    small: Measurement, big: Measurement, *, budget_bytes: int, ceiling_context: int,
+    margin: float = FIT_MARGIN,
+) -> Terms:
+    """The terms two measurements of one model say. An engine that preallocates its KV pool
+    (vLLM) reports the pool, and the per-token cost and the fixed cost are read from that;
+    any other allocates by context, and they are the difference of the two loads."""
+    small_total, big_total = small.total_bytes, big.total_bytes
+    assert small_total is not None and big_total is not None
+    gap = big.context - small.context
+    reported = (
+        small.engine_kv_bytes is not None and big.engine_kv_bytes is not None
+        and big.engine_kv_tokens
+    )
+    if reported:
+        assert big.engine_kv_bytes is not None and small.engine_kv_bytes is not None
+        slope = (big.engine_kv_bytes - small.engine_kv_bytes) / gap
+        if slope <= 0:
+            slope = big.engine_kv_bytes / big.context
+        per_token = int(slope)
+        fixed = big_total - big.engine_kv_bytes
+        source, confidence = "engine log", "ok"
+        pool = int(big.engine_kv_bytes / big.engine_kv_tokens)  # type: ignore[operator]
+    else:
+        difference = big_total - small_total
+        per_token = max(0, int(difference / gap))
+        fixed = small_total - per_token * small.context
+        source = "difference"
+        confidence = "ok" if difference >= LOW_GAP_BYTES else "low"
+        pool = None
+    fixed = max(0, fixed)
+    biggest, limited = largest_context(fixed, per_token, budget_bytes, ceiling_context)
+    return Terms(
+        fixed_bytes=fixed, kv_bytes_per_token=per_token, kv_source=source,
+        small_context=small.context, big_context=big.context, small_bytes=small_total,
+        big_bytes=big_total, confidence=confidence, budget_bytes=budget_bytes, margin=margin,
+        max_context=biggest, limited_by=limited, engine_bytes_per_pool_token=pool,
+    )
+
+
+def keep_terms(home: Path, model: str, backend: str, form: str | None, terms: Terms) -> None:
+    """Add `terms` to this model's kept row (the last run's)."""
+    with _LOCK:
+        document = _read_all(home)
+        row = document.get(_key(model, backend, form))
+        if row is None:
+            return
+        row["terms"] = terms.to_dict()
+        path = measurements_path(home)
+        writing = path.with_name(path.name + ".writing")
+        writing.write_text(json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(writing, path)
+
+
+_TERMS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _kept_rows(home: Path) -> dict[str, Any]:
+    path = measurements_path(home)
+    try:
+        stamp = path.stat().st_mtime
+    except OSError:
+        return {}
+    cached = _TERMS_CACHE.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        document = _read_all(home)
+    except (OSError, ValueError):
+        return {}
+    _TERMS_CACHE[str(path)] = (stamp, document)
+    return document
+
+
+def terms_for(
+    home: Path, model: str, backend: str, form: str | None, manifest: Any
+) -> Any:
+    """This machine's own measured memory terms for the model as a MemoryTerms, to stand in
+    the fit and the admission before the manifest's (crucible/manifests.py use_measured_terms),
+    or None. Only a run that is measured, of an engine that allocates by context, with a
+    per-token cost the two loads separated from noise: a vLLM block states its KV in blocks,
+    which one rate cannot say, and a low-confidence rate is no better than the manifest's."""
+    from .manifests import MemoryTerms
+
+    if manifest is None or manifest.kv_blocks is not None:
+        return None
+    row = _kept_rows(home).get(_key(model, backend, form))
+    terms = None if row is None else row.get("terms")
+    if (
+        terms is None or row.get("basis") != "measured" or terms["confidence"] != "ok"
+        or terms["kv_source"] != "difference" or terms["kv_bytes_per_token"] <= 0
+    ):
+        return None
+    weights, overhead = split_fixed(terms["fixed_bytes"], manifest.weights_bytes)
+    return MemoryTerms(
+        weights_bytes=weights, overhead_bytes=overhead,
+        kv_bytes_per_token=terms["kv_bytes_per_token"], basis="measured",
+        measured_at_context=terms["big_context"],
+    )
+
+
+def terms_snippet(measurement: Measurement, terms: Terms, manifest_weights: int | None) -> str:
+    """The [memory] table a person pastes into a shipped manifest for our own measurement."""
+    weights, overhead = split_fixed(terms.fixed_bytes, manifest_weights)
+    block = f"[backends.{measurement.backend}" + (
+        f".forms.memory]  # form {measurement.form}" if measurement.form else ".memory]"
+    )
+    lines = [
+        f"# Measured on {measurement.machine}, {measurement.date}, through Crucible "
+        f"{measurement.crucible_version}: loads at {terms.small_context:,} and "
+        f"{terms.big_context:,} tokens took {terms.small_bytes:_} and {terms.big_bytes:_} B "
+        f"({terms.kv_source}); engine {measurement.engine_build}.",
+        f"# Launch flags: {' '.join(measurement.launch_flags) or '(none)'}",
+        f"# Largest context that fits within {terms.margin:.0%} of what was free: "
+        f"{terms.max_context:,} (limited by {terms.limited_by})"
+        + ("" if terms.confirmed is None else f"; confirmed by a load: {terms.confirmed}"),
+    ]
+    if terms.confidence != "ok":
+        lines.append("# LOW CONFIDENCE: the two loads differ by less than the reads' noise; "
+                     "measure at a larger --context before using this rate")
+    lines += [block, f"weights_bytes = {weights}", f"overhead_bytes = {overhead}"]
+    if terms.kv_source == "engine log":
+        lines.append(
+            f"# vLLM states its KV as kv_blocks; the engine's pool reads "
+            f"{terms.engine_bytes_per_pool_token} B per pool token and "
+            f"{terms.kv_bytes_per_token} B per token of context asked for"
+        )
+    else:
+        lines.append(f"kv_bytes_per_token = {terms.kv_bytes_per_token}")
+    lines += ['basis = "measured"', f"measured_at_context = {terms.big_context}"]
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Climb:
+    """What a climb found: the measurements it took, the terms they give, and the limit that
+    ended it where a guard did."""
+
+    points: tuple[Measurement, ...]
+    terms: Terms | None
+    limit: Limit | None
+    confirmation: "Measurement | Limit | None" = None
+
+
+def _wait_until_idle(machine: Machine, seconds: float) -> None:
+    """The unload that ended one load has returned; the lane takes a moment to say so."""
+    deadline = time.monotonic() + seconds
+    while machine.idle_reason() is not None and time.monotonic() < deadline:
+        time.sleep(0.25)
+
+
+def climb(
+    base: Plan,
+    machine: Machine,
+    door: Door,
+    *,
+    need_for: Callable[[int], int | None],
+    ceiling_context: int,
+    small_context: int = SMALL_CONTEXT,
+    big_context: int | None = None,
+    confirm: bool = False,
+    **run_options: Any,
+) -> Climb:
+    """Two loads (a small context and a larger one) and the arithmetic; with `confirm`, a
+    third at the computed maximum. Every load is a `run`, with the guards running. A run a
+    guard stops ends the climb and keeps what had been measured."""
+    if big_context is None:
+        big_context = min(ceiling_context, BIG_FACTOR * small_context)
+    if big_context <= small_context:
+        raise ApiError(
+            400, "invalid_request",
+            f"a climb needs a larger context than {small_context}; {big_context} is not",
+        )
+    budget = int(machine.free_bytes() * (1 - FIT_MARGIN))
+
+    def plan_at(context: int) -> Plan:
+        return replace(base, context=context, need_bytes=need_for(context))
+
+    first = run(plan_at(small_context), machine, door, **run_options)
+    if isinstance(first, Limit):
+        return Climb((), None, first)
+    _wait_until_idle(machine, 30.0)
+    second = run(plan_at(big_context), machine, door, **run_options)
+    if isinstance(second, Limit):
+        return Climb((first,), None, second)
+    terms = derive_terms(first, second, budget_bytes=budget, ceiling_context=ceiling_context)
+    keep_terms(run_options["home"], base.model, base.backend, base.form, terms)
+    if not confirm or terms.max_context <= big_context:
+        return Climb((first, second), terms, None)
+    _wait_until_idle(machine, 30.0)
+    third = run(plan_at(terms.max_context), machine, door, **run_options)
+    terms = replace(terms, confirmed=not isinstance(third, Limit))
+    if isinstance(third, Limit):
+        return Climb((first, second), terms, third, third)
+    keep_terms(run_options["home"], base.model, base.backend, base.form, terms)
+    return Climb((first, second, third), terms, None, third)
 
 
 def _raise_if(cancelled: Callable[[], bool]) -> None:
@@ -915,6 +1241,7 @@ def machine_here(
     idle_reason: Callable[[], str | None],
     resident_models: Callable[[], list[str]],
     on_trip: Callable[[], None] = lambda: None,
+    engine_log: Callable[[], Path | None] = lambda: None,
 ) -> Machine:
     has_card = backend in (CUDA_LINUX, LLAMA_WINDOWS)
 
@@ -937,5 +1264,6 @@ def machine_here(
         idle_reason=idle_reason,
         resident_models=resident_models,
         on_trip=on_trip,
+        engine_log=engine_log,
         kill=lambda pids: kill_processes(pids, escalate=backend == "mlx-darwin"),
     )
