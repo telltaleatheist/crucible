@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,17 @@ class FakeMachine:
         self.resident: list[str] = []
         self.idle = idle
         self.free = free
+        self.engine = 0
+        self.available = 12 * GIB
+        self.pressure: int | None = None
+        self.swap_steps: list[int] = [0]
+        self.reads = 0
+
+    @property
+    def swap(self) -> int:
+        value = self.swap_steps[min(self.reads, len(self.swap_steps) - 1)]
+        self.reads += 1
+        return value
 
     def machine(self) -> measure.Machine:
         return measure.Machine(
@@ -176,6 +188,7 @@ def test_the_snippet_names_the_figure_and_its_provenance(tmp_path: Path) -> None
 def test_a_measure_task_names_a_model_and_takes_no_other_task_s_fields() -> None:
     assert TaskCreate(type="measure", model="qwen3.5-9b").request() == {
         "type": "measure", "model": "qwen3.5-9b", "form": None, "context": None,
+        "cap_bytes": None, "free_floor": None,
     }
     with pytest.raises(ValueError):
         TaskCreate(type="measure")
@@ -200,3 +213,151 @@ def test_the_task_s_own_checks_refuse_what_cannot_be_measured_here() -> None:
             validate_measure(None, backend, request)  # type: ignore[arg-type]
         assert refused.value.code == code, request
     validate_measure(None, backend, {"model": "qwen3.5-9b", "context": 16384})  # type: ignore[arg-type]
+
+
+# ---- the guards (CRU-21) -----------------------------------------------------------------
+
+
+class GuardedDoor(FakeDoor):
+    """A door whose load runs as long as the engine lives: it waits for the guard's kill."""
+
+    def __init__(self, machine: "FakeMachine", killed: "list[list[int]]") -> None:
+        super().__init__(machine)
+        self.killed = killed
+
+    def load(self, model: str, form: str | None, context: int) -> dict[str, Any]:
+        self.calls.append(("load", (model, form, context)))
+        self.machine.resident = [model]
+        self.machine.engine = 9 * GIB
+        for _ in range(200):
+            if self.killed:
+                self.machine.resident = []
+                raise ApiError(409, "engine_exited", "the engine ended while loading")
+            time.sleep(0.01)
+        raise AssertionError("the guard never ended the engine")
+
+
+def guarded(fake: FakeMachine, killed: list[list[int]], **overrides: Any) -> measure.Machine:
+    base = fake.machine()
+    return measure.Machine(**{
+        **base.__dict__,
+        "engine_bytes": lambda pids: fake.engine,
+        "host_memory": lambda: (fake.available, 16 * GIB),
+        "swap_used": lambda: fake.swap,
+        "pressure": lambda: fake.pressure,
+        "kill": lambda pids: killed.append(list(pids)),
+        **overrides,
+    })
+
+
+def stopped_run(tmp_path: Path, fake: FakeMachine, **limits: Any):
+    killed: list[list[int]] = []
+    door = GuardedDoor(fake, killed)
+    found = measure.run(
+        PLAN, guarded(fake, killed), door, home=tmp_path, engine="vllm", engine_build="b",
+        launch_flags=(), crucible_version="9", sample_s=0.01, guard_interval_s=0.01,
+        environ={}, **limits,
+    )
+    return found, door, killed
+
+
+def test_an_engine_over_its_cap_is_ended_and_the_run_is_a_limit(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    found, door, killed = stopped_run(tmp_path, fake, cap_bytes=4 * GIB)
+    assert isinstance(found, measure.Limit)
+    assert found.guard == "memory cap" and found.observed_bytes == 9 * GIB
+    assert "did not fit at context 16,384: stopped by memory cap at 9.00 GiB" in found.message
+    assert killed and killed[0] == [os.getpid()]
+    assert door.calls[-1] == ("unload", "demo") and fake.resident == []
+    assert not (tmp_path / "footprints.json").exists()
+
+
+def test_the_limit_is_kept_and_merged_into_the_card(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    stopped_run(tmp_path, fake, cap_bytes=4 * GIB)
+    card = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)
+    assert "did not fit at context 16,384" in card["measured_limit"]["message"]
+    assert "measured_memory" not in card
+    # a smaller context that fits makes the limit at that context or below stale
+    ok = FakeMachine()
+    measure.run(
+        measure.Plan("demo", "cuda-linux", None, 32768, need_bytes=GIB), ok.machine(),
+        FakeDoor(ok), home=tmp_path, engine="vllm", engine_build="b", launch_flags=(),
+        crucible_version="9", sample_s=0.01, environ={},
+    )
+    after = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)
+    assert "measured_limit" not in after and "measured_memory" in after
+
+
+def test_a_tighter_limit_is_not_replaced_by_a_looser_one(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    stopped_run(tmp_path, fake, cap_bytes=4 * GIB)
+    killed: list[list[int]] = []
+    bigger = measure.Plan("demo", "cuda-linux", None, 65536, need_bytes=GIB)
+    measure.run(
+        bigger, guarded(fake, killed), GuardedDoor(fake, killed), home=tmp_path,
+        engine="vllm", engine_build="b", launch_flags=(), crucible_version="9",
+        sample_s=0.01, guard_interval_s=0.01, environ={}, cap_bytes=4 * GIB,
+    )
+    assert measure.read(tmp_path, "demo", "cuda-linux", None, limit=True)["context"] == 16384
+
+
+def test_free_memory_under_the_floor_ends_the_engine(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    fake.available = 1 * GIB  # of 16
+    found, _, killed = stopped_run(tmp_path, fake, cap_bytes=64 * GIB, free_floor=0.15)
+    assert found.guard == "free-memory floor" and killed
+
+
+def test_swap_that_grows_ends_the_engine(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    fake.swap_steps = [0, 2 * GIB]
+    found, _, killed = stopped_run(tmp_path, fake, cap_bytes=64 * GIB, free_floor=0.01)
+    assert found.guard == "swap growth" and killed
+
+
+def test_critical_pressure_ends_the_engine_and_warn_does_not(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    fake.pressure = 4
+    found, _, _ = stopped_run(tmp_path, fake, cap_bytes=64 * GIB, free_floor=0.01)
+    assert found.guard == "memory pressure"
+    machine = guarded(FakeMachine(), [])
+    quiet = measure.Guard(
+        measure.Machine(**{**machine.__dict__, "pressure": lambda: 2}),
+        measure.Guards(cap_bytes=64 * GIB, free_floor=0.01), lambda text: None,
+    )
+    assert quiet.check() is None
+
+
+def test_the_default_cap_is_what_was_free_less_a_margin() -> None:
+    machine = FakeMachine().machine()
+    assert measure.default_guards(machine, 16 * GIB, cap_bytes=None, free_floor=None) == (
+        measure.Guards(cap_bytes=14 * GIB,
+                       free_floor=measure.FREE_FLOOR_OTHER)
+    )
+    mac = measure.Machine(**{**machine.__dict__, "backend": "mlx-darwin"})
+    assert measure.default_guards(mac, 40 * GIB, cap_bytes=None, free_floor=None).free_floor == 0.15
+    assert measure.default_guards(mac, 40 * GIB, cap_bytes=None, free_floor=None).cap_bytes == 36 * GIB
+    assert measure.default_guards(mac, 1 * GIB, cap_bytes=None, free_floor=0.5).cap_bytes == GIB
+
+
+def test_a_run_does_not_start_with_the_cuda_spill_switch_on(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    door = FakeDoor(fake)
+    with pytest.raises(ApiError) as refused:
+        measure.run(
+            PLAN, fake.machine(), door, home=tmp_path, engine="vllm", engine_build="b",
+            launch_flags=(), crucible_version="9",
+            environ={"GGML_CUDA_ENABLE_UNIFIED_MEMORY": "1"},
+        )
+    assert refused.value.code == "measure_spill_risk" and door.calls == []
+
+
+def test_the_swap_and_pressure_readers_parse_a_mac() -> None:
+    from crucible import procmemory
+
+    text = "total = 2048.00M  used = 1023.25M  free = 1024.75M  (encrypted)"
+    assert procmemory.parse_swap_usage(text) == int(1023.25 * 1024**2)
+    assert procmemory.parse_swap_usage("total = 0.00M  used = 0.00M  free = 0.00M") == 0
+    with pytest.raises(Exception):
+        procmemory.parse_swap_usage("nonsense")

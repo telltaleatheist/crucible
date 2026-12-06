@@ -24,7 +24,12 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as
         `card.measured_memory`). It is refused `409 machine_not_idle` while anything is
         resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic
-        says the load needs more than is free.
+        says the load needs more than is free. A watchdog reads the engine's host memory and
+        the machine's every 250 ms and ends the engine when it passes `cap_bytes` (default:
+        what was free less a margin), when free memory falls under `free_floor` of the total
+        (default 15 % on a Mac, 8 % elsewhere) or swap grows by 512 MB (a Mac also at
+        critical pressure); the task then ends `done` with a `limit` result ("did not fit at
+        context N: stopped by ...") kept as `card.measured_limit`, and nothing left resident.
         Nothing on the card stops a task: an install ends by adding the job types it
         turned on, never by replacing one a job is running on. A module judges each of
         its job types and subjects against this card first and skips what cannot run

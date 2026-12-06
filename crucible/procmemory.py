@@ -261,6 +261,56 @@ def host_memory() -> tuple[int, int]:
     return linux_host_memory()
 
 
+def _sysctl(name: str) -> str:
+    sysctl = shutil.which("sysctl") or "/usr/sbin/sysctl"
+    try:
+        completed = subprocess.run(
+            [sysctl, "-n", name], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ProbeError(f"could not run {sysctl} {name}: {exc}") from None
+    if completed.returncode != 0:
+        raise ProbeError(f"{sysctl} -n {name} exited {completed.returncode}")
+    return completed.stdout.strip()
+
+
+_SWAP_UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
+
+
+def parse_swap_usage(text: str) -> int:
+    """The `used` figure of macOS's `sysctl vm.swapusage`:
+    `total = 2048.00M  used = 1023.25M  free = 1024.75M  (encrypted)`."""
+    fields = text.replace("=", " ").split()
+    try:
+        used = fields[fields.index("used") + 1]
+        return int(float(used[:-1]) * _SWAP_UNITS[used[-1]])
+    except (ValueError, IndexError, KeyError):
+        raise ProbeError(f"could not read the swap in use from {text!r}") from None
+
+
+def swap_used_bytes() -> int | None:
+    """Swap in use, by this system's own count; None where nothing reads it (Windows)."""
+    if sys.platform == "darwin":
+        return parse_swap_usage(_sysctl("vm.swapusage"))
+    if sys.platform == "win32":
+        return None
+    try:
+        return _meminfo_bytes("SwapTotal", MEMINFO) - _meminfo_bytes("SwapFree", MEMINFO)
+    except OSError as exc:
+        raise ProbeError(f"could not read {MEMINFO}: {exc}") from None
+
+
+def mac_pressure_level() -> int | None:
+    """macOS's memory pressure (`kern.memorystatus_vm_pressure_level`): 1 normal, 2 warn,
+    4 critical; None off a Mac."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        return int(_sysctl("kern.memorystatus_vm_pressure_level"))
+    except ValueError:
+        raise ProbeError("kern.memorystatus_vm_pressure_level was not a number") from None
+
+
 def process_bytes(pids: Iterable[int]) -> int:
     """What ``pids`` hold in host memory, summed, by this system's own count."""
     if sys.platform == "darwin":

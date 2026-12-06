@@ -368,6 +368,9 @@ class TaskStore:
             )
         )
         stages = 0
+        limits = {
+            name: task.request.get(name) for name in ("cap_bytes", "free_floor")
+        }
 
         def step(text: str) -> None:
             nonlocal stages
@@ -382,10 +385,13 @@ class TaskStore:
                 home=self._config.home, engine=spec.engine,
                 engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
                 crucible_version=VERSION, step=step,
-                cancelled=lambda: task.cancel_requested,
+                cancelled=lambda: task.cancel_requested, **limits,
             )
         except measure.Cancelled:
             raise TaskCancelled(f"task {task.id} was cancelled") from None
+        if isinstance(found, measure.Limit):
+            task.result = {"limit": found.to_dict(), "message": found.message}
+            return
         task.result = {"measurement": found.to_dict(), "snippet": measure.snippet(found)}
 
     async def _run_pull(self, task: Task) -> None:

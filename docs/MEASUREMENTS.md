@@ -477,6 +477,28 @@ Crucible's proxy read timeout (removed for local engines in 2.0.46).
 
 ---
 
+## Measuring cannot take the machine down (CRU-21, 2026-12-06)
+
+- **No cgroup on owens-pc's WSL.** systemd is pid 1 but there is no user bus (`systemd-run
+  --user --scope -p MemoryMax=` answers "Failed to connect to bus"), `/sys/fs/cgroup` is
+  root-owned with no delegation (`mkdir` is refused) and `sudo` asks for a password. `prlimit
+  --as` limits address space, which CUDA reserves far beyond what it uses. So `crucible measure`
+  guards with a watchdog on every system (crucible/measure.py `Guard`).
+- **VRAM spill.** NVIDIA's "CUDA - Sysmem Fallback Policy" is a WDDM driver setting (drivers
+  536.40 and later), set in the NVIDIA Control Panel globally or per Windows application. As far
+  as read (not tested here), a WSL2 CUDA process goes through the same WDDM memory manager, so the
+  global setting applies to it, and no per-process switch reaches it: a per-application profile
+  is keyed by a Windows executable and no environment variable turns it off. Crucible does not
+  change driver settings. What it does: a measuring run is refused while
+  `GGML_CUDA_ENABLE_UNIFIED_MEMORY` is set, and the watchdog's host-memory cap would end an
+  engine whose spill showed up as host memory.
+- **Proof, owens-pc.** qwen3.5-9b at 16,384 tokens with `cap_bytes` 1.5 GiB (test value): the
+  guard read the engine at 1.58 GiB during the load and ended it; the card was back at 2,266 MiB,
+  nothing resident, the machine unaffected; the card keeps "did not fit at context 16,384:
+  stopped by memory cap at 1.58 GiB".
+
+---
+
 ## What is still unmeasured
 
 | what | where it bites | why not yet |

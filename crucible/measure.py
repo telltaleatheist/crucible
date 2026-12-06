@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,7 +43,7 @@ from typing import Any, Callable, Iterable, Protocol
 from . import accelerator, footprints, procmemory
 from .backend import CUDA_LINUX, LLAMA_WINDOWS
 from .errors import ApiError, CrucibleError
-from .memorybudget import gib_text
+from .memorybudget import GIB, MIB, gib_text
 
 MEASUREMENTS_NAME = "measurements.json"
 
@@ -69,6 +71,42 @@ PROMPT_QUESTION = (
 REPLY_TOKENS = 200
 
 MIN_CONTEXT = 2048
+
+# The guards (CRU-21). Owen, 2026-12-06: "i dont want to OOM the user's system while trying to
+# measure". One watchdog on every system, reading the engine's own memory (procmemory's Pss,
+# footprint or working set) and the machine's every 250 ms and ending the engine when a guard
+# trips. A cgroup MemoryMax would be a harder cap, but it is not there to be had: on owens-pc's
+# WSL (2026-12-06) systemd is pid 1 yet there is no user bus (`systemd-run --user` fails with
+# "Failed to connect to bus"), /sys/fs/cgroup is root-owned and not delegated (mkdir is
+# refused) and sudo asks for a password, so a user's Crucible cannot make one; `prlimit --as`
+# limits address space, which CUDA reserves far past what it uses. The watchdog needs nothing
+# from the system and is the same code on the Mac and Windows.
+GUARD_INTERVAL_S = 0.25
+
+# What must stay free of the machine's memory: the Mac's floor is Owen's (CRU-16: ~15 %); the
+# others' is lower because MemAvailable and the working set already count what can be given
+# back. `--free-floor` changes it.
+FREE_FLOOR_MAC = 0.15
+FREE_FLOOR_OTHER = 0.08
+
+# Swap that grows by more than this during the run ends it: the machine is paging.
+SWAP_GROWTH_BYTES = 512 * MIB
+
+# The cap on the engine's own host memory: what was free when the run began, less a margin.
+CAP_MARGIN_BYTES = 2 * GIB
+CAP_MARGIN_FRACTION = 0.10
+CAP_LEAST_BYTES = 1 * GIB
+
+# After SIGTERM, how long an engine has to end before SIGKILL.
+KILL_GRACE_S = 10.0
+
+# macOS's `kern.memorystatus_vm_pressure_level`: a run is ended at critical, not at warn (a
+# big model on the Mac sits at warn for as long as it is loaded; 2026-12-05 Qwen4 at 1M).
+PRESSURE_CRITICAL = 4
+
+# One setting lets a CUDA engine spend system memory as if it were VRAM: llama.cpp's
+# GGML_CUDA_ENABLE_UNIFIED_MEMORY. A measuring run never starts with it on.
+UNIFIED_MEMORY_ENV = "GGML_CUDA_ENABLE_UNIFIED_MEMORY"
 
 
 class MeasureError(CrucibleError):
@@ -111,6 +149,84 @@ class Machine:
     host_available: Callable[[], int]
     idle_reason: Callable[[], str | None]
     resident_models: Callable[[], list[str]]
+    # What the guards read and do, one reader per system (crucible/procmemory.py).
+    host_memory: Callable[[], tuple[int, int]] = procmemory.host_memory
+    engine_bytes: Callable[[Iterable[int]], int] = procmemory.process_bytes
+    swap_used: Callable[[], int | None] = procmemory.swap_used_bytes
+    pressure: Callable[[], int | None] = procmemory.mac_pressure_level
+    kill: "Callable[[Iterable[int]], None]" = lambda pids: kill_processes(pids)
+
+
+@dataclass(frozen=True)
+class Guards:
+    """What ends a run: the engine's host memory above `cap_bytes`, the machine's free
+    memory under `free_floor` of its total, swap grown by `swap_growth_bytes`, or (a Mac)
+    memory pressure at critical."""
+
+    cap_bytes: int | None
+    free_floor: float
+    swap_growth_bytes: int = SWAP_GROWTH_BYTES
+
+
+@dataclass(frozen=True)
+class Stop:
+    """Which guard ended a run, what it read and what it allowed."""
+
+    guard: str
+    observed_bytes: int | None
+    limit_bytes: int | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class Limit:
+    """A stopped run, which is a result: this model did not fit at this context here."""
+
+    model: str
+    backend: str
+    form: str | None
+    context: int
+    guard: str
+    observed_bytes: int | None
+    limit_bytes: int | None
+    detail: str
+    machine: str
+    date: str
+    measured_at: str
+    engine: str
+    engine_build: str
+    launch_flags: tuple[str, ...]
+    crucible_version: str
+
+    @property
+    def message(self) -> str:
+        at = "" if self.observed_bytes is None else f" at {gib_text(self.observed_bytes, 2)}"
+        return (
+            f"did not fit at context {self.context:,}: stopped by {self.guard}{at} "
+            f"({self.detail})"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "limit",
+            "model": self.model,
+            "backend": self.backend,
+            "form": self.form,
+            "context": self.context,
+            "guard": self.guard,
+            "observed_bytes": self.observed_bytes,
+            "limit_bytes": self.limit_bytes,
+            "detail": self.detail,
+            "message": self.message,
+            "basis": "measured",
+            "machine": self.machine,
+            "date": self.date,
+            "measured_at": self.measured_at,
+            "engine": self.engine,
+            "engine_build": self.engine_build,
+            "launch_flags": list(self.launch_flags),
+            "crucible_version": self.crucible_version,
+        }
 
 
 @dataclass(frozen=True)
@@ -173,6 +289,8 @@ class Measurement:
 
 _LOCK = threading.Lock()
 
+LIMIT_SUFFIX = "|limit"
+
 
 def measurements_path(home: Path) -> Path:
     return Path(home) / MEASUREMENTS_NAME
@@ -199,9 +317,12 @@ def keep(home: Path, measurement: Measurement) -> None:
     machine is the one that stands, since the engine or flags may have changed since."""
     with _LOCK:
         document = _read_all(home)
-        document[_key(measurement.model, measurement.backend, measurement.form)] = (
-            measurement.to_dict()
-        )
+        key = _key(measurement.model, measurement.backend, measurement.form)
+        document[key] = measurement.to_dict()
+        # A run that fit at a context makes a limit at that context or below stale.
+        held = document.get(key + LIMIT_SUFFIX)
+        if held is not None and held["context"] <= measurement.context:
+            del document[key + LIMIT_SUFFIX]
         path = measurements_path(home)
         path.parent.mkdir(parents=True, exist_ok=True)
         writing = path.with_name(path.name + ".writing")
@@ -209,10 +330,30 @@ def keep(home: Path, measurement: Measurement) -> None:
         os.replace(writing, path)
 
 
-def read(home: Path, model: str, backend: str, form: str | None) -> dict[str, Any] | None:
+def keep_limit(home: Path, limit: Limit) -> None:
+    """Keep the stopped run, unless a smaller context is already known not to fit (the
+    smaller failure is the tighter bound)."""
+    with _LOCK:
+        document = _read_all(home)
+        key = _key(limit.model, limit.backend, limit.form) + LIMIT_SUFFIX
+        held = document.get(key)
+        if held is None or limit.context <= held["context"]:
+            document[key] = limit.to_dict()
+        path = measurements_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        writing = path.with_name(path.name + ".writing")
+        writing.write_text(json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(writing, path)
+
+
+def read(
+    home: Path, model: str, backend: str, form: str | None, *, limit: bool = False
+) -> dict[str, Any] | None:
     try:
         with _LOCK:
-            return _read_all(home).get(_key(model, backend, form))
+            return _read_all(home).get(
+                _key(model, backend, form) + (LIMIT_SUFFIX if limit else "")
+            )
     except (OSError, ValueError):
         return None
 
@@ -235,12 +376,24 @@ def merge_card(
     model's memory laid over it as `measured_memory`; `card` unchanged where nothing is
     measured here. This machine's figure stands before the manifest's."""
     row = read(home, model, backend, form)
-    if row is None:
+    stopped = read(home, model, backend, form, limit=True)
+    if row is None and stopped is None:
         return card
     base = card if card is not None else {
         "write_alone": None, "write_at_4": None, "read": None, "recall": None,
     }
-    return {**base, "measured_memory": measured_memory(row)}
+    merged = dict(base)
+    if row is not None:
+        merged["measured_memory"] = measured_memory(row)
+    if stopped is not None:
+        merged["measured_limit"] = {
+            key: stopped.get(key)
+            for key in (
+                "message", "context", "guard", "observed_bytes", "limit_bytes", "machine",
+                "date", "engine_build", "launch_flags", "crucible_version",
+            )
+        }
+    return merged
 
 
 def snippet(measurement: Measurement) -> str:
@@ -304,6 +457,161 @@ def refuse_unless_it_fits(plan: Plan, machine: Machine) -> None:
         )
 
 
+def kill_processes(pids: Iterable[int]) -> None:
+    """End `pids`: SIGTERM, then SIGKILL for any still alive after `KILL_GRACE_S`. A guard
+    ends the engine and nothing else."""
+    mine = os.getpid()
+    named = [pid for pid in pids if pid > 0 and pid != mine]
+    for pid in named:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + KILL_GRACE_S
+    while time.monotonic() < deadline:
+        if not any(accelerator.process_alive(pid) for pid in named):
+            return
+        time.sleep(0.2)
+    hard = getattr(signal, "SIGKILL", signal.SIGTERM)
+    for pid in named:
+        if accelerator.process_alive(pid):
+            try:
+                os.kill(pid, hard)
+            except OSError:
+                pass
+
+
+def default_guards(
+    machine: Machine, available_bytes: int, *, cap_bytes: int | None, free_floor: float | None
+) -> Guards:
+    """The cap is what was free when the run began less a margin (the larger of 2 GiB and a
+    tenth), never under 1 GiB; the floor is the system's default unless one is given."""
+    if cap_bytes is None:
+        margin = max(CAP_MARGIN_BYTES, int(available_bytes * CAP_MARGIN_FRACTION))
+        cap_bytes = max(CAP_LEAST_BYTES, available_bytes - margin)
+    if free_floor is None:
+        free_floor = FREE_FLOOR_MAC if machine.backend == "mlx-darwin" else FREE_FLOOR_OTHER
+    return Guards(cap_bytes=cap_bytes, free_floor=free_floor)
+
+
+class Guard:
+    """Reads the engine's host memory and the machine's every `GUARD_INTERVAL_S` while a
+    run is on, and ends the engine the first time a guard trips. `tripped` says which."""
+
+    def __init__(
+        self,
+        machine: Machine,
+        guards: Guards,
+        say: Callable[[str], None],
+        interval: float = GUARD_INTERVAL_S,
+    ) -> None:
+        self._machine = machine
+        self._guards = guards
+        self._say = say
+        self._interval = interval
+        self._swap_before: int | None = None
+        self._stop = threading.Event()
+        self._complained: set[str] = set()
+        self.tripped: Stop | None = None
+        self._thread = threading.Thread(target=self._loop, name="measure-guard", daemon=True)
+
+    def start(self) -> None:
+        try:
+            self._swap_before = self._machine.swap_used()
+        except accelerator.ProbeError as exc:
+            self._complain("swap", exc)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=KILL_GRACE_S + 5)
+
+    def _complain(self, what: str, exc: BaseException) -> None:
+        if what not in self._complained:
+            self._complained.add(what)
+            self._say(f"the guard could not read {what} ({exc}); that guard is not watching")
+
+    def check(self) -> Stop | None:
+        """One round of reads; the Stop of the first guard that trips, else None."""
+        machine, guards = self._machine, self._guards
+        pids = list(machine.pids())
+        try:
+            engine = machine.engine_bytes(pids) if pids else 0
+        except accelerator.ProbeError as exc:
+            self._complain("the engine's memory", exc)
+            engine = 0
+        if guards.cap_bytes is not None and engine > guards.cap_bytes:
+            return Stop(
+                "memory cap", engine, guards.cap_bytes,
+                f"the engine held {gib_text(engine, 2)} of host memory, over its "
+                f"{gib_text(guards.cap_bytes, 2)} cap",
+            )
+        try:
+            available, total = machine.host_memory()
+        except accelerator.ProbeError as exc:
+            self._complain("host memory", exc)
+            available = total = 0
+        if total and available < guards.free_floor * total:
+            return Stop(
+                "free-memory floor", available, int(guards.free_floor * total),
+                f"{gib_text(available, 2)} of {gib_text(total, 2)} free, under the "
+                f"{guards.free_floor:.0%} floor",
+            )
+        try:
+            swap = machine.swap_used()
+        except accelerator.ProbeError as exc:
+            self._complain("swap", exc)
+            swap = None
+        if swap is not None and self._swap_before is not None:
+            grown = swap - self._swap_before
+            if grown > guards.swap_growth_bytes:
+                return Stop(
+                    "swap growth", grown, guards.swap_growth_bytes,
+                    f"swap grew by {gib_text(grown, 2)} during the run",
+                )
+        try:
+            level = machine.pressure()
+        except accelerator.ProbeError as exc:
+            self._complain("memory pressure", exc)
+            level = None
+        if level is not None and level >= PRESSURE_CRITICAL:
+            return Stop("memory pressure", None, None, "the system reports critical pressure")
+        return None
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._interval):
+            if self.tripped is None:
+                found = self.check()
+                if found is None:
+                    continue
+                self.tripped = found
+                self._say(f"stopping the engine: {found.guard}: {found.detail}")
+            # Once tripped, every process the engine has is ended as it appears: a guard
+            # that trips before the engine is up (a raised floor) must not let it start.
+            pids = list(self._machine.pids())
+            if pids:
+                self._machine.kill(pids)
+
+
+def refuse_if_spill_is_on(plan: Plan, environ: "dict[str, str] | os._Environ[str]") -> None:
+    """A CUDA engine started with llama.cpp's unified-memory switch on spends system memory
+    as if it were VRAM, so a model that does not fit the card would run slow instead of
+    failing. A measuring run does not start with it set. (The Windows driver's own sysmem
+    fallback is a driver setting Crucible does not change; see docs/MEASUREMENTS.md.)"""
+    if plan.backend in (CUDA_LINUX, LLAMA_WINDOWS) and environ.get(UNIFIED_MEMORY_ENV, "0") not in (
+        "", "0",
+    ):
+        raise ApiError(
+            409,
+            "measure_spill_risk",
+            f"{UNIFIED_MEMORY_ENV} is set in this server's environment, which lets a CUDA "
+            "engine spill VRAM into system memory; a measurement would read the spill as "
+            "the model. Unset it and restart Crucible",
+            {"env": UNIFIED_MEMORY_ENV},
+        )
+
+
 def run(
     plan: Plan,
     machine: Machine,
@@ -317,18 +625,27 @@ def run(
     step: Callable[[str], None] = lambda text: None,
     cancelled: Callable[[], bool] = lambda: False,
     sample_s: float = SAMPLE_S,
-) -> Measurement:
-    """Measure `plan` on `machine` through `door`. Raises ApiError (a refusal), Cancelled,
-    or whatever the doors raise; the model is unloaded in every case where it loaded."""
+    cap_bytes: int | None = None,
+    free_floor: float | None = None,
+    guard_interval_s: float = GUARD_INTERVAL_S,
+    environ: "dict[str, str] | os._Environ[str] | None" = None,
+) -> "Measurement | Limit":
+    """Measure `plan` on `machine` through `door`: a Measurement, or a Limit when a guard
+    ended the run (a result too; both are kept). Raises ApiError (a refusal), Cancelled, or
+    whatever the doors raise; the model is unloaded in every case where it loaded."""
     if plan.context < MIN_CONTEXT:
         raise ApiError(400, "invalid_request", f"context must be at least {MIN_CONTEXT}")
     step("check the machine is at rest")
     refuse_unless_idle(machine)
     refuse_unless_it_fits(plan, machine)
+    refuse_if_spill_is_on(plan, os.environ if environ is None else environ)
 
     step("take the baseline")
     card_before = None if machine.card_used is None else machine.card_used()
     host_before = machine.host_available()
+    guards = default_guards(
+        machine, host_before, cap_bytes=cap_bytes, free_floor=free_floor
+    )
 
     def say(message: str) -> None:
         step(message)
@@ -345,11 +662,13 @@ def run(
         sample_s=sample_s,
         keep_run=False,
     )
+    guard = Guard(machine, guards, say, guard_interval_s)
     loaded = False
     reply: dict[str, Any] = {}
     try:
         step(f"load {plan.model} at {plan.context} tokens")
         watch.start()
+        guard.start()
         loaded = True
         door.load(plan.model, plan.form, plan.context)
         _raise_if(cancelled)
@@ -357,13 +676,33 @@ def run(
         reply = door.chat(plan.model, prompt_text(), REPLY_TOKENS)
         _raise_if(cancelled)
         watch.sample()
+    except Cancelled:
+        raise
+    except Exception:
+        # An engine a guard ended fails the load or the chat; that is the result, not an
+        # error. Anything else is an error.
+        if guard.tripped is None:
+            raise
     finally:
         step(f"unload {plan.model}")
+        guard.stop()
         watch.finish()
         if loaded:
             _unload_for_sure(door, machine, plan.model)
-    usage = reply.get("usage") or {}
     now = datetime.now(timezone.utc)
+    if guard.tripped is not None:
+        stopped = guard.tripped
+        limit = Limit(
+            model=plan.model, backend=plan.backend, form=plan.form, context=plan.context,
+            guard=stopped.guard, observed_bytes=stopped.observed_bytes,
+            limit_bytes=stopped.limit_bytes, detail=stopped.detail, machine=machine.name,
+            date=now.date().isoformat(), measured_at=now.isoformat(), engine=engine,
+            engine_build=engine_build, launch_flags=launch_flags,
+            crucible_version=crucible_version,
+        )
+        keep_limit(home, limit)
+        return limit
+    usage = reply.get("usage") or {}
     measurement = Measurement(
         model=plan.model,
         backend=plan.backend,
