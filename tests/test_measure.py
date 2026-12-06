@@ -550,3 +550,15 @@ def test_a_streamed_relay_is_closed_when_its_engine_stops() -> None:
         assert closed == [True] and handle.reason == "demo was unloaded"
     finally:
         handle.close()
+
+
+def test_relay_abort_matches_the_engine_by_port_not_by_prefix():
+    from crucible.relays import Relays
+
+    relays = Relays()
+    hit: list[str] = []
+    relays.open("http://127.0.0.1:39673/v1/chat/completions", lambda: hit.append("39673"))
+    relays.open("http://127.0.0.1:3967/v1/chat/completions", lambda: hit.append("3967"))
+    assert relays.abort("http://127.0.0.1:3967", "unloaded") == 1
+    assert hit == ["3967"]
+    assert relays.count("http://127.0.0.1:39673") == 1

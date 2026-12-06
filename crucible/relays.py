@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
 
 
 class Handle:
@@ -55,14 +56,21 @@ class Relays:
     def abort(self, prefix: str, reason: str) -> int:
         """Abort every relay open to an engine at `prefix`; how many."""
         with self._lock:
-            held = [h for h in self._open if h.prefix.startswith(prefix) or prefix.startswith(h.prefix)]
+            held = [h for h in self._open if _same_engine(h.prefix, prefix)]
         for handle in held:
             handle.abort(reason)
         return len(held)
 
     def count(self, prefix: str = "") -> int:
         with self._lock:
-            return sum(1 for h in self._open if h.prefix.startswith(prefix))
+            return sum(1 for h in self._open if not prefix or _same_engine(h.prefix, prefix))
+
+
+def _same_engine(a: str, b: str) -> bool:
+    """Whether two URLs name the same engine: same scheme, host and port. Not a string
+    prefix, which would take port 3967 for port 39673."""
+    ua, ub = urlsplit(a), urlsplit(b)
+    return (ua.scheme, ua.hostname, ua.port) == (ub.scheme, ub.hostname, ub.port)
 
 
 RELAYS = Relays()
