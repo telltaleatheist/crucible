@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.50 — 2026-12-06
+
 - **`crucible measure <model> [--form F] [--context N]` measures what a model really takes on this machine (CRU-20, first piece of CRU-16).** Owen, 2026-12-06: "we should have a measurement tool that will actually measure whats available at that moment and fill in the model card to find out what it actually uses ... we cant judge by its size whether itll fit necessarily". It is also `POST /v1/tasks {"type": "measure", "model": ...}`. The server loads the model through its own load job, serves one chat of about 1,000 tokens in and 200 out (thinking off) through the chat door while reading the card and the model's host memory twice a second, unloads it, and keeps peak minus the baseline taken just before the load, with the machine, date, engine build and launch flags, in `measurements.json` beside `footprints.json`. `GET /v1/models` and `GET /v1/resolve` carry it as `card.measured_memory`, so this machine's own figure stands before the manifest's. The manifest's memory terms stay the fit source: one figure at one context cannot be split into weights and a per-token cost. It is refused `409 machine_not_idle` while anything is resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic says the load needs more than is free; a failed load or chat leaves nothing resident. On owens-pc, qwen3.5-9b at 16,384 tokens took 19.9 GiB of the card against the manifest's 19.5 GiB.
 
 ## 2.0.49 — 2026-12-06
