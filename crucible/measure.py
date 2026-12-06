@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
-from . import accelerator, footprints, procmemory
+from . import accelerator, footprints, procgroup, procmemory
 from .backend import CUDA_LINUX, LLAMA_WINDOWS
 from .errors import ApiError, CrucibleError
 from .memorybudget import GIB, MIB, gib_text
@@ -97,8 +97,9 @@ CAP_MARGIN_BYTES = 2 * GIB
 CAP_MARGIN_FRACTION = 0.10
 CAP_LEAST_BYTES = 1 * GIB
 
-# After SIGTERM, how long an engine has to end before SIGKILL.
-KILL_GRACE_S = 10.0
+# How long an engine has to end after SIGTERM (resent every procgroup.RESEND_SECONDS). A
+# Mac's engine is then SIGKILLed; an engine that may hold CUDA never is.
+KILL_DEADLINE_S = 120.0
 
 # macOS's `kern.memorystatus_vm_pressure_level`: a run is ended at critical, not at warn (a
 # big model on the Mac sits at warn for as long as it is loaded; 2026-12-05 Qwen4 at 1M).
@@ -154,7 +155,8 @@ class Machine:
     engine_bytes: Callable[[Iterable[int]], int] = procmemory.process_bytes
     swap_used: Callable[[], int | None] = procmemory.swap_used_bytes
     pressure: Callable[[], int | None] = procmemory.mac_pressure_level
-    kill: "Callable[[Iterable[int]], None]" = lambda pids: kill_processes(pids)
+    # Ends the engine; False when it is still ending (never SIGKILLed unless `escalate`).
+    kill: "Callable[[Iterable[int]], bool | None]" = lambda pids: kill_processes(pids)
 
 
 @dataclass(frozen=True)
@@ -457,21 +459,34 @@ def refuse_unless_it_fits(plan: Plan, machine: Machine) -> None:
         )
 
 
-def kill_processes(pids: Iterable[int]) -> None:
-    """End `pids`: SIGTERM, then SIGKILL for any still alive after `KILL_GRACE_S`. A guard
-    ends the engine and nothing else."""
+def kill_processes(
+    pids: Iterable[int], *, escalate: bool = False, deadline_s: float = KILL_DEADLINE_S
+) -> bool:
+    """End `pids` with SIGTERM, resent every `procgroup.RESEND_SECONDS`. True when they have
+    all ended. Past `deadline_s` they are still ending: with `escalate` (a Mac) SIGKILL
+    follows; without it never, and False is returned. A process that may hold CUDA is never
+    SIGKILLed (crucible/procgroup.py: a killed CUDA process in a WSL2 GPU wait wedges the
+    distro until Windows reboots)."""
     mine = os.getpid()
     named = [pid for pid in pids if pid > 0 and pid != mine]
-    for pid in named:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
-    deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline:
+    started = time.monotonic()
+    last_sent: float | None = None
+    while True:
         if not any(accelerator.process_alive(pid) for pid in named):
-            return
+            return True
+        now = time.monotonic()
+        if last_sent is None or now - last_sent >= procgroup.RESEND_SECONDS:
+            last_sent = now
+            for pid in named:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        if now - started >= deadline_s:
+            break
         time.sleep(0.2)
+    if not escalate:
+        return False
     hard = getattr(signal, "SIGKILL", signal.SIGTERM)
     for pid in named:
         if accelerator.process_alive(pid):
@@ -479,6 +494,7 @@ def kill_processes(pids: Iterable[int]) -> None:
                 os.kill(pid, hard)
             except OSError:
                 pass
+    return True
 
 
 def default_guards(
@@ -513,6 +529,8 @@ class Guard:
         self._stop = threading.Event()
         self._complained: set[str] = set()
         self.tripped: Stop | None = None
+        # The engine's pids when SIGTERM alone had not ended it by the deadline.
+        self.still_ending: list[int] = []
         self._thread = threading.Thread(target=self._loop, name="measure-guard", daemon=True)
 
     def start(self) -> None:
@@ -525,7 +543,7 @@ class Guard:
     def stop(self) -> None:
         self._stop.set()
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
-            self._thread.join(timeout=KILL_GRACE_S + 5)
+            self._thread.join(timeout=KILL_DEADLINE_S + 5)
 
     def _complain(self, what: str, exc: BaseException) -> None:
         if what not in self._complained:
@@ -590,8 +608,15 @@ class Guard:
             # Once tripped, every process the engine has is ended as it appears: a guard
             # that trips before the engine is up (a raised floor) must not let it start.
             pids = list(self._machine.pids())
-            if pids:
-                self._machine.kill(pids)
+            if pids and not self.still_ending:
+                if self._machine.kill(pids) is False:
+                    self.still_ending = pids
+                    self._say(
+                        f"the engine (pid {', '.join(map(str, pids))}) is still ending after "
+                        f"{KILL_DEADLINE_S:.0f} s of SIGTERM. It is never SIGKILLed here: "
+                        "a killed CUDA process can wedge WSL2 until Windows restarts. Wait "
+                        f"for it, or `kill {' '.join(map(str, pids))}` (not -9)"
+                    )
 
 
 def refuse_if_spill_is_on(plan: Plan, environ: "dict[str, str] | os._Environ[str]") -> None:
@@ -843,4 +868,5 @@ def machine_here(
         host_available=lambda: procmemory.host_memory()[0],
         idle_reason=idle_reason,
         resident_models=resident_models,
+        kill=lambda pids: kill_processes(pids, escalate=backend == "mlx-darwin"),
     )

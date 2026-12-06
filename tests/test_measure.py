@@ -361,3 +361,68 @@ def test_the_swap_and_pressure_readers_parse_a_mac() -> None:
     assert procmemory.parse_swap_usage("total = 0.00M  used = 0.00M  free = 0.00M") == 0
     with pytest.raises(Exception):
         procmemory.parse_swap_usage("nonsense")
+
+
+# ---- ending an engine (CRU-21 review): SIGTERM only where CUDA may be held ---------------
+
+
+def _watch_signals(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    import signal
+
+    sent: list[int] = []
+    monkeypatch.setattr(measure.os, "kill", lambda pid, sig: sent.append(sig))
+    monkeypatch.setattr(measure.accelerator, "process_alive", lambda pid: True)
+    monkeypatch.setattr(measure.procgroup, "RESEND_SECONDS", 0.05)
+    assert signal.SIGTERM not in (0,)
+    return sent
+
+
+def test_an_engine_that_may_hold_cuda_is_never_sigkilled(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    sent = _watch_signals(monkeypatch)
+    assert measure.kill_processes([4242], deadline_s=0.3) is False
+    assert sent and set(sent) == {signal.SIGTERM}
+    assert len(sent) > 1  # resent, not sent once
+
+
+def test_a_cuda_machine_s_kill_never_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    sent = _watch_signals(monkeypatch)
+    monkeypatch.setattr(measure, "KILL_DEADLINE_S", 0.3)
+    monkeypatch.setattr(measure.procmemory, "host_memory", lambda: (1, 2))
+    cuda = measure.machine_here(
+        name="pc", backend="cuda-linux", pids=lambda: [4242],
+        idle_reason=lambda: None, resident_models=lambda: [],
+    )
+    assert cuda.kill([4242]) is False
+    assert signal.SIGKILL not in sent
+
+
+def test_a_mac_engine_is_sigkilled_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    sent = _watch_signals(monkeypatch)
+    assert measure.kill_processes([4242], escalate=True, deadline_s=0.2) is True
+    assert sent[-1] == signal.SIGKILL
+
+
+def test_a_guard_that_cannot_end_the_engine_says_so_and_stops_resending(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    calls: list[list[int]] = []
+    said: list[str] = []
+
+    def stubborn(pids: Any) -> bool:
+        calls.append(list(pids))
+        return False
+
+    machine = guarded(fake, [], kill=stubborn)
+    fake.engine = 9 * GIB
+    guard = measure.Guard(machine, measure.Guards(cap_bytes=GIB, free_floor=0.01),
+                          said.append, 0.01)
+    guard.start()
+    time.sleep(0.2)
+    guard.stop()
+    assert guard.tripped is not None and len(calls) == 1
+    assert guard.still_ending and "never SIGKILLed" in said[-1]
