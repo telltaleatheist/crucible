@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.48 — 2026-12-06
+
 - A llama-server model with several slots now gets a context pool that holds every slot's request. A session that asked `qwen4-35b-a3b` (4 slots sharing one pool) for 2,048 tokens a request was started with a 2,048-token pool in all, so its 4 requests in flight shared it. Found by BookForge's first Qwen4 run, 2026-12-06. The pool is now the request's need times the slots, capped at the model's maximum; a full load (Claude Code's 204,800 on the PC) is unchanged. Apps keep stating one request's need.
 - Qwen4 on the Mac now runs 4 requests at once over its shared 1,048,576-token pool, as on the PC. Owen, 2026-12-06: "maybe MoE models should be treated differently ... maybe we should reduce MoE batches to something that works best for MoE". Measured on the Mac: 4 at once wrote 95 tokens/s in total against 45 for one request; free memory stayed at 14 % or more, the same as one slot at 1M. A mixture-of-experts model gains less from batching than a dense one (the 9B on vLLM: 48 alone, 527 at 16), so Qwen4 gets 4 slots where dense models get 16.
 
