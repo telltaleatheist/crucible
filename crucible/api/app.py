@@ -16,7 +16,17 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
-from .. import VERSION, catalog, manifests, measure, pagecache, procmemory, upstreams, verbmodel
+from .. import (
+    VERSION,
+    catalog,
+    manifests,
+    measure,
+    pagecache,
+    procmemory,
+    relays,
+    upstreams,
+    verbmodel,
+)
 from .. import peer as peer_module
 from .. import settings as settings_module
 from ..backend import Backend
@@ -288,6 +298,13 @@ def _services(
             return "a queue session or a stream is open"
         return None
 
+    def abort_engine_relays() -> None:
+        """A guard is ending the resident engine: end the requests Crucible has open to it
+        first, so its shutdown does not wait on them (crucible/relays.py)."""
+        base_url = getattr(residency.resident, "base_url", None)
+        if base_url:
+            relays.RELAYS.abort(base_url, "a measuring guard ended the engine")
+
     task_store = TaskStore(
         config,
         backend,
@@ -299,6 +316,7 @@ def _services(
             backend=backend.kind,
             pids=lambda: procmemory.with_children(residency.owned_pids()),
             idle_reason=at_rest,
+            on_trip=abort_engine_relays,
             resident_models=lambda: (
                 [] if residency.resident is None else [residency.resident.id]
             ),

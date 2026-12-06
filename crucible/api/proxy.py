@@ -13,6 +13,7 @@ from starlette.background import BackgroundTask
 from ..engines import chat_admission, engine_class
 from ..errors import ApiError
 from ..inflight import Entry, InFlight
+from ..relays import RELAYS, EngineStopped, abortable, engine_stopped_message
 from ..residency import Residency
 from ..sampling import Applied
 from ..settle import Settlement
@@ -100,7 +101,13 @@ async def post_unless_the_caller_leaves(
         sent = client.post(url, content=body, headers=headers)
     else:
         sent = client.post(url, content=body, headers=headers, timeout=timeout)
-    return await unless_the_caller_leaves(sent, request)
+    try:
+        return await unless_the_caller_leaves(abortable(url, sent), request)
+    except EngineStopped as exc:
+        raise ApiError(
+            503, "engine_stopped", engine_stopped_message(url.split("/v1/")[0], exc.reason)
+        ) from None
+
 
 
 async def sent_across_the_wire(
@@ -464,9 +471,13 @@ async def proxy_stream(
     )
     try:
         upstream = await sent_across_the_wire(
-            lambda: client.send(request, stream=True),
+            lambda: abortable(url, client.send(request, stream=True)),
             where=f"the engine serving {resident.model_id!r}",
         )
+    except EngineStopped as exc:
+        raise ApiError(
+            503, "engine_stopped", engine_stopped_message(resident.model_id, exc.reason)
+        ) from None
     except httpx.HTTPError as exc:
         raise ApiError(
             502,
@@ -488,23 +499,32 @@ async def proxy_stream(
             background=BackgroundTask(when_relayed),
         )
 
+    loop = asyncio.get_running_loop()
+    handle = RELAYS.open(
+        url,
+        lambda: loop.call_soon_threadsafe(lambda: asyncio.ensure_future(upstream.aclose())),
+    )
+
     async def relay() -> AsyncIterator[bytes]:
-        if _speaks_as_crucible(resident):
+        try:
+            if _speaks_as_crucible(resident):
+                async for chunk in upstream.aiter_bytes():
+                    if observe is not None:
+                        observe(200, chunk)
+                    yield chunk
+                return
+            buffer = b""
             async for chunk in upstream.aiter_bytes():
                 if observe is not None:
                     observe(200, chunk)
-                yield chunk
-            return
-        buffer = b""
-        async for chunk in upstream.aiter_bytes():
-            if observe is not None:
-                observe(200, chunk)
-            buffer += chunk
-            while b"\n\n" in buffer:
-                frame, buffer = buffer.split(b"\n\n", 1)
-                yield _restore_model_id_in_frame(frame, resident) + b"\n\n"
-        if buffer:
-            yield _restore_model_id_in_frame(buffer, resident)
+                buffer += chunk
+                while b"\n\n" in buffer:
+                    frame, buffer = buffer.split(b"\n\n", 1)
+                    yield _restore_model_id_in_frame(frame, resident) + b"\n\n"
+            if buffer:
+                yield _restore_model_id_in_frame(buffer, resident)
+        finally:
+            handle.close()
 
     return RelayResponse(
         relay(),

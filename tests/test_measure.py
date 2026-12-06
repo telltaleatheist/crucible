@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -426,3 +427,126 @@ def test_a_guard_that_cannot_end_the_engine_says_so_and_stops_resending(tmp_path
     guard.stop()
     assert guard.tripped is not None and len(calls) == 1
     assert guard.still_ending and "never SIGKILLed" in said[-1]
+
+
+# ---- a guard trip with a request in flight must not hang the run (CRU-21, 2026-12-06) -------
+
+
+class HangingChatDoor(GuardedDoor):
+    """Loads at once, then a chat that never comes back by itself: the engine's side is
+    waiting on the relay, and the relay on the engine."""
+
+    def __init__(self, machine: "FakeMachine", killed: "list[list[int]]",
+                 release: threading.Event, hang_unload: bool = False) -> None:
+        super().__init__(machine, killed)
+        self.release = release
+        self.hang_unload = hang_unload
+        self.unload_started = threading.Event()
+
+    def load(self, model: str, form: str | None, context: int) -> dict[str, Any]:
+        self.machine.resident = [model]
+        self.machine.engine = 9 * GIB
+        return {}
+
+    def chat(self, model: str, prompt: str, max_tokens: int) -> dict[str, Any]:
+        self.release.wait(30)
+        raise ApiError(503, "engine_stopped", "the engine was stopped")
+
+    def unload(self, model: str) -> None:
+        self.unload_started.set()
+        if self.hang_unload:
+            time.sleep(5)
+        else:
+            self.machine.resident = []
+
+
+def _hung_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, door_args: dict[str, Any],
+              on_trip_releases: bool):
+    monkeypatch.setattr(measure, "ABANDON_AFTER_TRIP_S", 0.3)
+    monkeypatch.setattr(measure, "UNLOAD_WAIT_S", 0.3)
+    fake = FakeMachine()
+    killed: list[list[int]] = []
+    release = threading.Event()
+    door = HangingChatDoor(fake, killed, release, **door_args)
+    machine = guarded(fake, killed, on_trip=release.set if on_trip_releases else (lambda: None))
+    began = time.monotonic()
+    found = measure.run(
+        PLAN, machine, door, home=tmp_path, engine="vllm", engine_build="b", launch_flags=(),
+        crucible_version="9", sample_s=0.01, guard_interval_s=0.01, environ={},
+        cap_bytes=4 * GIB,
+    )
+    return found, time.monotonic() - began, door, release
+
+
+def test_a_guard_trip_aborts_the_requests_open_to_the_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found, took, _, _ = _hung_run(tmp_path, monkeypatch, {}, on_trip_releases=True)
+    assert isinstance(found, measure.Limit) and found.guard == "memory cap"
+    assert took < 5 and found.left_resident == ()
+
+
+def test_a_chat_that_never_comes_back_is_abandoned_and_the_limit_still_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found, took, _, release = _hung_run(tmp_path, monkeypatch, {}, on_trip_releases=False)
+    release.set()
+    assert isinstance(found, measure.Limit) and took < 5
+    assert measure.read(tmp_path, "demo", "cuda-linux", None, limit=True) is not None
+
+
+def test_an_engine_still_ending_after_the_limit_is_reported_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found, took, door, _ = _hung_run(
+        tmp_path, monkeypatch, {"hang_unload": True}, on_trip_releases=True
+    )
+    assert isinstance(found, measure.Limit) and took < 4
+    assert found.left_resident == ("demo",)
+    assert "still ending and is left to Crucible's normal stop" in found.message
+
+
+def test_stopping_an_engine_aborts_the_requests_open_to_it() -> None:
+    import asyncio
+
+    from crucible.relays import RELAYS, EngineStopped, abortable
+
+    async def scenario() -> list[str]:
+        seen: list[str] = []
+        url = "http://127.0.0.1:39999/v1/chat/completions"
+        pending = asyncio.ensure_future(abortable(url, asyncio.sleep(30)))
+        await asyncio.sleep(0.05)
+        assert RELAYS.count("http://127.0.0.1:39999") == 1
+        await asyncio.get_running_loop().run_in_executor(
+            None, RELAYS.abort, "http://127.0.0.1:39999", "demo was unloaded"
+        )
+        try:
+            await pending
+        except EngineStopped as exc:
+            seen.append(exc.reason)
+        # a request to another engine is not touched, and a caller's own cancel stays a cancel
+        other = asyncio.ensure_future(abortable("http://127.0.0.1:1/v1/x", asyncio.sleep(30)))
+        await asyncio.sleep(0.05)
+        RELAYS.abort("http://127.0.0.1:39999", "x")
+        assert not other.done()
+        other.cancel()
+        try:
+            await other
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+        assert RELAYS.count() == 0
+        return seen
+
+    assert asyncio.run(scenario()) == ["demo was unloaded", "cancelled"]
+
+
+def test_a_streamed_relay_is_closed_when_its_engine_stops() -> None:
+    from crucible.relays import RELAYS
+
+    closed: list[bool] = []
+    handle = RELAYS.open("http://127.0.0.1:40000/v1/chat/completions", lambda: closed.append(True))
+    try:
+        assert RELAYS.abort("http://127.0.0.1:40000", "demo was unloaded") == 1
+        assert closed == [True] and handle.reason == "demo was unloaded"
+    finally:
+        handle.close()

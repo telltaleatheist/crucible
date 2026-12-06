@@ -101,6 +101,12 @@ CAP_LEAST_BYTES = 1 * GIB
 # Mac's engine is then SIGKILLed; an engine that may hold CUDA never is.
 KILL_DEADLINE_S = 120.0
 
+# After a guard trips, how long the run waits for a door call it has open (the load, or the
+# chat) to come back by itself before it abandons the call, and how long it gives the unload.
+# 2026-12-06: an in-server guard's chat waited ten minutes on an engine that was waiting on it.
+ABANDON_AFTER_TRIP_S = 20.0
+UNLOAD_WAIT_S = 120.0
+
 # macOS's `kern.memorystatus_vm_pressure_level`: a run is ended at critical, not at warn (a
 # big model on the Mac sits at warn for as long as it is loaded; 2026-12-05 Qwen4 at 1M).
 PRESSURE_CRITICAL = 4
@@ -155,6 +161,9 @@ class Machine:
     engine_bytes: Callable[[Iterable[int]], int] = procmemory.process_bytes
     swap_used: Callable[[], int | None] = procmemory.swap_used_bytes
     pressure: Callable[[], int | None] = procmemory.mac_pressure_level
+    # Called when a guard trips, before the engine is ended: a server aborts the requests it has
+    # open to the engine (crucible/relays.py) so its shutdown never waits on them.
+    on_trip: Callable[[], None] = lambda: None
     # Ends the engine; False when it is still ending (never SIGKILLed unless `escalate`).
     kill: "Callable[[Iterable[int]], bool | None]" = lambda pids: kill_processes(pids)
 
@@ -199,13 +208,22 @@ class Limit:
     engine_build: str
     launch_flags: tuple[str, ...]
     crucible_version: str
+    # Models still resident when the run ended: an engine that had not finished ending, left
+    # to Crucible's own stop (never SIGKILLed).
+    left_resident: tuple[str, ...] = ()
 
     @property
     def message(self) -> str:
         at = "" if self.observed_bytes is None else f" at {gib_text(self.observed_bytes, 2)}"
+        left = (
+            ""
+            if not self.left_resident
+            else f"; {', '.join(self.left_resident)} is still ending and is left to "
+            "Crucible's normal stop"
+        )
         return (
             f"did not fit at context {self.context:,}: stopped by {self.guard}{at} "
-            f"({self.detail})"
+            f"({self.detail}){left}"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -228,6 +246,7 @@ class Limit:
             "engine_build": self.engine_build,
             "launch_flags": list(self.launch_flags),
             "crucible_version": self.crucible_version,
+            "left_resident": list(self.left_resident),
         }
 
 
@@ -605,6 +624,10 @@ class Guard:
                     continue
                 self.tripped = found
                 self._say(f"stopping the engine: {found.guard}: {found.detail}")
+                try:
+                    self._machine.on_trip()
+                except Exception as exc:
+                    self._say(f"could not abort the requests open to the engine: {exc}")
             # Once tripped, every process the engine has is ended as it appears: a guard
             # that trips before the engine is up (a raised floor) must not let it start.
             pids = list(self._machine.pids())
@@ -695,10 +718,10 @@ def run(
         watch.start()
         guard.start()
         loaded = True
-        door.load(plan.model, plan.form, plan.context)
+        _bounded(lambda: door.load(plan.model, plan.form, plan.context), guard)
         _raise_if(cancelled)
         step("serve one chat while sampling")
-        reply = door.chat(plan.model, prompt_text(), REPLY_TOKENS)
+        reply = _bounded(lambda: door.chat(plan.model, prompt_text(), REPLY_TOKENS), guard)
         _raise_if(cancelled)
         watch.sample()
     except Cancelled:
@@ -712,8 +735,9 @@ def run(
         step(f"unload {plan.model}")
         guard.stop()
         watch.finish()
+        left: list[str] = []
         if loaded:
-            _unload_for_sure(door, machine, plan.model)
+            left = _unload_for_sure(door, machine, plan.model, tripped=guard.tripped is not None)
     now = datetime.now(timezone.utc)
     if guard.tripped is not None:
         stopped = guard.tripped
@@ -723,7 +747,7 @@ def run(
             limit_bytes=stopped.limit_bytes, detail=stopped.detail, machine=machine.name,
             date=now.date().isoformat(), measured_at=now.isoformat(), engine=engine,
             engine_build=engine_build, launch_flags=launch_flags,
-            crucible_version=crucible_version,
+            crucible_version=crucible_version, left_resident=tuple(left),
         )
         keep_limit(home, limit)
         return limit
@@ -765,19 +789,62 @@ def _raise_if(cancelled: Callable[[], bool]) -> None:
         raise Cancelled("the measurement was cancelled")
 
 
-def _unload_for_sure(door: Door, machine: Machine, model: str) -> None:
-    """Unload what the run loaded; a load that failed left nothing, so an unload that
-    finds nothing is not an error. What is still resident afterwards is said."""
-    try:
-        door.unload(model)
-    except (ApiError, OSError):
-        pass
+class Abandoned(MeasureError):
+    ...
+
+
+def _bounded(call: Callable[[], Any], guard: "Guard") -> Any:
+    """Run a door call on a thread and wait for it, but once a guard has tripped give it
+    `ABANDON_AFTER_TRIP_S` to come back by itself, then leave it (it is a daemon thread that
+    ends when the server's side of it does) and carry on to record the limit."""
+    box: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            box["value"] = call()
+        except BaseException as exc:  # handed back to the caller's thread
+            box["error"] = exc
+
+    thread = threading.Thread(target=work, name="measure-door", daemon=True)
+    thread.start()
+    tripped_at: float | None = None
+    while thread.is_alive():
+        thread.join(0.1)
+        if guard.tripped is not None:
+            tripped_at = tripped_at or time.monotonic()
+            if time.monotonic() - tripped_at >= ABANDON_AFTER_TRIP_S:
+                raise Abandoned("a door call did not come back after the guard stopped the engine")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _unload_for_sure(
+    door: Door, machine: Machine, model: str, *, tripped: bool = False
+) -> list[str]:
+    """Unload what the run loaded, for at most `UNLOAD_WAIT_S`; a load that failed left
+    nothing, so an unload that finds nothing is not an error. What is still resident
+    afterwards is returned: after a guard it is reported with the limit and left to
+    Crucible's normal stop; otherwise it is an error."""
+    done = threading.Event()
+
+    def unload() -> None:
+        try:
+            door.unload(model)
+        except (ApiError, OSError):
+            pass
+        finally:
+            done.set()
+
+    threading.Thread(target=unload, name="measure-unload", daemon=True).start()
+    done.wait(UNLOAD_WAIT_S)
     left = machine.resident_models()
-    if left:
+    if left and not tripped:
         raise MeasureError(
             f"{', '.join(left)} is still resident after the measurement; unload it with "
             "`crucible api job submit` unload-model before anything else loads"
         )
+    return left
 
 
 # ---- the HTTP door -------------------------------------------------------------------------
@@ -847,6 +914,7 @@ def machine_here(
     pids: Callable[[], Iterable[int]],
     idle_reason: Callable[[], str | None],
     resident_models: Callable[[], list[str]],
+    on_trip: Callable[[], None] = lambda: None,
 ) -> Machine:
     has_card = backend in (CUDA_LINUX, LLAMA_WINDOWS)
 
@@ -868,5 +936,6 @@ def machine_here(
         host_available=lambda: procmemory.host_memory()[0],
         idle_reason=idle_reason,
         resident_models=resident_models,
+        on_trip=on_trip,
         kill=lambda pids: kill_processes(pids, escalate=backend == "mlx-darwin"),
     )

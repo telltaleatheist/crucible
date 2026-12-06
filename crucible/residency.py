@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator
 
-from . import accelerator, footprints, procmemory
+from . import accelerator, footprints, procmemory, relays
 from .accelerator import (
     ProcessIdentity,
     ask_pid_to_stop,
@@ -1081,6 +1081,11 @@ class Residency:
         if resident is None or resident.id != subject_id:
             raise KeyError(subject_id)
         self._keep_footprint()
+        base_url = getattr(resident, "base_url", None)
+        if base_url:
+            # The requests Crucible has open to this engine end first, so the engine's own
+            # graceful shutdown never waits on Crucible (crucible/relays.py).
+            relays.RELAYS.abort(base_url, f"{resident.id} was unloaded")
         leaving = Occupant(resident, self._engine, self._session)
         self._resident = None
         self._measured = None
