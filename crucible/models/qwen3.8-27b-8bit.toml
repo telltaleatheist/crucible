@@ -2,6 +2,7 @@
 id = "qwen3.8-27b-8bit"
 family = "qwen3.8"
 params_b = 27
+architecture = "dense"
 context_default = 12288
 
 trained_context = 262144
@@ -29,6 +30,24 @@ overhead_bytes = 11_381_997_601
 kv_bytes_per_token = 65_536
 basis = "computed"
 measured_at_context = 12288
+
+# The card (CRU-15): what was measured of these weights here, besides the memory above. Figures
+# are from docs/MEASUREMENTS.md, section "2026-12-04/05 — Qwen4-35B-A3B against the 27B and the
+# 9B", and this file's comments; a figure not taken is left out.
+
+[backends.mlx-darwin.card.write_alone]
+tok_s = 18.8
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-05"
+note = "one request, mlx-lm 0.31.3 (mc dev 1 bench; MEASUREMENTS.md dates the run 2026-12-04/05)"
+
+[backends.mlx-darwin.card.read]
+tok_s = 167
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-05"
+note = "mlx-lm 0.31.3 (MEASUREMENTS.md, same run)"
 
 [tools]
 format = "qwen3-xml"

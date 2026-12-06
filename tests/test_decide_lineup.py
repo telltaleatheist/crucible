@@ -208,6 +208,7 @@ family = "demo"
 params_b = 1
 context_default = 4096
 trained_context = 262144
+architecture = "dense"
 modalities = {modalities}
 
 [backends.{backend}]

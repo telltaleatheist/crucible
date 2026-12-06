@@ -112,6 +112,7 @@ family = "qwen3.5"
 params_b = 9
 context_default = 4096
 trained_context = 262144
+architecture = "dense"
 modalities = ["text"]
 
 [backends.cuda-linux]

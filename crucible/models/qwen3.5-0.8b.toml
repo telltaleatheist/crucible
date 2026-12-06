@@ -2,6 +2,7 @@
 id = "qwen3.5-0.8b"
 family = "qwen3.5"
 params_b = 0.8
+architecture = "dense"
 context_default = 8192
 
 trained_context = 262144

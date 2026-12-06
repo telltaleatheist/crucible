@@ -2,6 +2,7 @@
 id = "dots-ocr"
 family = "dots"
 params_b = 3
+architecture = "dense"
 context_default = 32768
 
 trained_context = 131072

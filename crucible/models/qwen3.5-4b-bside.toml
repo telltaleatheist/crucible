@@ -4,6 +4,7 @@ id = "qwen3.5-4b-bside"
 # it answers one client's prompt and is asked for by name, never chosen.
 family = "bside"
 params_b = 4
+architecture = "dense"
 context_default = 16384
 
 trained_context = 262144

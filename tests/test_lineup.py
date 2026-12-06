@@ -231,6 +231,7 @@ family = "{family}"
 params_b = 9
 context_default = 4096
 trained_context = 262144
+architecture = "dense"
 modalities = ["text"]
 display = "Demo"
 description = "A fixture."

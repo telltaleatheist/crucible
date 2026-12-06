@@ -5,6 +5,7 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import date as _date
 from pathlib import Path
 from typing import Any
 
@@ -107,11 +108,13 @@ _MODEL_REQUIRED: dict[str, Any] = {
     "id": str,
     "family": str,
     "params_b": NUMBER,
+    "architecture": str,
     "context_default": int,
     "trained_context": int,
     "modalities": list,
 }
-_MODEL_OPTIONAL: dict[str, type] = {
+_MODEL_OPTIONAL: dict[str, Any] = {
+    "active_params_b": NUMBER,
     "display": str,
     "description": str,
     "weights_of": str,
@@ -132,6 +135,7 @@ _BACKEND_OPTIONAL: dict[str, type] = {
     "max_context": int,
     "memory": dict,
     "serves": list,
+    "card": dict,
 }
 
 _MEMORY_REQUIRED: dict[str, type] = {
@@ -149,6 +153,23 @@ _KV_BLOCKS_REQUIRED: dict[str, type] = {"tokens": int, "bytes": int, "state_bloc
 
 MEMORY_BASES: frozenset[str] = frozenset({"measured", "computed", "declared"})
 
+# A model's architecture (CRU-13, Owen 2026-12-06: "dense or moe?"): a dense model reads all
+# its parameters for every token, a mixture of experts (moe) only its `active_params_b`.
+ARCHITECTURES: tuple[str, ...] = ("dense", "moe")
+
+# A block's (or form's) CARD (CRU-15, Owen 2026-12-06: "a model card in each model file. and
+# maybe we should have a separate model card for each quant"): the speed and recall measured
+# for this one set of weights on one backend, each figure with its basis, machine and date.
+# Memory is not repeated here: the block's `memory` table owns it, and the card refers to it.
+# A figure nobody took is left out, and docs/MODELS.md prints a dash.
+_CARD_SPEED_FIGURES: tuple[str, ...] = ("write_alone", "write_at_4", "read")
+_CARD_FIGURE_COMMON: dict[str, type] = {"basis": str, "machine": str, "date": str}
+_CARD_FIGURE_OPTIONAL: dict[str, type] = {"note": str}
+_CARD_SPEED_REQUIRED: dict[str, Any] = {"tok_s": NUMBER, **_CARD_FIGURE_COMMON}
+_CARD_RECALL_REQUIRED: dict[str, Any] = {
+    "tokens": int, "found": int, "of": int, **_CARD_FIGURE_COMMON,
+}
+
 # A backend block's FORMS (docs/FITS-AND-THE-CARD.md section 8): the same weights in more
 # than one precision, best first, each one GGUF file of the block's repo at the block's
 # revision. Each form owns what differs between them; the block keeps what they share
@@ -161,11 +182,12 @@ _FORM_REQUIRED: dict[str, type] = {
 }
 _FORM_OPTIONAL: dict[str, type] = {
     "memory": dict,
+    "card": dict,
 }
 
 # What a block with forms leaves to its forms: stating one of these at the block as well
 # would be one fact with two owners (docs/ARCHITECTURE.md R1).
-FORM_OWNED_KEYS: tuple[str, ...] = ("file", "bits", "memory_bytes_estimate", "memory")
+FORM_OWNED_KEYS: tuple[str, ...] = ("file", "bits", "memory_bytes_estimate", "memory", "card")
 
 FORM_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 
@@ -315,6 +337,64 @@ class MemoryTerms:
 
 
 @dataclass(frozen=True)
+class CardFigure:
+    """One measured speed on a card: `tok_s`, with the `basis` it stands on, the `machine`
+    that took it, the ISO `date`, and a `note` saying under what conditions (slots, depth)."""
+
+    tok_s: float
+    basis: str
+    machine: str
+    date: str
+    note: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tok_s": self.tok_s, "basis": self.basis, "machine": self.machine,
+            "date": self.date, "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class RecallFigure:
+    """A long-context recall run on a card: a document of `tokens` tokens holding `of`
+    facts, `found` of them recalled, with basis, machine, date and note as CardFigure."""
+
+    tokens: int
+    found: int
+    of: int
+    basis: str
+    machine: str
+    date: str
+    note: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tokens": self.tokens, "found": self.found, "of": self.of, "basis": self.basis,
+            "machine": self.machine, "date": self.date, "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class ModelCard:
+    """What has been measured of one set of weights on one backend, besides its memory
+    (MemoryTerms): writing speed alone and with 4 requests at once (the total), prompt
+    reading speed, and long-context recall. A figure never measured is None."""
+
+    write_alone: CardFigure | None = None
+    write_at_4: CardFigure | None = None
+    read: CardFigure | None = None
+    recall: RecallFigure | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "write_alone": None if self.write_alone is None else self.write_alone.to_dict(),
+            "write_at_4": None if self.write_at_4 is None else self.write_at_4.to_dict(),
+            "read": None if self.read is None else self.read.to_dict(),
+            "recall": None if self.recall is None else self.recall.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
 class BackendSpec:
 
     backend: str
@@ -337,6 +417,7 @@ class BackendSpec:
     # memory are None and its memory_bytes_estimate 0, and it is never loaded.
     forms: "tuple[ModelForm, ...]" = ()
     form: str | None = None
+    card: "ModelCard | None" = None
 
     @property
     def files(self) -> tuple[str, ...]:
@@ -362,6 +443,7 @@ class BackendSpec:
             bits=chosen.bits,
             memory_bytes_estimate=chosen.memory_bytes_estimate,
             memory=chosen.memory,
+            card=chosen.card,
             form=chosen.name,
         )
 
@@ -381,6 +463,7 @@ class BackendSpec:
             "serves": list(self.serves),
             "bits": self.bits,
             "form": self.form,
+            "card": None if self.card is None else self.card.to_dict(),
             "forms": [entry.to_dict() for entry in self.forms],
         }
 
@@ -394,6 +477,7 @@ class ModelForm:
     file: str
     memory_bytes_estimate: int
     memory: "MemoryTerms | None" = None
+    card: "ModelCard | None" = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -402,6 +486,7 @@ class ModelForm:
             "file": self.file,
             "memory_bytes_estimate": self.memory_bytes_estimate,
             "memory": None if self.memory is None else self.memory.to_dict(),
+            "card": None if self.card is None else self.card.to_dict(),
         }
 
 
@@ -775,6 +860,7 @@ class ModelManifest:
     id: str
     family: str
     params_b: int | float
+    architecture: str
     context_default: int
     trained_context: int
     modalities: tuple[str, ...]
@@ -799,6 +885,9 @@ class ModelManifest:
     reasoning: ReasoningSpec | None = None
     # A chat template Crucible ships in place of the GGUF's own (llama-server only).
     template: "TemplateSpec | None" = None
+    # A mixture of experts reads this many billion parameters a token (None: dense, all of
+    # params_b).
+    active_params_b: int | float | None = None
 
     weights_family = "models"
 
@@ -894,6 +983,8 @@ class ModelManifest:
             "id": self.id,
             "family": self.family,
             "params_b": self.params_b,
+            "architecture": self.architecture,
+            "active_params_b": self.active_params_b,
             "context_default": self.context_default,
             "trained_context": self.trained_context,
             "modalities": list(self.modalities),
@@ -1265,6 +1356,34 @@ def _check_model_sizes(path: Path, model: dict[str, Any]) -> None:
         )
 
 
+def _check_architecture(path: Path, model: dict[str, Any]) -> None:
+    if model["architecture"] not in ARCHITECTURES:
+        raise ManifestError(
+            f"{path.name}: model.architecture is {model['architecture']!r}; it is one of "
+            f"{list(ARCHITECTURES)}"
+        )
+    active = model.get("active_params_b")
+    if model["architecture"] == "dense":
+        if active is not None:
+            raise ManifestError(
+                f"{path.name}: model.active_params_b is stated on a dense model; a dense "
+                "model reads all its parameters a token, and only a mixture of experts "
+                "(architecture = \"moe\") has fewer active"
+            )
+        return
+    if active is None:
+        raise ManifestError(
+            f"{path.name}: an architecture = \"moe\" model states model.active_params_b, "
+            "the parameters (in billions) it reads a token"
+        )
+    if active <= 0 or active >= model["params_b"]:
+        raise ManifestError(
+            f"{path.name}: model.active_params_b is {active}, which must be above 0 and "
+            f"below params_b ({model['params_b']}); a mixture of experts activates part "
+            "of its parameters"
+        )
+
+
 def _check_model_labels(path: Path, model: dict[str, Any], has_local: bool) -> None:
     for key in ("display", "description"):
         if key in model and model[key].strip() == "":
@@ -1319,6 +1438,7 @@ def _parse_model(document: dict[str, Any], path: Path, expected_id: str) -> dict
     _check_model_id(path, model["id"], expected_id)
     _check_weights_of(path, model, has_local)
     _check_model_sizes(path, model)
+    _check_architecture(path, model)
     _check_model_labels(path, model, has_local)
     _check_modalities(path, model["modalities"])
     return model
@@ -1641,13 +1761,76 @@ def _check_block_numbers(where: str, block: dict[str, Any]) -> None:
         if stated:
             raise ManifestError(
                 f"{where}: {stated} stated on a block that has forms. Each form states "
-                "its own file, bits, memory_bytes_estimate and memory; the block keeps "
+                "its own file, bits, memory_bytes_estimate, memory and card; the block keeps "
                 "only what its forms share, so no number has two owners"
             )
         return
     if "memory_bytes_estimate" not in block:
         raise ManifestError(f"{where}: missing required key(s) ['memory_bytes_estimate']")
     _check_estimate(where, block)
+
+
+def _check_card_figure(where: str, table: dict[str, Any]) -> None:
+    if table["basis"] not in MEMORY_BASES:
+        raise ManifestError(
+            f"{where}: basis {table['basis']!r} is not one of {sorted(MEMORY_BASES)}"
+        )
+    for key in ("machine",):
+        if not table[key].strip():
+            raise ManifestError(f"{where}: {key} is empty; say which machine took the figure")
+    stated = table["date"]
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", stated):
+            raise ValueError(stated)
+        _date.fromisoformat(stated)
+    except ValueError:
+        raise ManifestError(
+            f"{where}: date {stated!r} is not an ISO date (YYYY-MM-DD, quoted)"
+        ) from None
+    if "note" in table and not table["note"].strip():
+        raise ManifestError(f"{where}: note is empty; leave it out instead")
+
+
+def _card_table(where: str, table: dict[str, Any], key: str, required: dict[str, Any]) -> dict[str, Any]:
+    figure = table[key]
+    figure_where = f"{where}.{key}"
+    if not isinstance(figure, dict):
+        raise ManifestError(f"{figure_where}: must be a table")
+    check_table(figure_where, figure, required, _CARD_FIGURE_OPTIONAL, error=ManifestError)
+    _check_card_figure(figure_where, figure)
+    return figure
+
+
+def _parse_card(where: str, block: dict[str, Any]) -> ModelCard | None:
+    table = block.get("card")
+    if table is None:
+        return None
+    card_where = f"{where}.card"
+    allowed = {key: dict for key in (*_CARD_SPEED_FIGURES, "recall")}
+    check_table(card_where, table, {}, allowed, error=ManifestError)
+    figures: dict[str, Any] = {}
+    for key in _CARD_SPEED_FIGURES:
+        if key in table:
+            found = _card_table(card_where, table, key, _CARD_SPEED_REQUIRED)
+            if found["tok_s"] <= 0:
+                raise ManifestError(f"{card_where}.{key}: tok_s must be positive")
+            figures[key] = CardFigure(
+                tok_s=found["tok_s"], basis=found["basis"], machine=found["machine"],
+                date=found["date"], note=found.get("note"),
+            )
+    if "recall" in table:
+        found = _card_table(card_where, table, "recall", _CARD_RECALL_REQUIRED)
+        if found["tokens"] <= 0 or found["of"] <= 0 or not 0 <= found["found"] <= found["of"]:
+            raise ManifestError(
+                f"{card_where}.recall: tokens and of must be positive and found between 0 "
+                f"and of, got tokens {found['tokens']}, found {found['found']} of {found['of']}"
+            )
+        figures["recall"] = RecallFigure(
+            tokens=found["tokens"], found=found["found"], of=found["of"],
+            basis=found["basis"], machine=found["machine"], date=found["date"],
+            note=found.get("note"),
+        )
+    return ModelCard(**figures)
 
 
 def _form_table(where: str, entry: Any) -> dict[str, Any]:
@@ -1700,6 +1883,7 @@ def _parse_forms(
             file=table["file"],
             memory_bytes_estimate=table["memory_bytes_estimate"],
             memory=_parse_memory(form_where, table, served, shared.engine),
+            card=_parse_card(form_where, table),
         )
         _check_stated_bits(form_where, replace(shared, file=form.file, bits=form.bits))
         forms.append(form)
@@ -1744,6 +1928,7 @@ def _parse_backend(kind: str, block: Any, path: Path, model: dict[str, Any]) -> 
         mmproj=block.get("mmproj"),
         serves=serves_here,
         bits=block.get("bits"),
+        card=_parse_card(where, block),
     )
     if "forms" in block:
         return replace(spec, forms=_parse_forms(where, block, served, spec))
@@ -1799,6 +1984,8 @@ def _parse(document: dict[str, Any], path: Path, expected_id: str) -> ModelManif
         id=model["id"],
         family=model["family"],
         params_b=model["params_b"],
+        architecture=model["architecture"],
+        active_params_b=model.get("active_params_b"),
         context_default=model["context_default"],
         trained_context=model["trained_context"],
         modalities=modalities,
@@ -1828,6 +2015,8 @@ def _parse(document: dict[str, Any], path: Path, expected_id: str) -> ModelManif
 WEIGHTS_OF_SHARED_FACTS: tuple[str, ...] = (
     "family",
     "params_b",
+    "architecture",
+    "active_params_b",
     "trained_context",
     "defaults",
 )

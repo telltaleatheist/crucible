@@ -19,6 +19,7 @@ family = "probe"
 params_b = 9
 context_default = 16384
 trained_context = 262144
+architecture = "dense"
 modalities = ["text"]
 
 [backends.cuda-linux]

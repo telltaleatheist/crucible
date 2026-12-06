@@ -182,6 +182,7 @@ family = "demo"
 params_b = 4
 context_default = 8192
 trained_context = 32768
+architecture = "dense"
 modalities = ["text"]
 
 [backends.cuda-linux]

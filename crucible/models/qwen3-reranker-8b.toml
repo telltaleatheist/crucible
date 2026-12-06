@@ -3,6 +3,7 @@ id = "qwen3-reranker-8b"
 # Its own family: rerank offers it first, and no other verb offers it at all.
 family = "qwen3-reranker"
 params_b = 8
+architecture = "dense"
 context_default = 8192
 
 trained_context = 32768

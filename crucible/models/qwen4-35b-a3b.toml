@@ -5,6 +5,8 @@ id = "qwen4-35b-a3b"
 # separate decision.
 family = "qwen4"
 params_b = 35
+architecture = "moe"
+active_params_b = 3
 context_default = 204800
 
 trained_context = 1048576
@@ -84,6 +86,40 @@ kv_bytes_per_token = 5_760
 basis = "measured"
 measured_at_context = 204800
 
+# The card (CRU-15): what was measured of these weights here, besides the memory above. Figures
+# are from docs/MEASUREMENTS.md, section "2026-12-04/05 — Qwen4-35B-A3B against the 27B and the
+# 9B", and this file's comments; a figure not taken is left out.
+
+[backends.cuda-linux.card.write_alone]
+tok_s = 97.5
+basis = "measured"
+machine = "owens-pc"
+date = "2026-12-05"
+note = "one request, 400-token answer, thinking off; 97-98 over two runs"
+
+[backends.cuda-linux.card.write_at_4]
+tok_s = 187.6
+basis = "measured"
+machine = "owens-pc"
+date = "2026-12-05"
+note = "4 requests at once, the total; 46.9 each"
+
+[backends.cuda-linux.card.read]
+tok_s = 3000
+basis = "measured"
+machine = "owens-pc"
+date = "2026-12-05"
+note = "rounded to about 3,000: 3,138 tok/s at 82K tokens, 2,966 at 178K"
+
+[backends.cuda-linux.card.recall]
+tokens = 177661
+found = 3
+of = 3
+basis = "measured"
+machine = "owens-pc"
+date = "2026-12-05"
+note = "three facts at 10, 50 and 90 % of one conversation in the shared pool, recalled word for word"
+
 # The Mac (owens-mac-studio, M1 Ultra, 64 GB unified): the same GGUF on llama.cpp's own Metal
 # build of b13002, at the model's whole native context. One memory pool, so the context is
 # bounded by what the Mac holds beside macOS, not by a card: with an 8-bit KV cache (10 attention
@@ -138,6 +174,40 @@ overhead_bytes = 8_391_252_480
 kv_bytes_per_token = 10_880
 basis = "measured"
 measured_at_context = 1048576
+
+# The card (CRU-15): what was measured of these weights here, besides the memory above. Figures
+# are from docs/MEASUREMENTS.md, section "2026-12-04/05 — Qwen4-35B-A3B against the 27B and the
+# 9B", and this file's comments; a figure not taken is left out.
+
+[backends.mlx-darwin.card.write_alone]
+tok_s = 44.9
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-06"
+note = "one request with 4 slots (2.0.48); 51 tok/s with one slot (2026-12-05, mc dev 1 bench)"
+
+[backends.mlx-darwin.card.write_at_4]
+tok_s = 95.2
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-06"
+note = "4 requests at once, the total, through Crucible 2.0.47 on a staged alias"
+
+[backends.mlx-darwin.card.read]
+tok_s = 829
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-05"
+note = "at 9K tokens; about 500 tok/s on average over a 900K-token prompt"
+
+[backends.mlx-darwin.card.recall]
+tokens = 916434
+found = 3
+of = 3
+basis = "measured"
+machine = "owens-mac-studio"
+date = "2026-12-05"
+note = "three facts at 10, 50 and 90 %, recalled word for word; reading took 1,842 s"
 
 [template]
 file = "qwen4-35b-a3b.jinja"

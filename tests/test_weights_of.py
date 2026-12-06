@@ -273,6 +273,7 @@ weights_of = "qwen3.8-27b-8bit"
 family = "qwen3.8"
 params_b = 27
 trained_context = 262144
+architecture = "dense"
 context_default = 12288
 modalities = ["text", "image"]
 display = "Qwen 3.8 · 27B (8-bit) · with vision"

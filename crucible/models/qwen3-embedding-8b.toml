@@ -3,6 +3,7 @@ id = "qwen3-embedding-8b"
 # Its own family, so no text verb (decide, chat, cleanup) ever offers it: it writes vectors.
 family = "qwen3-embedding"
 params_b = 8
+architecture = "dense"
 context_default = 8192
 
 trained_context = 32768
