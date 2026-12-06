@@ -119,6 +119,7 @@ class TaskCreate(BaseModel):
     free_floor: float | None = Field(default=None, gt=0, lt=1)
     single: bool | None = None
     confirm: bool | None = None
+    speed: bool | None = None
 
     FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),
@@ -128,7 +129,8 @@ class TaskCreate(BaseModel):
         "engine-restart": (),
         "repair": ("scope",),
         "measure": (
-            "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm"
+            "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm",
+            "speed",
         ),
     }
     REQUIRED: ClassVar[dict[str, tuple[str, ...]]] = {

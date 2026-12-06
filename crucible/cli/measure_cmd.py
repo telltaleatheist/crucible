@@ -26,7 +26,9 @@ DESCRIPTION = (
     "fit at context N\"), nothing is left resident, and the exit status is 3. A run "
     "measured under an engine build older than the one Crucible now places is stale "
     "(`card.measured_memory.stale`); `crucible measure --stale` lists those and measures "
-    "each again."
+    "each again. On its last load it also measures writing speed alone and 4 at once (or "
+    "as many as the engine admits), prompt reading speed and a three-fact recall check, "
+    "and those stand on this machine's card before the manifest's; `--no-speed` skips them."
 )
 
 
@@ -45,6 +47,26 @@ def stale_runs(rows: list[dict[str, Any]]) -> list[tuple[str, str | None, str]]:
             if memory.get("stale"):
                 found.append((row["id"], form, memory.get("stale_reason") or "stale"))
     return found
+
+
+def speed_lines(speed: dict[str, Any] | None) -> list[str]:
+    """What the speed steps found, one line a figure, then their notes."""
+    if not speed:
+        return []
+    lines: list[str] = []
+    for name, label in (
+        ("write_alone", "writing alone"), ("write_at_4", "writing at once"),
+        ("read", "reading"),
+    ):
+        figure = speed.get(name)
+        if figure is not None:
+            lines.append(f"  {label + ':':<17}{figure['tok_s']:,} tok/s ({figure['note']})")
+    recall = speed.get("recall")
+    if recall is not None:
+        lines.append(f"  {'recall:':<17}{recall['found']} of {recall['of']} at "
+                     f"{recall['tokens']:,} tokens")
+    lines += [f"  note: {note}" for note in speed.get("notes") or []]
+    return lines
 
 
 def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
@@ -89,6 +111,8 @@ def _measure_one(
         body["single"] = True
     if args.confirm:
         body["confirm"] = True
+    if args.no_speed:
+        body["speed"] = False
     if args.cap_bytes is not None:
         body["cap_bytes"] = args.cap_bytes
     if args.free_floor is not None:
@@ -136,6 +160,8 @@ def _measure_one(
     print(f"  {found['reads']} reads, every {found['sample_s']} s; "
           f"{found['prompt_tokens']} prompt and {found['reply_tokens']} reply tokens")
     print(f"  engine: {found['engine_build']}")
+    for line in speed_lines(found.get("speed")):
+        print(line)
     if terms is not None:
         print(f"  fixed cost:      {gib_text(terms['fixed_bytes'], 2)} "
               f"({terms['fixed_bytes']:,} B, weights and overhead)")
@@ -172,6 +198,9 @@ def add_parser(subparsers: Any) -> None:
     parser.add_argument("--confirm", action="store_true",
                         help="after the climb, load once at the largest context it "
                              "computed to check it")
+    parser.add_argument("--no-speed", action="store_true",
+                        help="measure memory only: skip writing speed (alone and 4 at "
+                             "once), reading speed and the three-fact recall check")
     parser.add_argument("--cap-bytes", type=int, default=None,
                         help="end the engine if it holds more host memory than this "
                              "(default: what is free less a margin). Mostly for testing "

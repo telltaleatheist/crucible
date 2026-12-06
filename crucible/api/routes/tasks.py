@@ -24,7 +24,11 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as
         `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a
         newer engine build than the run was measured under; each run also records the
-        weights it loaded, as `weights`). It is refused `409 machine_not_idle` while anything is
+        weights it loaded, as `weights`). Unless `speed` is false, the last load then
+        measures writing speed alone and 4 at once (as many as the engine admits), prompt
+        reading speed and a three-fact recall check; they are kept under the run's `speed`
+        and laid over the card's `write_alone`, `write_at_4`, `read` and `recall`, each with
+        its machine, date, engine build and weights. It is refused `409 machine_not_idle` while anything is
         resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic
         says the load needs more than is free. A watchdog reads the engine's host memory and
         the machine's every 250 ms and ends the engine when it passes `cap_bytes` (default:

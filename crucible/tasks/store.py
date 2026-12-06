@@ -378,12 +378,14 @@ class TaskStore:
         }
         single = bool(task.request.get("single"))
         loads = 1 if single else (3 if task.request.get("confirm") else 2)
+        # Five steps a load, and three more for the speed steps.
+        total = 5 * loads + (0 if task.request.get("speed") is False else 3)
 
         def step(text: str) -> None:
             nonlocal stages
             stages += 1
             self._from_thread(
-                task, "step", {"name": text, "index": min(stages, 5 * loads), "total": 5 * loads}
+                task, "step", {"name": text, "index": min(stages, total), "total": total}
             )
 
         from .. import VERSION
@@ -391,7 +393,9 @@ class TaskStore:
         options = dict(
             home=self._config.home, engine=spec.engine,
             engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
-            crucible_version=VERSION, weights=measure.weights_identity(spec), step=step, cancelled=lambda: task.cancel_requested,
+            crucible_version=VERSION, weights=measure.weights_identity(spec),
+            # The speed steps run unless the request says `speed: false` (--no-speed).
+            speed=task.request.get("speed") is not False, step=step, cancelled=lambda: task.cancel_requested,
             **limits,
         )
         try:

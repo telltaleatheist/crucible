@@ -318,6 +318,7 @@ def _services(
             idle_reason=at_rest,
             on_trip=abort_engine_relays,
             engine_log=lambda: getattr(residency.resident, "log_path", None),
+            chat_width=lambda: measure.resident_chat_width(residency.resident_model),
             resident_models=lambda: (
                 [] if residency.resident is None else [residency.resident.id]
             ),

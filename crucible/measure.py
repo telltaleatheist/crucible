@@ -133,6 +133,10 @@ class Door(Protocol):
 
     def chat(self, model: str, prompt: str, max_tokens: int) -> dict[str, Any]: ...
 
+    def timed_chat(self, model: str, prompt: str, max_tokens: int) -> "Timed":
+        """The chat streamed and timed (the speed steps, CRU-23); a refusal is an ApiError."""
+        ...
+
     def unload(self, model: str) -> None: ...
 
 
@@ -169,6 +173,9 @@ class Machine:
     on_trip: Callable[[], None] = lambda: None
     # Ends the engine; False when it is still ending (never SIGKILLed unless `escalate`).
     kill: "Callable[[Iterable[int]], bool | None]" = lambda pids: kill_processes(pids)
+    # How many chats the resident model's engine admits at once (engines.chat_admission), or
+    # None for no limit: the speed steps send no more than this together.
+    chat_width: Callable[[], int | None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -288,6 +295,9 @@ class Measurement:
     # Which weights were loaded (`weights_identity`), so a changed model can be told from the
     # one measured (CRU-27).
     weights: "dict[str, Any] | None" = None
+    # The speed steps' figures (`speed_figures`), on the run that took them; None for a run
+    # that took none.
+    speed: "dict[str, Any] | None" = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -314,6 +324,7 @@ class Measurement:
             "launch_flags": list(self.launch_flags),
             "crucible_version": self.crucible_version,
             "weights": self.weights,
+            "speed": self.speed,
         }
 
     @property
@@ -356,13 +367,17 @@ def keep(home: Path, measurement: Measurement) -> None:
     with _LOCK:
         document = _read_all(home)
         key = _key(measurement.model, measurement.backend, measurement.form)
-        held_terms = (document.get(key) or {}).get("terms")
+        held = document.get(key) or {}
         document[key] = measurement.to_dict()
-        if held_terms is not None:
-            document[key]["terms"] = held_terms
+        if held.get("terms") is not None:
+            document[key]["terms"] = held["terms"]
+        # A run that took no speeds (a climb's first load, --no-speed) leaves the last ones;
+        # each figure says which run it came from.
+        if measurement.speed is None and held.get("speed") is not None:
+            document[key]["speed"] = held["speed"]
         # A run that fit at a context makes a limit at that context or below stale.
-        held = document.get(key + LIMIT_SUFFIX)
-        if held is not None and held["context"] <= measurement.context:
+        held_limit = document.get(key + LIMIT_SUFFIX)
+        if held_limit is not None and held_limit["context"] <= measurement.context:
             del document[key + LIMIT_SUFFIX]
         path = measurements_path(home)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -441,6 +456,15 @@ def merge_card(
     merged = dict(base)
     if row is not None:
         merged["measured_memory"] = measured_memory(row)
+        # This machine's own speeds stand before the manifest's, figure by figure, as its
+        # memory does (CRU-23).
+        speed = row.get("speed") or {}
+        for name in SPEED_FIGURES:
+            figure = speed.get(name)
+            if figure is not None:
+                merged[name] = _with_staleness(
+                    dict(figure), {**figure, "backend": row.get("backend")}
+                )
     if stopped is not None:
         merged["measured_limit"] = _with_staleness({
             key: stopped.get(key)
@@ -485,6 +509,263 @@ def snippet(measurement: Measurement) -> str:
         f"# For {where}: memory_bytes_estimate = {total}"
         " (its [memory] terms need a second context to split)",
     ]) if total is not None else "# nothing was read; no figure to paste"
+
+
+# ---- speed and recall, on the run's last load (CRU-23) ----------------------------------------
+
+# The method is Owen's bench of 2026-12-05/06 (docs/MEASUREMENTS.md): a streamed answer of 400
+# tokens with thinking off, timed from its first token to its last; the same with several sent
+# together, as their total over the same window; and three facts at 10, 50 and 90 % of a long
+# document, asked for at the end, whose wait for the first token is also the prompt reading
+# speed. They run on the load the memory steps already made (no extra load), through the chat
+# door an app uses, with the guards still on.
+WRITE_TOKENS = 400
+AT_ONCE = 4
+RECALL_TOKENS = 30_000
+RECALL_DEPTHS = (0.10, 0.50, 0.90)
+RECALL_REPLY_TOKENS = 120
+# What is kept back of the load's context for the questions and the answer.
+RECALL_HEADROOM = 1024
+RECALL_LEAST = 1024
+# The document is sized in characters; English runs about four to a token, so 3.5 leaves room
+# under the load's context. What it really came to is the engine's own count.
+CHARS_PER_TOKEN = 3.5
+# The speed steps all together. Owen's ~15 minutes is for the whole measure, loads included; a
+# step that would start after this is skipped, and one still running at it is abandoned.
+SPEED_BUDGET_S = 600.0
+SPEED_FIGURES = ("write_alone", "write_at_4", "read", "recall")
+
+WRITE_PROMPT = (
+    "Write a long story, at least 600 words, about the lighthouse keeper of a harbour town "
+    "and one winter storm. Start at once, with no title."
+)
+
+# The three facts and the word in an answer that shows each was found.
+RECALL_FACTS = (
+    ("The spare key to the lamp room is hidden under the blue heron statue.",
+     "Where is the spare key to the lamp room hidden?", "heron"),
+    ("The ferry captain's parrot is called Pistachio.",
+     "What is the ferry captain's parrot called?", "pistachio"),
+    ("The door of the old bell tower is painted saffron yellow.",
+     "What colour is the door of the old bell tower?", "saffron"),
+)
+_WHO = (
+    "The keeper", "A fisherman", "The harbour master", "A visiting painter", "The baker",
+    "Two children", "The customs clerk", "An old sailor", "The net mender", "A gull",
+    "The night watchman",
+)
+_DID = (
+    "walked the length of the quay before dawn and counted the boats.",
+    "wrote a long note about the colour of the sky over the headland.",
+    "mended a torn sail while the tide went out.",
+    "watched the fog roll in from the sea and settle over the market.",
+    "carried a basket of bread to the boats tied up at the wall.",
+    "complained about the wind and the price of rope.",
+    "sat on the steps of the customs house and read the old logbooks.",
+    "noticed that the river ran high after the rain in the hills.",
+    "trimmed the wick of the great lamp and polished its lens.",
+    "heard the bell of the church across the water ring for evening prayers.",
+    "saw a ship far out on the horizon that did not come in.",
+    "swept the salt from the lamp room floor.",
+    "talked with the ferry crew about the storms of past winters.",
+)
+
+
+@dataclass(frozen=True)
+class Timed:
+    """One streamed chat, timed from when it was sent: seconds to its first token and to its
+    last, the tokens the engine counted, and the reply's text."""
+
+    prompt_tokens: int | None
+    reply_tokens: int | None
+    first_s: float | None
+    last_s: float | None
+    text: str = ""
+
+
+def write_rate(timed: Timed) -> float | None:
+    """Tokens a second from the first token to the last (the first one's wait is reading)."""
+    if (
+        timed.reply_tokens is None or timed.reply_tokens < 2 or timed.first_s is None
+        or timed.last_s is None or timed.last_s <= timed.first_s
+    ):
+        return None
+    return (timed.reply_tokens - 1) / (timed.last_s - timed.first_s)
+
+
+def batch_rate(sent: list[tuple[float, Timed]]) -> float | None:
+    """The total of several chats sent together, each (when it was sent, its timing): every
+    token after each one's first, over the window from the first of them to the last."""
+    firsts = [at + t.first_s for at, t in sent if t.first_s is not None]
+    lasts = [at + t.last_s for at, t in sent if t.last_s is not None]
+    tokens = sum(max(0, (t.reply_tokens or 0) - 1) for _, t in sent)
+    if not firsts or not lasts or tokens == 0:
+        return None
+    window = max(lasts) - min(firsts)
+    return None if window <= 0 else tokens / window
+
+
+def recall_prompt(tokens: int, salt: str) -> str:
+    """A harbour log of about `tokens` tokens with the three facts at 10, 50 and 90 % of it,
+    then the three questions. No digits in the log: a Qwen tokenizer spends a token on each."""
+    chars = int(tokens * CHARS_PER_TOKEN)
+    lines: list[str] = []
+    length = 0
+    index = 0
+    while length < chars:
+        line = f"{_WHO[index % len(_WHO)]} {_DID[(index * 7) % len(_DID)]}"
+        lines.append(line)
+        length += len(line) + 1
+        index += 1
+    count = len(lines)
+    for depth, (fact, _, _) in sorted(zip(RECALL_DEPTHS, RECALL_FACTS), reverse=True):
+        lines.insert(int(count * depth), fact)
+    questions = "\n".join(
+        f"{number}. {question}" for number, (_, question, _) in enumerate(RECALL_FACTS, 1)
+    )
+    return (
+        f"Harbour log {salt}. Read the log, then answer the questions after it.\n\n"
+        + " ".join(lines)
+        + f"\n\nAnswer each question in a few words, one line each.\n{questions}"
+    )
+
+
+def recall_found(text: str) -> int:
+    said = text.lower()
+    return sum(1 for _, _, word in RECALL_FACTS if word in said)
+
+
+def take_speeds(
+    model: str,
+    door: "Door",
+    guard: "Guard",
+    figures: dict[str, Any],
+    notes: list[str],
+    *,
+    context: int,
+    width: int | None,
+    step: Callable[[str], None] = lambda text: None,
+    cancelled: Callable[[], bool] = lambda: False,
+    budget_s: float = SPEED_BUDGET_S,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Writing speed alone and with several at once, prompt reading speed and a three-fact
+    recall check, into `figures` (each a card figure without its provenance) and `notes`, as
+    each is taken: a guard that stops the engine part way leaves what was taken. A step that
+    fails on its own is noted and the next one runs; a guard's stop and a cancel are raised."""
+    began = clock()
+    salts = iter(range(1, 1_000_000))
+
+    def attempt(name: str, work: Callable[[], None]) -> None:
+        _raise_if(cancelled)
+        left = budget_s - (clock() - began)
+        if left <= 0:
+            notes.append(f"{name}: skipped, the speed steps had used their {budget_s:.0f} s")
+            return
+        step(f"measure {name.replace('_', ' ')}")
+        try:
+            _bounded(work, guard, deadline_s=left)
+        except Cancelled:
+            raise
+        except Exception as exc:
+            if guard.tripped is not None:
+                raise
+            notes.append(f"{name}: {exc}")
+
+    def write_alone() -> None:
+        timed = door.timed_chat(model, f"({next(salts)}) {WRITE_PROMPT}", WRITE_TOKENS)
+        rate = write_rate(timed)
+        if rate is None:
+            notes.append("write_alone: the reply had no tokens to time")
+            return
+        figures["write_alone"] = {
+            "tok_s": round(rate, 1),
+            "note": f"one request, {timed.reply_tokens} tokens written, thinking off",
+        }
+
+    at_once = AT_ONCE if width is None else max(1, min(AT_ONCE, width))
+
+    def write_at_once() -> None:
+        sent: list[tuple[float, Timed]] = []
+        failed: list[BaseException] = []
+        lock = threading.Lock()
+        prompts = [f"({next(salts)}) {WRITE_PROMPT}" for _ in range(at_once)]
+
+        def one(prompt: str) -> None:
+            at = clock()
+            try:
+                timed = door.timed_chat(model, prompt, WRITE_TOKENS)
+            except BaseException as exc:
+                with lock:
+                    failed.append(exc)
+                return
+            with lock:
+                sent.append((at, timed))
+
+        threads = [
+            threading.Thread(target=one, args=(prompt,), name="measure-at-once", daemon=True)
+            for prompt in prompts
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if failed:
+            raise failed[0]
+        rate = batch_rate(sent)
+        if rate is None:
+            notes.append("write_at_4: the replies had no tokens to time")
+            return
+        note = f"{at_once} requests at once, the total, thinking off"
+        if at_once < AT_ONCE:
+            note += f"; the engine admits {at_once} at a time, so {at_once}, not {AT_ONCE}"
+        figures["write_at_4"] = {"tok_s": round(rate, 1), "note": note}
+
+    def recall() -> None:
+        size = min(RECALL_TOKENS, context - RECALL_HEADROOM)
+        if size < RECALL_LEAST:
+            notes.append(f"recall: skipped, a load at {context:,} tokens leaves no room")
+            return
+        try:
+            timed = door.timed_chat(
+                model, recall_prompt(size, str(next(salts))), RECALL_REPLY_TOKENS
+            )
+        except ApiError as exc:
+            if guard.tripped is not None or exc.status_code != 400:
+                raise
+            # Over the load's context after all (a tokenizer denser than the estimate).
+            size //= 2
+            timed = door.timed_chat(
+                model, recall_prompt(size, str(next(salts))), RECALL_REPLY_TOKENS
+            )
+        tokens = timed.prompt_tokens
+        figures["recall"] = {
+            "tokens": tokens if tokens is not None else size,
+            "found": recall_found(timed.text),
+            "of": len(RECALL_FACTS),
+            "note": "three facts at 10, 50 and 90 % of a harbour log, asked for at the end",
+        }
+        if tokens and timed.first_s:
+            figures["read"] = {
+                "tok_s": round(tokens / timed.first_s, 1),
+                "note": f"a {tokens:,}-token prompt, timed to its first token",
+            }
+
+    attempt("write_alone", write_alone)
+    attempt("write_at_4", write_at_once)
+    attempt("recall", recall)
+
+
+def speed_figures(
+    figures: dict[str, Any], notes: list[str], provenance: dict[str, Any]
+) -> dict[str, Any]:
+    """What a run keeps of its speed steps: each figure with where, when and under what it
+    was taken (so a figure kept from an earlier run still says so), and the notes."""
+    kept: dict[str, Any] = {
+        name: {**figures[name], **provenance} for name in SPEED_FIGURES if name in figures
+    }
+    kept["notes"] = list(notes)
+    return kept
 
 
 # ---- the run -------------------------------------------------------------------------------
@@ -723,10 +1004,19 @@ def run(
     guard_interval_s: float = GUARD_INTERVAL_S,
     environ: "dict[str, str] | os._Environ[str] | None" = None,
     weights: "dict[str, Any] | None" = None,
+    speed: bool = False,
+    speed_only_if_pool: bool = False,
+    speed_budget_s: float = SPEED_BUDGET_S,
 ) -> "Measurement | Limit":
     """Measure `plan` on `machine` through `door`: a Measurement, or a Limit when a guard
     ended the run (a result too; both are kept). Raises ApiError (a refusal), Cancelled, or
-    whatever the doors raise; the model is unloaded in every case where it loaded."""
+    whatever the doors raise; the model is unloaded in every case where it loaded.
+
+    With `speed`, the same load then takes the speed steps (take_speeds) after the memory's
+    peak is read, so they do not raise it; with `speed_only_if_pool` too, only when the engine
+    said it preallocated its pool (a vLLM load, the climb's only one). A guard that stops the
+    engine during them keeps the memory and whatever speeds were taken, not a limit: the
+    model fit at this context."""
     if plan.context < MIN_CONTEXT:
         raise ApiError(400, "invalid_request", f"context must be at least {MIN_CONTEXT}")
     step("check the machine is at rest")
@@ -760,6 +1050,10 @@ def run(
     loaded = False
     engine_kv: tuple[int, int] | None = None
     reply: dict[str, Any] = {}
+    peaks: tuple[int | None, int | None] | None = None
+    figures: dict[str, Any] = {}
+    notes: list[str] = []
+    took_speeds = False
     try:
         step(f"load {plan.model} at {plan.context} tokens")
         watch.start()
@@ -773,6 +1067,14 @@ def run(
         reply = _bounded(lambda: door.chat(plan.model, prompt_text(), REPLY_TOKENS), guard)
         _raise_if(cancelled)
         watch.sample()
+        peaks = (watch.card_peak, watch.ram_peak)
+        if speed and (engine_kv is not None or not speed_only_if_pool):
+            took_speeds = True
+            take_speeds(
+                plan.model, door, guard, figures, notes, context=plan.context,
+                width=machine.chat_width(), step=step, cancelled=cancelled,
+                budget_s=speed_budget_s,
+            )
     except Cancelled:
         raise
     except Exception:
@@ -788,7 +1090,7 @@ def run(
         if loaded:
             left = _unload_for_sure(door, machine, plan.model, tripped=guard.tripped is not None)
     now = datetime.now(timezone.utc)
-    if guard.tripped is not None:
+    if guard.tripped is not None and peaks is None:
         stopped = guard.tripped
         limit = Limit(
             model=plan.model, backend=plan.backend, form=plan.form, context=plan.context,
@@ -800,15 +1102,23 @@ def run(
         )
         keep_limit(home, limit)
         return limit
+    assert peaks is not None
+    if guard.tripped is not None:
+        stopped = guard.tripped
+        notes.append(
+            f"stopped by {stopped.guard} during the speed steps ({stopped.detail}); the "
+            "figures before it are kept"
+            + ("" if not left else f"; {', '.join(left)} is left to Crucible's normal stop")
+        )
     usage = reply.get("usage") or {}
     measurement = Measurement(
         model=plan.model,
         backend=plan.backend,
         form=plan.form,
         context=plan.context,
-        card_bytes=watch.card_peak,
+        card_bytes=peaks[0],
         # No process found to read is not a model that holds nothing: it is no reading.
-        host_bytes=watch.ram_peak or None,
+        host_bytes=peaks[1] or None,
         card_before_bytes=card_before,
         host_available_before_bytes=host_before,
         reads=watch.reads,
@@ -826,6 +1136,11 @@ def run(
         engine_kv_bytes=None if engine_kv is None else engine_kv[0],
         engine_kv_tokens=None if engine_kv is None else engine_kv[1],
         weights=weights,
+        speed=None if not took_speeds else speed_figures(figures, notes, {
+            "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
+            "engine": engine, "engine_build": engine_build, "weights": weights,
+            "context": plan.context,
+        }),
     )
     if measurement.total_bytes is None:
         raise MeasureError(
@@ -1133,7 +1448,11 @@ def climb(
 ) -> Climb:
     """Two loads (a small context and a larger one) and the arithmetic; with `confirm`, a
     third at the computed maximum. Every load is a `run`, with the guards running. A run a
-    guard stops ends the climb and keeps what had been measured."""
+    guard stops ends the climb and keeps what had been measured. With `speed` in
+    `run_options`, the speed steps run on the climb's last measuring load: the larger one, or
+    the only one for an engine that preallocates its pool. A confirming load is a check of
+    the arithmetic and takes none, so a confirm that does not fit costs no speeds."""
+    speed = bool(run_options.pop("speed", False))
     if big_context is None:
         big_context = min(ceiling_context, BIG_FACTOR * small_context)
     if big_context <= small_context:
@@ -1146,7 +1465,10 @@ def climb(
     def plan_at(context: int) -> Plan:
         return replace(base, context=context, need_bytes=need_for(context))
 
-    first = run(plan_at(small_context), machine, door, **run_options)
+    first = run(
+        plan_at(small_context), machine, door, speed=speed, speed_only_if_pool=True,
+        **run_options,
+    )
     if isinstance(first, Limit):
         return Climb((), None, first)
     if first.engine_kv_bytes and first.engine_kv_tokens:
@@ -1157,7 +1479,7 @@ def climb(
         keep_terms(run_options["home"], base.model, base.backend, base.form, terms)
         return Climb((first,), terms, None)
     _wait_until_idle(machine, 30.0)
-    second = run(plan_at(big_context), machine, door, **run_options)
+    second = run(plan_at(big_context), machine, door, speed=speed, **run_options)
     if isinstance(second, Limit):
         return Climb((first,), None, second)
     terms = derive_terms(
@@ -1185,10 +1507,13 @@ class Abandoned(MeasureError):
     ...
 
 
-def _bounded(call: Callable[[], Any], guard: "Guard") -> Any:
+def _bounded(
+    call: Callable[[], Any], guard: "Guard", deadline_s: float | None = None
+) -> Any:
     """Run a door call on a thread and wait for it, but once a guard has tripped give it
     `ABANDON_AFTER_TRIP_S` to come back by itself, then leave it (it is a daemon thread that
-    ends when the server's side of it does) and carry on to record the limit."""
+    ends when the server's side of it does) and carry on to record the limit. With
+    `deadline_s`, a call still running after that long is left the same way."""
     box: dict[str, Any] = {}
 
     def work() -> None:
@@ -1199,6 +1524,7 @@ def _bounded(call: Callable[[], Any], guard: "Guard") -> Any:
 
     thread = threading.Thread(target=work, name="measure-door", daemon=True)
     thread.start()
+    started = time.monotonic()
     tripped_at: float | None = None
     while thread.is_alive():
         thread.join(0.1)
@@ -1206,6 +1532,8 @@ def _bounded(call: Callable[[], Any], guard: "Guard") -> Any:
             tripped_at = tripped_at or time.monotonic()
             if time.monotonic() - tripped_at >= ABANDON_AFTER_TRIP_S:
                 raise Abandoned("a door call did not come back after the guard stopped the engine")
+        elif deadline_s is not None and time.monotonic() - started >= deadline_s:
+            raise Abandoned(f"did not finish within {deadline_s:.0f} s, so it was left")
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -1292,11 +1620,74 @@ class HttpDoor:
             },
         )
 
+    def timed_chat(self, model: str, prompt: str, max_tokens: int) -> Timed:
+        """The chat streamed through the same door, timed from when it was sent to its first
+        token and its last; the usage is the engine's own count where it sends one (asked
+        for with `stream_options.include_usage`), else the content frames are counted."""
+        import urllib.error
+
+        from .client.transport import chat_frames
+
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0.7,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        sent = time.monotonic()
+        first: float | None = None
+        last: float | None = None
+        frames = 0
+        usage: dict[str, Any] = {}
+        text: list[str] = []
+        try:
+            for frame in chat_frames(self._connection, self.CHAT_PATH, body, None):
+                if frame.get("usage"):
+                    usage = frame["usage"]
+                for choice in frame.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content") or delta.get("reasoning_content")
+                    if piece:
+                        now = time.monotonic() - sent
+                        first = now if first is None else first
+                        last = now
+                        frames += 1
+                        text.append(delta.get("content") or "")
+        except urllib.error.HTTPError as exc:
+            raise ApiError(
+                exc.code, "chat_refused", exc.read().decode("utf-8", "replace")[:500]
+            ) from None
+        return Timed(
+            prompt_tokens=usage.get("prompt_tokens"),
+            reply_tokens=usage.get("completion_tokens") or frames or None,
+            first_s=first,
+            last_s=last,
+            text="".join(text),
+        )
+
     def unload(self, model: str) -> None:
         self._job({"type": "unload-model", "model": model})
 
 
 # ---- the machine, read with this system's own counts -----------------------------------------
+
+
+def resident_chat_width(resident: Any) -> int | None:
+    """How many chats the resident model's engine admits at once, as the chat queue counts
+    it (engines.chat_admission over the args it was started with); None for no limit or no
+    model."""
+    if resident is None:
+        return None
+    from .engines import chat_admission
+    from .errors import EngineError
+
+    try:
+        return chat_admission(resident.engine, resident.engine_args)[0]
+    except EngineError:  # an engine that states no width is sent the full AT_ONCE
+        return None
 
 
 def machine_here(
@@ -1308,6 +1699,7 @@ def machine_here(
     resident_models: Callable[[], list[str]],
     on_trip: Callable[[], None] = lambda: None,
     engine_log: Callable[[], Path | None] = lambda: None,
+    chat_width: Callable[[], int | None] = lambda: None,
 ) -> Machine:
     has_card = backend in (CUDA_LINUX, LLAMA_WINDOWS)
 
@@ -1331,5 +1723,6 @@ def machine_here(
         resident_models=resident_models,
         on_trip=on_trip,
         engine_log=engine_log,
+        chat_width=chat_width,
         kill=lambda pids: kill_processes(pids, escalate=backend == "mlx-darwin"),
     )

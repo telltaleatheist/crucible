@@ -189,7 +189,7 @@ def test_the_snippet_names_the_figure_and_its_provenance(tmp_path: Path) -> None
 def test_a_measure_task_names_a_model_and_takes_no_other_task_s_fields() -> None:
     assert TaskCreate(type="measure", model="qwen3.5-9b").request() == {
         "type": "measure", "model": "qwen3.5-9b", "form": None, "context": None,
-        "cap_bytes": None, "free_floor": None, "single": None, "confirm": None,
+        "cap_bytes": None, "free_floor": None, "single": None, "confirm": None, "speed": None,
     }
     with pytest.raises(ValueError):
         TaskCreate(type="measure")
@@ -829,3 +829,190 @@ def test_crucible_measure_stale_lists_each_stale_model_and_form() -> None:
         ]},
     ]
     assert stale_runs(rows) == [("a", None, "older vllm"), ("d", "bf16", "older vllm")]
+
+
+# ---- speed and recall on the last load (CRU-23) --------------------------------------------
+
+
+class SpeedDoor(FakeDoor):
+    """A door whose streamed chats write 401 tokens in 8 s after a 0.5 s wait, read a long
+    prompt at 3,000 tokens a second and find every fact; it counts how many run at once."""
+
+    def __init__(self, machine: "FakeMachine", *, trip_on: int | None = None,
+                 killed: "list[list[int]] | None" = None) -> None:
+        super().__init__(machine)
+        self.timed: list[str] = []
+        self.running = 0
+        self.most_at_once = 0
+        self.lock = threading.Lock()
+        self.trip_on = trip_on
+        self.killed = killed
+
+    def timed_chat(self, model: str, prompt: str, max_tokens: int) -> measure.Timed:
+        with self.lock:
+            self.timed.append(prompt)
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
+            number = len(self.timed)
+        try:
+            self.machine.used = 23 * GIB  # four at once fill more KV than the one chat did
+            if self.trip_on is not None and number >= self.trip_on:
+                self.machine.engine = 9 * GIB
+                for _ in range(300):
+                    if self.killed:
+                        raise ApiError(503, "engine_stopped", "the engine ended")
+                    time.sleep(0.01)
+                raise AssertionError("the guard never ended the engine")
+            time.sleep(0.05)  # long enough for the others sent together to overlap
+            if "Harbour log" in prompt:
+                tokens = len(prompt) // 4
+                return measure.Timed(
+                    tokens, 30, tokens / 3000, tokens / 3000 + 1,
+                    "1. Under the blue heron statue.\n2. Pistachio.\n3. Saffron yellow.",
+                )
+            return measure.Timed(40, 401, 0.5, 8.5, "Once upon a time")
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+WEIGHTS = {"repo": "someone/demo", "revision": "b" * 40, "files": []}
+
+
+def speed_run(tmp_path: Path, fake: FakeMachine, door: SpeedDoor, machine=None, **options):
+    return measure.run(
+        PLAN, machine or fake.machine(), door, home=tmp_path, engine="vllm",
+        engine_build="vllm 0.29.0", launch_flags=(), crucible_version="9", sample_s=0.01,
+        guard_interval_s=0.01, environ={}, weights=WEIGHTS, speed=True, **options,
+    )
+
+
+def test_the_rates_are_tokens_after_the_first_over_their_window() -> None:
+    assert measure.write_rate(measure.Timed(10, 401, 0.5, 8.5)) == 50.0
+    assert measure.write_rate(measure.Timed(10, 1, 0.5, 0.5)) is None
+    sent = [(0.0, measure.Timed(10, 101, 1.0, 3.0)), (0.5, measure.Timed(10, 101, 1.0, 4.5))]
+    assert measure.batch_rate(sent) == 200 / 4.0  # first token at 1.0, last at 5.0
+
+
+def test_the_recall_document_holds_its_facts_in_order_and_no_digits() -> None:
+    text = measure.recall_prompt(30_000, "x")
+    places = [text.index(fact) for fact, _, _ in measure.RECALL_FACTS]
+    assert places == sorted(places)
+    body = text.split("\n\n")[1]
+    for (fact, _, _), depth in zip(measure.RECALL_FACTS, measure.RECALL_DEPTHS):
+        assert abs(body.index(fact) / len(body) - depth) < 0.02
+    assert not any(ch.isdigit() for ch in body)
+    assert 30_000 * 3.5 <= len(body) < 30_000 * 3.6
+    assert measure.recall_found("the heron. PISTACHIO. no idea") == 2
+
+
+def test_the_last_load_measures_speed_and_recall_into_the_card(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    door = SpeedDoor(fake)
+    found = speed_run(tmp_path, fake, door)
+    assert found.card_bytes == 19 * GIB  # the memory is read before the speed steps
+    speed = found.speed
+    assert speed["write_alone"]["tok_s"] == 50.0
+    assert speed["write_at_4"]["note"].startswith("4 requests at once")
+    assert door.most_at_once == 4
+    recall = speed["recall"]
+    assert (recall["found"], recall["of"]) == (3, 3)
+    assert recall["tokens"] <= PLAN.context - measure.RECALL_HEADROOM
+    assert speed["read"]["tok_s"] == 3000.0
+    assert speed["notes"] == []
+    # each prompt is new, so no engine answers from a cached prefix
+    assert len(set(door.timed)) == len(door.timed) == 6
+    manifest_card = {"write_alone": {"tok_s": 1.0, "basis": "declared"}, "write_at_4": None,
+                     "read": None, "recall": None}
+    card = measure.merge_card(tmp_path, "demo", "cuda-linux", None, manifest_card)
+    alone = card["write_alone"]
+    assert alone["tok_s"] == 50.0 and alone["basis"] == "measured"
+    assert alone["machine"] == "test-pc" and alone["engine_build"] == "vllm 0.29.0"
+    assert alone["weights"] == WEIGHTS and alone["stale"] is False
+    assert card["recall"]["found"] == 3 and card["read"]["tok_s"] == 3000.0
+
+
+def test_four_at_once_sends_only_as_many_as_the_engine_admits(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    door = SpeedDoor(fake)
+    machine = measure.Machine(**{**fake.machine().__dict__, "chat_width": lambda: 2})
+    found = speed_run(tmp_path, fake, door, machine)
+    assert door.most_at_once == 2
+    assert "the engine admits 2 at a time, so 2, not 4" in found.speed["write_at_4"]["note"]
+
+
+def test_a_run_without_speed_keeps_the_last_speeds(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    speed_run(tmp_path, fake, SpeedDoor(fake))
+    run(tmp_path, fake, FakeDoor(fake))  # --no-speed, or a climb's first load
+    kept = measure.read(tmp_path, "demo", "cuda-linux", None)
+    assert kept["speed"]["write_alone"]["tok_s"] == 50.0
+
+
+def test_a_guard_stop_in_the_speed_steps_keeps_the_memory_and_the_speeds_taken(
+    tmp_path: Path,
+) -> None:
+    fake = FakeMachine()
+    killed: list[list[int]] = []
+    door = SpeedDoor(fake, trip_on=2, killed=killed)  # the first of the four at once
+    found = speed_run(tmp_path, fake, door, guarded(fake, killed), cap_bytes=4 * GIB)
+    assert isinstance(found, measure.Measurement) and found.card_bytes == 19 * GIB
+    assert found.speed["write_alone"]["tok_s"] == 50.0
+    assert "write_at_4" not in found.speed and "recall" not in found.speed
+    assert "stopped by memory cap during the speed steps" in found.speed["notes"][-1]
+    assert measure.read(tmp_path, "demo", "cuda-linux", None, limit=True) is None
+    assert door.calls[-1] == ("unload", "demo")
+
+
+def test_a_step_past_the_budget_is_skipped_and_said(tmp_path: Path) -> None:
+    fake = FakeMachine()
+    found = speed_run(tmp_path, fake, SpeedDoor(fake), speed_budget_s=0.0)
+    assert set(found.speed) == {"notes"}
+    assert found.speed["notes"][0].startswith("write_alone: skipped")
+
+
+def test_a_climb_takes_its_speeds_on_the_larger_load_only(tmp_path: Path) -> None:
+    class ClimbSpeedDoor(ContextDoor, SpeedDoor):
+        pass
+
+    fake = FakeMachine(free=22 * GIB)
+    door = ClimbSpeedDoor(fake)
+    found = climbed(tmp_path, fake, door, big_context=65_536, speed=True)
+    first, second = found.points
+    assert first.speed is None and second.speed is not None
+    assert len(door.timed) == 6
+
+
+def test_the_http_door_times_a_streamed_chat_and_reads_its_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crucible.client import transport
+
+    sent: list[Any] = []
+
+    def frames(connection: Any, path: str, body: Any, headers: Any):
+        sent.append(body)
+        yield {"choices": [{"delta": {"role": "assistant"}}]}
+        yield {"choices": [{"delta": {"content": "Pistachio"}}]}
+        yield {"choices": [{"delta": {"content": " and heron"}}]}
+        yield {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 2}}
+
+    monkeypatch.setattr(transport, "chat_frames", frames)
+    timed = measure.HttpDoor(object()).timed_chat("demo", "hi", 5)
+    assert (timed.prompt_tokens, timed.reply_tokens) == (12, 2)
+    assert timed.text == "Pistachio and heron" and timed.first_s <= timed.last_s
+    assert sent[0]["stream"] is True and sent[0]["stream_options"] == {"include_usage": True}
+    assert sent[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_the_cli_prints_the_speeds_and_their_notes() -> None:
+    from crucible.cli.measure_cmd import speed_lines
+
+    lines = speed_lines({
+        "write_alone": {"tok_s": 48.1, "note": "one request"},
+        "recall": {"found": 3, "of": 3, "tokens": 26_000},
+        "notes": ["read: skipped"],
+    })
+    assert lines[0].strip().startswith("writing alone:") and "48.1 tok/s" in lines[0]
+    assert "3 of 3 at 26,000 tokens" in lines[1] and lines[2] == "  note: read: skipped"
+    assert speed_lines(None) == []
