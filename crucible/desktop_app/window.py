@@ -270,12 +270,16 @@ class App:
 
     def update_button(self) -> None:
         latest = self.c.update_available()
-        self.update_shown = latest
+        pending = self.c.update_pending()
+        self.update_shown = (latest, pending)
         self.update_label = None
         if latest is None:
             return
         p, s = self.palette, self.style
-        label = tk.Label(self.sidebar, text=f"Update to {latest}", font=s.font("nav"),
+        # CRU-45: while an update waits for the work to finish, the button says so; pressing
+        # it offers to cancel.
+        text = "Updating after this job" if pending else f"Update to {latest}"
+        label = tk.Label(self.sidebar, text=text, font=s.font("nav"),
                          anchor="w", cursor="hand2", fg="#ffffff", bg=p.ember,
                          padx=s.px(12), pady=s.px(7))
         label.pack(fill="x", side="bottom", padx=s.px(10), pady=(0, s.px(14)))
@@ -343,7 +347,8 @@ class App:
         self.scroll.restore(top)
 
     def poll(self) -> None:
-        if self.c.update_available() != getattr(self, "update_shown", None):
+        if (self.c.update_available(), self.c.update_pending()) != getattr(
+                self, "update_shown", None):
             self.draw_sidebar()
         self.asker.answer_pending(self.root)
         while not self.heard.empty():
