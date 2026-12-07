@@ -165,6 +165,14 @@ def validate_measure_climb(config: Config, backend: Backend, request: dict[str, 
     """A climb runs real loads one after another, so it starts only when the person has said
     now is a fine time (CRU-27, Owen 2026-12-06: "a testing mode that the user consents to"):
     `consent` must be true. Nothing in Crucible sends it on its own."""
+    from .. import measurejobs
+
+    kind = request.get("kind")
+    if kind not in (None, "llm", *measurejobs.KINDS):
+        raise ApiError(
+            400, "kind_not_measured",
+            f"a climb covers {['llm', *measurejobs.KINDS]}; {kind!r} is not one of them",
+        )
     if request.get("consent") is not True:
         raise ApiError(
             400, "consent_required",

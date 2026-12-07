@@ -16,6 +16,7 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
         kind, lambda manifest, spec: weights.installed(ctx.config, manifest, spec) is not None
     )
     installed = [c for c in ordered if c.climbable]
+    others = other_subjects(ctx.config, ctx.backend)
     host = manifests.host_fit(kind)
     budget = host.available_bytes if host is not None else ctx.backend.gpu.vram_bytes
     start = measureclimb.start_index(installed, budget) if installed else 0
@@ -43,11 +44,42 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
             ),
         },
         "last_climb": measureclimb.last_climb(ctx.config.home),
-        "other_rows": measurejobs.table(ctx.config.home, _other_subjects(ctx), kind),
+        "other_rows": measurejobs.table(ctx.config.home, others, kind),
+        "kind_climbs": {
+            name: _kind_climb(ctx, name, others, budget) for name in measurejobs.KINDS
+        },
     }
 
 
-def _other_subjects(ctx: AppContext) -> list[tuple[str, str, bool]]:
+# One model of a kind is two loads and two jobs; a Higgs voice loads in about 90 s on
+# owens-pc (2026-12-07), so about 4 minutes a model.
+MINUTES_PER_KIND_MODEL = 4
+
+
+def _kind_climb(ctx: AppContext, kind: str, others: list[tuple[str, str, bool]],
+                budget: int) -> dict[str, Any]:
+    """Where a climb of one kind would start, about how long it takes, the sentence to ask
+    first, and the last one's record (CRU-32)."""
+    ordered = measurejobs.candidates(kind, others, ctx.backend.kind)
+    start = measureclimb.start_index(ordered, budget) if ordered else 0
+    loads = measureclimb.estimate(ordered, start)["loads"]
+    noun = {"tts": "voices", "image": "image models", "audio": "audio models"}[kind]
+    return {
+        "start": None if not ordered else ordered[start].model,
+        "models": loads,
+        "minutes": loads * MINUTES_PER_KIND_MODEL,
+        "consent": (
+            f"Measuring this machine's {noun} loads about {loads} of them, each twice, and "
+            f"runs a small and a larger job on each: your {ctx.backend.gpu.name} will be busy "
+            f"for about {loads * MINUTES_PER_KIND_MODEL} minutes. It starts once nothing else "
+            "is loaded; apps' requests that arrive meanwhile wait their turn. Stop ends the "
+            "model being measured and keeps every result."
+        ),
+        "last": measureclimb.last_climb(ctx.config.home, kind),
+    }
+
+
+def other_subjects(config: Any, backend: Any) -> list[tuple[str, str, bool]]:
     """The voices, music and image models on this backend (CRU-28), each measured by its own
     load job and one representative job. A zeroshot voice needs a reference clip to load, so
     it is not offered."""
@@ -55,7 +87,7 @@ def _other_subjects(ctx: AppContext) -> list[tuple[str, str, bool]]:
 
     zeroshot = {voice.id for voice in load_all_voices().values() if voice.kind == "zeroshot"}
     found = []
-    for subject in catalog.subjects(ctx.config, ctx.backend):
+    for subject in catalog.subjects(config, backend):
         if subject.job_type not in measurejobs.KINDS or subject.id in zeroshot:
             continue
         found.append((subject.job_type, subject.id, subject.installed() is not None))

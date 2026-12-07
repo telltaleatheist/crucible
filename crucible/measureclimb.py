@@ -175,15 +175,18 @@ def upper_bound(steps: list[Step]) -> Step | None:
 # ---- the record of the last climb, beside measurements.json ---------------------------------
 
 
-def climb_path(home: Path) -> Path:
-    return Path(home) / CLIMB_NAME
+def climb_path(home: Path, kind: str = "llm") -> Path:
+    """The last climb's record: one file for the chat models, one for each other kind."""
+    name = CLIMB_NAME if kind == "llm" else CLIMB_NAME.replace(".json", f"-{kind}.json")
+    return Path(home) / name
 
 
 def keep_climb(home: Path, backend: str, steps: list[Step], *, margin: float,
-               free_bytes: int, stopped: str | None) -> dict[str, Any]:
+               free_bytes: int, stopped: str | None, kind: str = "llm") -> dict[str, Any]:
     bound = upper_bound(steps)
     record = {
         "backend": backend,
+        "kind": kind,
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "margin": margin,
         "free_bytes": free_bytes,
@@ -191,7 +194,7 @@ def keep_climb(home: Path, backend: str, steps: list[Step], *, margin: float,
         "upper_bound": None if bound is None else asdict(bound),
         "stopped": stopped,
     }
-    path = climb_path(home)
+    path = climb_path(home, kind)
     path.parent.mkdir(parents=True, exist_ok=True)
     writing = path.with_name(path.name + ".writing")
     writing.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -199,9 +202,9 @@ def keep_climb(home: Path, backend: str, steps: list[Step], *, margin: float,
     return record
 
 
-def last_climb(home: Path) -> dict[str, Any] | None:
+def last_climb(home: Path, kind: str = "llm") -> dict[str, Any] | None:
     try:
-        return json.loads(climb_path(home).read_text(encoding="utf-8"))
+        return json.loads(climb_path(home, kind).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 

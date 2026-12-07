@@ -628,11 +628,61 @@
     await submit({ type: 'measure', kind: row.kind, model: row.model }, 'measurements');
   }
 
-  function renderOtherMeasurements(body, others) {
+  // CRU-32: a climb within one kind, from its own button, after the person says yes.
+  async function climbKind(kind, climb) {
+    if (!window.confirm(climb.consent + '\n\nMeasure them now?')) {
+      return;
+    }
+    var margin = Number(state.climbMargin);
+    await submit(
+      {
+        type: 'measure-climb',
+        consent: true,
+        kind: kind,
+        margin: isFinite(margin) && margin >= 0 && margin < 100 ? margin / 100 : 0.1
+      },
+      'measurements'
+    );
+  }
+
+  var KIND_TITLES = { tts: 'Voices', image: 'Image models', audio: 'Music and sound' };
+
+  function renderOtherMeasurements(body, others, climbs) {
     if (!others.length) {
       return;
     }
-    body.appendChild(el('p', { class: 'subhead', text: 'Voices, music and images' }));
+    var kinds = ['tts', 'image', 'audio'];
+    for (var k = 0; k < kinds.length; k += 1) {
+      var kind = kinds[k];
+      var ofKind = others.filter(function (row) { return row.kind === kind; });
+      if (!ofKind.length) {
+        continue;
+      }
+      renderKindRows(body, kind, ofKind, climbs[kind] || null);
+    }
+  }
+
+  function renderKindRows(body, kind, others, climb) {
+    var head = el('div', { class: 'measure-tools' }, [
+      el('p', { class: 'subhead', text: KIND_TITLES[kind] })
+    ]);
+    if (climb && climb.start) {
+      head.appendChild(el('button', {
+        class: 'button',
+        type: 'button',
+        disabled: state.running !== null,
+        onclick: function () { climbKind(kind, climb); }
+      }, ['Measure these (about ' + climb.minutes + ' min)']));
+    }
+    body.appendChild(head);
+    if (climb && climb.last && climb.last.upper_bound) {
+      body.appendChild(el('p', {
+        class: 'note',
+        text: 'Last climb, ' + clockText(climb.last.finished_at) + ': the largest that fit is ' +
+          climb.last.upper_bound.model + ', in ' + climb.last.steps.length + ' models' +
+          (climb.last.stopped ? '; ' + climb.last.stopped : '') + '.'
+      }));
+    }
     var rows = el('div', { class: 'rows' });
     for (var index = 0; index < others.length; index += 1) {
       var row = others[index];
@@ -653,8 +703,13 @@
         if (measured.stopped) {
           detail += '; ' + measured.stopped;
         }
+      } else if (row.inferred_from) {
+        detail += '; needs ' + gibText(row.need_bytes) + ', from ' + row.inferred_from.model;
+      } else if (row.need_bytes) {
+        detail += '; needs ' + gibText(row.need_bytes);
       }
-      var tone = row.status === 'fits' ? 'ok' : row.status === 'does not fit' ? 'bad' : '';
+      var tone = row.status === 'fits' ? 'ok' : row.status === 'does not fit' ? 'bad'
+        : row.status === 'fits (inferred)' ? 'warn' : '';
       var action = el('span', { class: 'row-action' }, [chip(row.status, tone)]);
       if (row.installed) {
         action.appendChild(el('button', {
@@ -815,7 +870,7 @@
       rows.appendChild(cells);
     }
     body.appendChild(rows);
-    renderOtherMeasurements(body, view.other_rows || []);
+    renderOtherMeasurements(body, view.other_rows || [], view.kind_climbs || {});
     var last = view.last_climb;
     if (last && last.upper_bound) {
       body.appendChild(el('p', {

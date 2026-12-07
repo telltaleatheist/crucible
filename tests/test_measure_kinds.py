@@ -179,3 +179,98 @@ def test_the_table_and_the_cli_show_memory_axis_and_speed(tmp_path: Path) -> Non
     lines = kind_lines(record)
     assert "536,870,912 B more per s" in lines[3]
     assert lines[4].startswith("  real-time factor: 2.0")
+
+
+# ---- the climb and inference within a kind (CRU-32) ------------------------------------------
+
+
+NEEDS = {"small-voice": 6 * GIB, "sigma": 19 * GIB, "big-voice": 21 * GIB}
+
+
+def test_a_kind_s_candidates_are_its_installed_models_by_stated_need(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: NEEDS.get(model))
+    subjects = [("tts", "sigma", True), ("tts", "small-voice", True),
+                ("tts", "big-voice", False), ("image", "pic", True), ("tts", "nameless", True)]
+    ordered = measurejobs.candidates("tts", subjects, "cuda-linux")
+    assert [c.model for c in ordered] == ["small-voice", "sigma"]
+
+
+def test_smaller_models_of_the_kind_are_inferred_from_the_largest_that_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: NEEDS.get(model))
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
+                                "total_bytes": 19 * GIB, "date": "2026-12-07"})
+    rows = {row["model"]: row for row in measurejobs.table(
+        tmp_path, [("tts", "small-voice", True), ("tts", "sigma", True),
+                   ("tts", "big-voice", True), ("image", "pic", True)], "cuda-linux",
+    )}
+    assert rows["sigma"]["status"] == "fits"
+    assert rows["small-voice"]["status"] == "fits (inferred)"
+    assert rows["small-voice"]["inferred_from"] == {"model": "sigma"}
+    assert rows["big-voice"]["status"] == "untested"
+    assert rows["pic"]["status"] == "untested"  # another kind is not inferred from a voice
+
+
+def test_a_kind_climbs_from_the_largest_likely_fit_and_steps_down_past_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crucible import measureclimb
+
+    taken: list[str] = []
+
+    def fake_run(kind: str, model: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        taken.append(model)
+        if model == "big-voice":
+            raise ApiError(409, "insufficient_kv_cache", "no room")
+        return {"total_bytes": NEEDS[model], "stopped": None}
+
+    monkeypatch.setattr(measurejobs, "run", fake_run)
+    ordered = [measureclimb.Candidate(m, None, 0, NEEDS[m], True, 0.0, None)
+               for m in ("small-voice", "sigma", "big-voice")]
+    steps = measurejobs.climb_kind(
+        "tts", ordered, None, None, home=tmp_path, backend="cuda-linux",  # type: ignore[arg-type]
+        crucible_version="9", margin=0.1, free_bytes=22 * GIB,
+    )
+    assert taken == ["big-voice", "sigma"]
+    assert [s.outcome for s in steps] == [measureclimb.REFUSED, measureclimb.FITS]
+    assert measureclimb.upper_bound(steps).model == "sigma"
+    measureclimb.keep_climb(tmp_path, "cuda-linux", steps, margin=0.1, free_bytes=22 * GIB,
+                            stopped=None, kind="tts")
+    assert measureclimb.last_climb(tmp_path, "tts")["upper_bound"]["model"] == "sigma"
+    assert measureclimb.last_climb(tmp_path) is None  # the chat climb's record is its own
+
+
+def test_a_kind_climb_takes_consent_and_a_known_kind() -> None:
+    from crucible.tasks.validate import validate_measure_climb
+
+    validate_measure_climb(None, None, {"consent": True, "kind": "tts"})  # type: ignore[arg-type]
+    with pytest.raises(ApiError) as refused:
+        validate_measure_climb(None, None, {"consent": True, "kind": "video"})  # type: ignore[arg-type]
+    assert refused.value.code == "kind_not_measured"
+    with pytest.raises(ApiError):
+        validate_measure_climb(None, None, {"kind": "tts"})  # type: ignore[arg-type]
+
+
+def test_the_cli_lists_one_kind_s_rows() -> None:
+    from crucible.cli.measure_cmd import other_lines
+
+    view = {"other_rows": [
+        {"kind": "tts", "model": "sigma", "status": "fits", "installed": True,
+         "need_bytes": 19 * GIB, "inferred_from": None, "measured": {"total_bytes": 18 * GIB}},
+        {"kind": "tts", "model": "mistborn", "status": "fits (inferred)", "installed": True,
+         "need_bytes": 18 * GIB, "inferred_from": {"model": "sigma"}, "measured": None},
+        {"kind": "image", "model": "pic", "status": "untested", "installed": True,
+         "need_bytes": None, "inferred_from": None, "measured": None},
+    ]}
+    lines = other_lines(view, "tts")
+    assert len(lines) == 2 and "took 18.0 GiB" in lines[0]
+    assert "fits (inferred) from sigma" in lines[1]
+
+
+def test_the_shipped_voices_and_images_state_a_need() -> None:
+    assert measurejobs.need_bytes("image", "dreamshaper-xl-lightning", "cuda-linux")
+    # a voice is sized against this machine's config, which a test home does not have
+    assert measurejobs.need_bytes("audio", "yue2-3b", "cuda-linux")

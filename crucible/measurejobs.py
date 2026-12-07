@@ -401,14 +401,57 @@ def read(home: Path, kind: str, model: str, backend: str) -> dict[str, Any] | No
         return None
 
 
+def need_bytes(kind: str, model: str, backend: str) -> int | None:
+    """What the model's manifest says it needs on this backend (its `memory_bytes_estimate`),
+    the rank within its kind (CRU-32); None where no manifest says."""
+    try:
+        if kind == KIND_TTS:
+            from .voicecatalog import load_all_voices
+
+            manifest: Any = load_all_voices().get(model)
+        elif kind == KIND_IMAGE:
+            from .imagemodels import load_image_manifest
+
+            manifest = load_image_manifest(model)
+        else:
+            from .audiomodels import load_audio_manifest
+
+            manifest = load_audio_manifest(model)
+        if manifest is None or not manifest.supports(backend):
+            return None
+        return int(manifest.spec(backend).memory_bytes_estimate)
+    except Exception:  # a manifest that does not read is no rank, never a guess
+        return None
+
+
+def candidates(kind: str, subjects: Iterable[tuple[str, str, bool]], backend: str) -> list[Any]:
+    """The installed models of one kind as the chat climb's candidates (crucible/measureclimb.py),
+    smallest stated need first."""
+    from .measureclimb import Candidate
+
+    found = []
+    for subject_kind, model, installed in subjects:
+        if subject_kind != kind or not installed:
+            continue
+        need = need_bytes(kind, model, backend)
+        if need is None:
+            continue
+        found.append(Candidate(model, None, 0, need, True, 0.0, None))
+    return sorted(found, key=lambda c: (c.need_bytes, c.model))
+
+
 def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -> list[dict[str, Any]]:
-    """One row per (kind, model, installed) subject: measured here or untested, with its
-    memory, axis cost and speed."""
+    """One row per (kind, model, installed) subject: measured here, inferred, or untested,
+    with its memory, axis cost and speed. Within a kind, a model whose stated need is at most
+    what the largest measured model of that kind took is marked fits (inferred), naming it
+    (CRU-32): one Higgs voice that fits says the voices that need no more fit too."""
     rows = []
     for kind, model, installed in subjects:
         found = read(home, kind, model, backend)
         rows.append({
             "kind": kind, "model": model, "installed": installed,
+            "need_bytes": need_bytes(kind, model, backend),
+            "inferred_from": None,
             "status": "untested" if found is None else (
                 "does not fit" if found.get("total_bytes") is None else "fits"
             ),
@@ -423,7 +466,82 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
                 "stopped": found.get("stopped"),
             },
         })
+    for kind in {row["kind"] for row in rows}:
+        fits = [row for row in rows if row["kind"] == kind and row["status"] == "fits"]
+        if not fits:
+            continue
+        best = max(fits, key=lambda row: row["measured"]["total_bytes"])
+        for row in rows:
+            if (
+                row["kind"] == kind and row["status"] == "untested"
+                and row["need_bytes"] is not None
+                and row["need_bytes"] <= best["measured"]["total_bytes"]
+            ):
+                row["status"] = "fits (inferred)"
+                row["inferred_from"] = {"model": best["model"]}
     return rows
+
+
+def climb_kind(
+    kind: str, ordered: list[Any], machine: measure.Machine, door: Any, *, home: Path,
+    backend: str, crucible_version: str, margin: float, free_bytes: int,
+    step: Callable[[str], None] = lambda text: None,
+    cancelled: Callable[[], bool] = lambda: False, cap_bytes: int | None = None,
+    free_floor: float | None = None,
+) -> list[Any]:
+    """The chat climb's walk (measureclimb.climb) over one kind's installed models: from the
+    largest whose stated need fits what is free, up while each fits with `margin` to spare,
+    down while each does not. Each step is `run` at the kind's two sizes."""
+    from . import measureclimb
+
+    def measure_one(candidate: Any) -> Any:
+        step(f"measure {candidate.model}")
+        try:
+            record = run(
+                kind, candidate.model, machine, door, home=home, backend=backend,
+                crucible_version=crucible_version, step=step, cancelled=cancelled,
+                cap_bytes=cap_bytes, free_floor=free_floor,
+            )
+        except measure.Cancelled:
+            raise
+        except ApiError as exc:
+            outcome = (
+                measureclimb.REFUSED if exc.code in measure.DOES_NOT_FIT_CODES
+                else measureclimb.FAILED
+            )
+            return measureclimb.Step(candidate.model, None, 0, outcome, None,
+                                     f"{exc.code}: {exc.message}")
+        except Exception as exc:  # a run that failed is a step; the climb stops on it
+            return measureclimb.Step(candidate.model, None, 0, measureclimb.FAILED, None,
+                                     f"{type(exc).__name__}: {exc}")
+        if record.get("total_bytes") is None:
+            return measureclimb.Step(candidate.model, None, 0, measureclimb.DOES_NOT_FIT,
+                                     None, record.get("stopped"))
+        return measureclimb.Step(candidate.model, None, 0, measureclimb.FITS,
+                                 record["total_bytes"], record.get("stopped"))
+
+    start = measureclimb.start_index(ordered, free_bytes)
+    steps: list[Any] = []
+
+    def taking(candidate: Any) -> Any:
+        found = measure_one(candidate)
+        steps.append(found)
+        return found
+
+    try:
+        measureclimb.climb(ordered, start, taking, free_bytes=free_bytes, margin=margin,
+                           said=step)
+    except measure.Cancelled:
+        raise ClimbStopped(steps) from None
+    return steps
+
+
+class ClimbStopped(Exception):
+    """A climb the person stopped, with the steps it had taken."""
+
+    def __init__(self, steps: list[Any]) -> None:
+        super().__init__("the climb was stopped")
+        self.steps = steps
 
 
 def gib(value: int | None) -> str:

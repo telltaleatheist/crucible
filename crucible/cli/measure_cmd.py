@@ -108,9 +108,11 @@ def table_lines(view: dict[str, Any]) -> list[str]:
 
 def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
     view = call(connection, "GET", "/v1/measurements")
-    climb = view["climb"]
+    kind = args.kind if args.kind not in (None, "llm") else None
+    climb = view["climb"] if kind is None else view["kind_climbs"][kind]
     print(f"{view['card']}: {gib_text(view['available_bytes'], 2)} for a model.")
-    for line in table_lines(view):
+    lines = table_lines(view) if kind is None else other_lines(view, kind)
+    for line in lines:
         print(line)
     if climb["start"] is None:
         print("crucible: no model is installed for this backend, so there is nothing to "
@@ -126,6 +128,8 @@ def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
             print("not measured")
             return EXIT_OK
     body: dict[str, Any] = {"type": "measure-climb", "consent": True}
+    if kind is not None:
+        body["kind"] = kind
     if args.margin is not None:
         body["margin"] = args.margin
     if args.no_speed:
@@ -141,7 +145,8 @@ def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
     for step in record.get("steps") or []:
         label = step["model"] + (f" ({step['form']})" if step["form"] else "")
         took = "" if not step["total_bytes"] else f" ({gib_text(step['total_bytes'], 2)})"
-        print(f"{label} at {step['context']:,}: {step['outcome']}{took}")
+        where = f" at {step['context']:,}" if step["context"] else ""
+        print(f"{label}{where}: {step['outcome']}{took}")
     bound = record.get("upper_bound")
     if bound:
         print(f"upper bound here: {bound['model']}"
@@ -155,9 +160,30 @@ def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
               f"{error.get('message', '')}".rstrip(), file=sys.stderr)
         return EXIT_REFUSED
     print()
-    for line in table_lines(call(connection, "GET", "/v1/measurements")):
+    after = call(connection, "GET", "/v1/measurements")
+    for line in (table_lines(after) if kind is None else other_lines(after, kind)):
         print(line)
     return EXIT_OK
+
+
+def other_lines(view: dict[str, Any], kind: str) -> list[str]:
+    """One kind's rows of this machine's table (CRU-32)."""
+    lines = []
+    for row in view.get("other_rows") or []:
+        if row["kind"] != kind:
+            continue
+        status = row["status"]
+        if row.get("inferred_from"):
+            status += " from " + row["inferred_from"]["model"]
+        measured = row.get("measured") or {}
+        took = (
+            "" if not measured.get("total_bytes")
+            else f", took {gib_text(measured['total_bytes'], 1)}"
+        )
+        need = "" if not row.get("need_bytes") else f"needs {gib_text(row['need_bytes'], 1)}  "
+        lines.append(f"  {row['model']:<34} {need}{status}{took}"
+                     + ("" if row["installed"] else ", not installed"))
+    return lines
 
 
 def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:

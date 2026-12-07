@@ -134,7 +134,7 @@ class TaskCreate(BaseModel):
             "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm",
             "speed", "kind",
         ),
-        "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor"),
+        "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor", "kind"),
     }
     REQUIRED: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),

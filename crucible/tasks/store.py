@@ -388,6 +388,9 @@ class TaskStore:
         from ..client.connection import Connection
 
         assert self._measure_machine is not None
+        if task.request.get("kind") not in (None, "llm"):
+            await self._run_kind_climb(task)
+            return
         kind = self._backend.kind
         machine = self._measure_machine()
         door = measure.HttpDoor(
@@ -522,6 +525,60 @@ class TaskStore:
             )
         except measure.Cancelled:
             raise TaskCancelled(f"task {task.id} was cancelled") from None
+
+    async def _run_kind_climb(self, task: Task) -> None:
+        """Climb one kind of model (CRU-32): its installed voices, image or audio models,
+        ranked by what their manifests say they need, each measured at its two sizes."""
+        from .. import VERSION, measureclimb, measurejobs
+        from ..api.routes.measurements import other_subjects
+        from ..client.connection import Connection
+
+        assert self._measure_machine is not None
+        kind = task.request["kind"]
+        backend = self._backend.kind
+        machine = self._measure_machine()
+        door = measurejobs.JobDoor(
+            Connection(
+                url=f"http://127.0.0.1:{self._config.port}",
+                token=self._config.token or None,
+                name=None,
+                source="loopback",
+            )
+        )
+        ordered = measurejobs.candidates(
+            kind, other_subjects(self._config, self._backend), backend
+        )
+        if not ordered:
+            raise ApiError(409, "nothing_to_measure", f"no {kind} model is installed here")
+        free = machine.free_bytes()
+        margin = task.request.get("margin")
+        margin = measureclimb.DEFAULT_MARGIN if margin is None else float(margin)
+        stages = 0
+
+        def step(text: str) -> None:
+            nonlocal stages
+            stages += 1
+            self._from_thread(task, "step", {"name": text, "index": stages, "total": 0})
+
+        stopped: str | None = None
+        try:
+            steps = await asyncio.to_thread(
+                measurejobs.climb_kind, kind, ordered, machine, door,
+                home=self._config.home, backend=backend, crucible_version=VERSION,
+                margin=margin, free_bytes=free, step=step,
+                cancelled=lambda: task.cancel_requested,
+                cap_bytes=task.request.get("cap_bytes"),
+                free_floor=task.request.get("free_floor"),
+            )
+        except measurejobs.ClimbStopped as exc:
+            steps = exc.steps
+            stopped = "stopped by the person; every result before it is kept"
+        task.result = measureclimb.keep_climb(
+            self._config.home, backend, steps, margin=margin, free_bytes=free,
+            stopped=stopped, kind=kind,
+        )
+        if stopped is not None:
+            raise TaskCancelled(f"task {task.id} was cancelled")
 
     async def _run_measure(self, task: Task) -> None:
         from ..client.connection import Connection
