@@ -170,6 +170,7 @@ class App:
             self.root.destroy()
 
     def show(self) -> None:
+        self.c.check_for_update()
         self.root.deiconify()
         self.root.lift()
         self.root.attributes("-topmost", True)

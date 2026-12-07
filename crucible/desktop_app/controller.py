@@ -114,6 +114,7 @@ class Controller:
         self.watch: TaskWatch | None = None
         self.version = 0
         self.refreshing = False
+        self.update_checked = False
 
     def changed(self) -> None:
         with self.lock:
@@ -191,11 +192,34 @@ class Controller:
             self._read(NEEDS.get(screen, ()))
             # The sidebar's Update now button reads this on every screen; a server too old
             # to answer it simply shows no button (no screen error).
+            self._check_update_once()
             self._read(("update",))
             if screen in ("home", "settings"):
                 self._read_lan()
             self._follow_running_task()
         self.changed()
+
+    def check_for_update(self) -> None:
+        """Ask the server to look for a newer release at the next refresh: the window does
+        this when it opens and when it is shown again, never on a timer (Owen: "check every
+        time the app starts ... i dont want to hit the server constantly")."""
+        with self.lock:
+            self.update_checked = False
+
+    def _check_update_once(self) -> None:
+        with self.lock:
+            if self.update_checked:
+                return
+            self.update_checked = True
+        try:
+            found = self.api.send("POST", "/v1/update/check")
+        except ApiError:
+            return  # an older server, or no network: GET /v1/update still says what it knows
+        if isinstance(found, Mapping):
+            with self.lock:
+                self.docs["update"] = found
+                self.fetched["update"] = self.clock()
+                self.stale.discard("update")
 
     def refresh(self, screen: str) -> None:
         with self.lock:

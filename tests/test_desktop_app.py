@@ -965,3 +965,26 @@ def test_a_real_tk_window_is_withdrawn_by_its_close_button_and_shown_again(monke
         assert root.state() == "normal"
     finally:
         root.destroy()
+
+
+def test_the_window_asks_for_an_update_check_once_when_it_opens_and_again_when_shown() -> None:
+    api = FakeApi({"/v1/update": {"current": "3.1.0", "latest": "3.1.0", "available": False}})
+    api.answers[("POST", "/v1/update/check")] = {"current": "3.1.0", "latest": "3.1.1", "available": True}
+    c = controller(api)
+    c.refresh_now("home")
+    c.refresh_now("home")
+    checks = [s for s in api.sent if s[:2] == ("POST", "/v1/update/check")]
+    assert len(checks) == 1
+    assert c.update_available() == "3.1.1"
+
+    c.check_for_update()
+    c.refresh_now("home")
+    assert len([s for s in api.sent if s[:2] == ("POST", "/v1/update/check")]) == 2
+
+
+def test_a_server_that_cannot_check_still_shows_what_it_knows() -> None:
+    api = FakeApi({"/v1/update": {"current": "3.1.0", "latest": "3.1.0", "available": False}})
+    api.answers[("POST", "/v1/update/check")] = ApiError("not_found", "no such route", 404)
+    c = controller(api)
+    c.refresh_now("home")
+    assert c.update_available() is None
