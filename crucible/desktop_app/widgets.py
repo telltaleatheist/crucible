@@ -10,6 +10,7 @@ from .theme import Palette
 BASE_POINTS = {"darwin": 13, "win32": 10}
 
 INDETERMINATE_MS = 40
+WHEEL_PX = 48  # one mouse-wheel notch, in pixels at 96 dpi
 
 
 class Style:
@@ -125,23 +126,55 @@ class ScrollArea(tk.Frame):
     def __init__(self, parent: tk.Misc, style: Style) -> None:
         bg = style.palette.bg
         super().__init__(parent, bg=bg)
-        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        # yscrollincrement=1: one scroll "unit" is one pixel, so a trackpad scrolls smoothly
+        # and a wheel notch is WHEEL_PX of it.
+        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0, yscrollincrement=1)
+        self.wheel_px = style.px(WHEEL_PX)
         self.inner = tk.Frame(self.canvas, bg=bg)
         self.window = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
         self.canvas.pack(fill="both", expand=True)
         self.inner.bind("<Configure>", lambda _e: self._fit())
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.window, width=e.width))
-        self.bind("<Enter>", lambda _e: self.bind_all("<MouseWheel>", self._wheel))
-        self.bind("<Leave>", lambda _e: self.unbind_all("<MouseWheel>"))
+        self.bind("<Enter>", lambda _e: self._listen(True))
+        self.bind("<Leave>", lambda _e: self._listen(False))
+
+    def _listen(self, on: bool) -> None:
+        # Tk 9 on the Mac sends a trackpad's two-finger scroll as <TouchpadScroll>, not
+        # <MouseWheel>; listening for the wheel alone left the Mac window unscrollable.
+        for sequence, handler in (("<MouseWheel>", self._wheel),
+                                  ("<TouchpadScroll>", self._touchpad)):
+            try:
+                if on:
+                    self.bind_all(sequence, handler)
+                else:
+                    self.unbind_all(sequence)
+            except tk.TclError:
+                pass  # a Tk without that event (8.6 has no <TouchpadScroll>)
 
     def _fit(self) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
+    def _scrollable(self) -> bool:
+        return self.inner.winfo_height() > self.canvas.winfo_height()
+
     def _wheel(self, event: tk.Event) -> None:
-        if self.inner.winfo_height() <= self.canvas.winfo_height():
+        if not self._scrollable() or not event.delta:
             return
-        step = -int(event.delta / 120) if sys.platform == "win32" else -int(event.delta)
+        # Windows and Tk 9 send 120 per notch; Tk 8.6 on the Mac sends small whole steps.
+        notches = event.delta / 120 if abs(event.delta) >= 120 else event.delta
+        step = -round(notches * self.wheel_px)
         self.canvas.yview_scroll(step or (-1 if event.delta > 0 else 1), "units")
+
+    def _touchpad(self, event: tk.Event) -> None:
+        if not self._scrollable():
+            return
+        try:
+            deltas = self.tk.call("tk::PreciseScrollDeltas", event.delta)
+            _dx, dy = (int(v) for v in self.tk.splitlist(deltas))
+        except (tk.TclError, ValueError):
+            return
+        if dy:
+            self.canvas.yview_scroll(-dy, "units")
 
     def top(self) -> float:
         return self.canvas.yview()[0]

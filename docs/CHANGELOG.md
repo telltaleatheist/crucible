@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **The Mac window scrolls with the trackpad again.** Two-finger scrolling did nothing, because the Mac sends it as a different kind of event from a mouse wheel. Wheel scrolling on both machines now moves the same distance per notch.
+
 ## 3.5.2 — 2026-12-07
 
 - **A cancelled measurement no longer leaves its voice, image or music model on the card (CRU-33).** A cancel or refusal after the model loaded, but before its job ran, now sends the kind's unload job. On owens-pc, a cancelled sigma run had left 17.5 GB resident and unclaimed.
