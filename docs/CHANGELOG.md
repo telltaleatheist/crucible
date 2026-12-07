@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.72 — 2026-12-07
+
 - Fixed: the first capped measuring run after a server restart could start its engine without its hard memory cap (`[Errno 16] Device or resource busy`). A process the server had just started was still in the service's own cgroup; it is now moved and the controller set again.
 
 ## 2.0.71 — 2026-12-07
