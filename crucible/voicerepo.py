@@ -750,36 +750,7 @@ def voice_for_pin(pin: Pin) -> VoiceManifest:
             f"(docs/internals/voices.md, \"The repo manifest\") — nothing here is defaulted. "
             f"{footprint_unset(engine)}"
         )
-    return merge(repo, pin, measured_over(home, engine, footprint))
-
-
-def measured_over(home: Any, engine: str, footprint: Any) -> Any:
-    """The engine's footprint with this machine's own measurement in its place where that is
-    larger (CRU-34). owens-mac-studio, 2026-12-07: thirdreich took 16.2 GiB where every Higgs
-    voice there declared 11.3 GiB. Never lower: a measuring run renders one chunk at a time,
-    and the server batches several (owens-pc's 16 in flight held 23.4e9), so a smaller
-    reading is not evidence the declared figure is too high."""
-    from dataclasses import replace
-
-    from .measurejobs import measured_engine_bytes
-
-    try:
-        found = measured_engine_bytes(home, engine)
-    except Exception:  # an unreadable record leaves the config's figure, never a guess
-        return footprint
-    if found is None or found[0] <= footprint.memory_bytes_estimate:
-        return footprint
-    taken, voice = found
-    return replace(
-        footprint,
-        memory_bytes_estimate=taken,
-        estimate_basis="measured",
-        estimate_note=(
-            f"measured on this machine: {voice} took {taken:_} B rendering one chunk at a "
-            f"time (crucible measure --kind tts), more than the config's "
-            f"{footprint.memory_bytes_estimate:_} B; a batch of chunks may take more"
-        ),
-    )
+    return merge(repo, pin, footprint)
 
 
 _REFUSALS_SAID: set[tuple[str, str]] = set()

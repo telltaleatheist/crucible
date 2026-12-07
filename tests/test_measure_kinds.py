@@ -316,27 +316,64 @@ def test_the_shipped_audio_models_name_their_engines() -> None:
     assert yue and stable and yue != stable
 
 
-def test_a_voice_engine_measured_larger_than_declared_is_sized_by_the_measurement(
-    tmp_path: Path,
-) -> None:
-    from crucible.narratorengines import declared_tts_footprints
-    from crucible.voicerepo import measured_over
-
-    declared = declared_tts_footprints("mlx-darwin")[0]
-    assert measured_over(tmp_path, declared.engine, declared) is declared
-    measurejobs.keep(tmp_path, {"kind": "tts", "model": "thirdreich", "backend": "mlx-darwin",
-                                "engine": declared.engine, "total_bytes": 17_400_000_000})
-    sized = measured_over(tmp_path, declared.engine, declared)
-    assert sized.memory_bytes_estimate == 17_400_000_000
-    assert sized.estimate_basis == "measured" and "thirdreich" in sized.estimate_note
-    assert sized.max_num_seqs == declared.max_num_seqs
+# The Mac's figures from 2026-12-07 on 2.0.66: thirdreich took 15.15 GiB short and 16.18 GiB
+# long; every Higgs voice there states 12_133_000_000. The PC's: sigma took 17.3 GiB, every
+# voice states 19_000_000_000.
+MAC_THIRDREICH = int(16.18 * GIB)
 
 
-def test_a_smaller_measurement_never_lowers_a_voice_engine_s_size(tmp_path: Path) -> None:
-    from crucible.narratorengines import declared_tts_footprints
-    from crucible.voicerepo import measured_over
+def _measured_voice(tmp_path: Path, backend: str, model: str, total: int) -> None:
+    from crucible import voices
 
-    declared = declared_tts_footprints("cuda-linux")[0]  # 19e9, a 12-wide batch
-    measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
-                                "engine": declared.engine, "total_bytes": 18_600_000_000})
-    assert measured_over(tmp_path, declared.engine, declared) is declared
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": model, "backend": backend,
+                                "engine": "higgs-v3", "total_bytes": total})
+    voices.use_measured_engine(
+        lambda engine: (measurejobs.measured_engine_bytes(tmp_path, engine) or (None,))[0]
+    )
+
+
+def test_every_mac_voice_is_sized_by_the_measured_one(tmp_path: Path) -> None:
+    from crucible import voices
+    from crucible.voicecatalog import load_all_voices
+
+    packaged = load_all_voices()["higgs-default"]
+    assert packaged.spec("mlx-darwin").memory_bytes_estimate == 12_133_000_000
+    try:
+        _measured_voice(tmp_path, "mlx-darwin", "thirdreich", MAC_THIRDREICH)
+        spec = packaged.spec("mlx-darwin")
+        assert spec.memory_bytes_estimate == MAC_THIRDREICH
+        assert spec.estimate_basis == "measured" and spec.estimate_note is None
+        # the parse rule a measured basis must keep (it broke the pinned voices on 2.0.66)
+        assert spec.to_dict()["estimate_basis"] == "measured"
+    finally:
+        voices.use_measured_engine(None)
+    assert packaged.spec("mlx-darwin").memory_bytes_estimate == 12_133_000_000
+
+
+def test_the_pc_s_smaller_reading_leaves_its_declared_size(tmp_path: Path) -> None:
+    from crucible import voices
+    from crucible.voicecatalog import load_all_voices
+
+    packaged = load_all_voices()["higgs-default"]
+    try:
+        _measured_voice(tmp_path, "cuda-linux", "sigma", int(17.3 * GIB))
+        spec = packaged.spec("cuda-linux")
+        assert spec.memory_bytes_estimate == 19_000_000_000
+        assert spec.estimate_basis == "declared"
+    finally:
+        voices.use_measured_engine(None)
+
+
+def test_the_fit_reads_the_measured_size(tmp_path: Path) -> None:
+    from crucible import voices
+    from crucible.ttsplan import load_plan
+    from crucible.voicecatalog import load_all_voices
+
+    packaged = load_all_voices()["higgs-default"]
+    try:
+        _measured_voice(tmp_path, "mlx-darwin", "thirdreich", MAC_THIRDREICH)
+        plan = load_plan(packaged, packaged.spec("mlx-darwin"), "mlx-darwin",
+                         total_bytes=64 * GIB, desktop_allowance_bytes=4 * GIB)
+        assert plan.need_bytes == MAC_THIRDREICH
+    finally:
+        voices.use_measured_engine(None)

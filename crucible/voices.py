@@ -4,7 +4,7 @@ import os
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Callable
 
 import tomli_w
 
@@ -299,6 +299,36 @@ class Take:
         }
 
 
+# This machine's own measured size for a voice engine (CRU-34; crucible/measurejobs.py
+# measured_engine_bytes): given an engine, the most one of its voices was measured to take
+# here, or None. Registered by the server (`use_measured_engine`). Where it is larger than what
+# the voice states, the voice is sized by it everywhere it is read as a spec: its /v1/voices
+# row, the fit check and the climb's ranking. owens-mac-studio, 2026-12-07: thirdreich took
+# 16.18 GiB where every Higgs voice there declared 11.3 GiB. Never lower: a measuring run
+# renders one chunk at a time and the server batches several.
+_MEASURED_ENGINE: "Callable[[str], int | None] | None" = None
+
+
+def use_measured_engine(reader: "Callable[[str], int | None] | None") -> None:
+    global _MEASURED_ENGINE
+    _MEASURED_ENGINE = reader
+
+
+def _measured_here(spec: "VoiceBackendSpec", engine: str) -> "VoiceBackendSpec":
+    if _MEASURED_ENGINE is None:
+        return spec
+    try:
+        taken = _MEASURED_ENGINE(engine)
+    except Exception:  # an unreadable record leaves the stated figure, never a guess
+        return spec
+    if taken is None or taken <= spec.memory_bytes_estimate:
+        return spec
+    # A measured basis carries no estimate_note (parse_document's rule): the reading is
+    # this machine's own, and `crucible measure --kind tts` says which voice and when.
+    return replace(spec, memory_bytes_estimate=taken, estimate_basis="measured",
+                   estimate_note=None)
+
+
 @dataclass(frozen=True)
 class VoiceManifest:
     id: str
@@ -345,7 +375,7 @@ class VoiceManifest:
                 f"voice {self.id!r} has no {backend_kind} block; {self.path.name} "
                 f"declares {sorted(self.backends)}"
             )
-        return found
+        return _measured_here(found, self.narrator_engine)
 
     def take(self, index: int) -> Take:
         if index < 0:

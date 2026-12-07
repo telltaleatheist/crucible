@@ -21,6 +21,7 @@ from .. import (
     catalog,
     manifests,
     measure,
+    measurejobs,
     pagecache,
     procmemory,
     relays,
@@ -29,6 +30,7 @@ from .. import (
 )
 from .. import peer as peer_module
 from .. import settings as settings_module
+from .. import voices as voice_manifests
 from ..backend import Backend
 from ..capabilitystore import decide_for, write_capability
 from ..config import AUTH_NONE, Config, load_config, rewrite_retired
@@ -605,6 +607,10 @@ def create_app(config: Config, backend: Backend) -> FastAPI:
     manifests.use_host(config, backend)
     manifests.use_measured_terms(
         lambda model, kind, form, terms: measure.terms_for(config.home, model, kind, form, terms)
+    )
+    # A voice engine measured on this machine at more than its voices state (CRU-34).
+    voice_manifests.use_measured_engine(
+        lambda engine: (measurejobs.measured_engine_bytes(config.home, engine) or (None,))[0]
     )
     residency = Residency(config)
     keeper = RegistryKeeper(config, backend, residency)

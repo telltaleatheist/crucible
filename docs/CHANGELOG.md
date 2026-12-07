@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- Fixed: a voice measured on a machine at more than its voices state now reaches `GET /v1/voices` and the fit check for every voice of its engine, packaged and pinned alike. On 2.0.66 the measured size was added in a way that the pinned voices' own check refused (a measured basis carries no estimate note), so those voices dropped out of `/v1/voices`. The packaged ones never saw the measured size at all.
+
 ## 2.0.66 — 2026-12-07
 
 - **A voice is sized by what it was measured to take on this machine, when that is more than the config says (CRU-34).** On owens-mac-studio a Higgs voice took 16.2 GiB, where the config declared 11.3 GiB for every one. Once a voice of an engine has been measured here (`crucible measure --kind tts`), every voice of that engine is sized by that reading: its card, the fit check and the climb's ranking. The basis says `measured` and the note names the voice. A smaller reading never lowers the figure, because a measuring run renders one chunk at a time and the server batches several.
