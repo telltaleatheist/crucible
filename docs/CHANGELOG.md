@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.74 — 2026-12-07
+
 - The measuring watchdog stops an engine that the kernel has held above its memory cap for 3 s. On owens-pc, vLLM sat throttled at a 3 GiB cap for two and a half minutes while its own count stayed under the watchdog's cap. Cache being reclaimed never keeps an engine above its cap, so a large model's load is not stopped for it.
 
 ## 2.0.73 — 2026-12-07
