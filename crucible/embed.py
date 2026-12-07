@@ -30,7 +30,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from . import hosttools, jobenv
-from .backend import CUDA_LINUX
+from .backend import CUDA_LINUX, MLX_DARWIN
 from .decide_items import EngineCall
 from .engines.items_forward import EMBED_INPUT_TOO_LONG, ITEMS_PATH
 from .errors import ApiError
@@ -180,10 +180,16 @@ class EmbedResponse(_Strict):
 
 def engine_build(engine: str, backend_kind: str) -> str:
     """The build of the engine that runs here, as this Crucible installs it: the
-    llama-server binary Crucible pins on cuda-linux (hosttools.LLAMA_SERVER_BUILDS), the
-    ggml-org release on llama-windows, the llm env's pins for mlx-lm and vLLM."""
+    llama-server binary Crucible pins on cuda-linux and mlx-darwin (hosttools.
+    LLAMA_SERVER_BUILDS: the CUDA build, and the Metal build on a Mac), the ggml-org release
+    on llama-windows, the llm env's pins for mlx-lm and vLLM.
+
+    CRU-29: a Mac's llama-server was named by the Windows release (`llama-server-b13002`)
+    where it runs the Metal build (`b13002-metal`). No Mac vector carried it: the Mac's
+    embedding and reranking models run on mlx-lm (crucible/models/qwen3-embedding-8b.toml,
+    qwen3-reranker-8b.toml), so no stored fingerprint changes."""
     if engine == "llama-server":
-        if backend_kind == CUDA_LINUX:
+        if backend_kind in (CUDA_LINUX, MLX_DARWIN):
             build = hosttools.llama_server_build()
             if build is None:
                 raise ApiError(

@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- A Mac's llama-server is named in embedding and rerank fingerprints by its Metal build (`llama-server-b13002-metal`). Before, it was named by the Windows release (CRU-29). No stored vector changes: a Mac embeds and reranks on mlx-lm, and the PC and Windows names are unchanged.
+
 ## 2.0.69 — 2026-12-07
 
 - A Mac now says whether its server is the one launchd runs: launchd marks its agent's server with `XPC_SERVICE_NAME=com.crucible.serve`. So `crucible doctor` and an upgrade find a server started outside the agent on a Mac too.

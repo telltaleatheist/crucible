@@ -749,3 +749,17 @@ def test_a_reranker_on_an_engine_that_scores_chat_turns_only_is_refused() -> Non
 def test_a_refusal_about_a_group_names_the_document() -> None:
     error = rerank.by_document(ApiError(400, "item_prompt_too_long", "too long", {"group": 3}))
     assert error.details["document"] == 3 and error.message.startswith("document 3:")
+
+
+def test_a_mac_s_llama_server_is_named_by_its_metal_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CRU-29: it was named by the Windows release.
+    monkeypatch.setattr(embed.hosttools, "host_platform", lambda: "darwin-arm64")
+    assert embed.engine_build("llama-server", "mlx-darwin") == "llama-server-b13002-metal"
+    assert embed.engine_build("llama-server", "llama-windows") == (
+        f"llama-server-{embed.LLAMA_CPP_RELEASE}"
+    )
+    # and no Mac vector was ever written through it: the Mac embeds and reranks on mlx-lm
+    for model in (EMBED, "qwen3-reranker-8b"):
+        assert load_manifest(model).spec("mlx-darwin").engine == "mlx-lm"
