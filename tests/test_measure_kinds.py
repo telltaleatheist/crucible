@@ -201,6 +201,7 @@ def test_smaller_models_of_the_kind_are_inferred_from_the_largest_that_fit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: NEEDS.get(model))
+    monkeypatch.setattr(measurejobs, "engine_of", lambda kind, model, backend: kind + "-engine")
     measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
                                 "total_bytes": 19 * GIB, "date": "2026-12-07"})
     rows = {row["model"]: row for row in measurejobs.table(
@@ -280,8 +281,62 @@ def test_a_model_stating_the_same_need_as_one_that_fit_is_inferred(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: 19 * GIB)
+    monkeypatch.setattr(measurejobs, "engine_of", lambda kind, model, backend: "higgs-v3")
     measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
                                 "total_bytes": 18 * GIB, "date": "2026-12-07"})
     rows = measurejobs.table(tmp_path, [("tts", "sigma", True), ("tts", "mistborn", True)],
                              "cuda-linux")
     assert rows[1]["status"] == "fits (inferred)"
+
+
+# ---- inference within an engine, and a voice's measured size (CRU-34) ------------------------
+
+
+def test_inference_stays_within_one_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    needs = {"stable-audio-3-medium": 6 * GIB, "yue2-3b": 5 * GIB}
+    engines = {"stable-audio-3-medium": "stable-audio", "yue2-3b": "yue2"}
+    monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: needs[model])
+    monkeypatch.setattr(measurejobs, "engine_of", lambda kind, model, backend: engines[model])
+    measurejobs.keep(tmp_path, {"kind": "audio", "model": "stable-audio-3-medium",
+                                "backend": "mlx-darwin", "total_bytes": 13 * GIB,
+                                "date": "2026-12-07"})
+    rows = {row["model"]: row for row in measurejobs.table(
+        tmp_path, [("audio", "stable-audio-3-medium", True), ("audio", "yue2-3b", True)],
+        "mlx-darwin",
+    )}
+    assert rows["yue2-3b"]["status"] == "untested"
+    assert rows["stable-audio-3-medium"]["engine"] == "stable-audio"
+
+
+def test_the_shipped_audio_models_name_their_engines() -> None:
+    yue = measurejobs.engine_of("audio", "yue2-3b", "cuda-linux")
+    stable = measurejobs.engine_of("audio", "stable-audio-3-medium", "cuda-linux")
+    assert yue and stable and yue != stable
+
+
+def test_a_voice_engine_measured_larger_than_declared_is_sized_by_the_measurement(
+    tmp_path: Path,
+) -> None:
+    from crucible.narratorengines import declared_tts_footprints
+    from crucible.voicerepo import measured_over
+
+    declared = declared_tts_footprints("mlx-darwin")[0]
+    assert measured_over(tmp_path, declared.engine, declared) is declared
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": "thirdreich", "backend": "mlx-darwin",
+                                "engine": declared.engine, "total_bytes": 17_400_000_000})
+    sized = measured_over(tmp_path, declared.engine, declared)
+    assert sized.memory_bytes_estimate == 17_400_000_000
+    assert sized.estimate_basis == "measured" and "thirdreich" in sized.estimate_note
+    assert sized.max_num_seqs == declared.max_num_seqs
+
+
+def test_a_smaller_measurement_never_lowers_a_voice_engine_s_size(tmp_path: Path) -> None:
+    from crucible.narratorengines import declared_tts_footprints
+    from crucible.voicerepo import measured_over
+
+    declared = declared_tts_footprints("cuda-linux")[0]  # 19e9, a 12-wide batch
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
+                                "engine": declared.engine, "total_bytes": 18_600_000_000})
+    assert measured_over(tmp_path, declared.engine, declared) is declared

@@ -360,6 +360,7 @@ def run(
     peak = max((p.get("card_bytes") or p.get("host_bytes") or 0 for p in taken), default=None)
     record = {
         "kind": kind, "model": model, "backend": backend, "form": None,
+        "engine": engine_of(kind, model, backend),
         "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
         "measured_at": now.isoformat(), "crucible_version": crucible_version,
         "os": identity.get("os"), "driver": identity.get("driver"),
@@ -382,6 +383,22 @@ def key(kind: str, model: str, backend: str) -> str:
     return f"{kind}:{model}|{backend}|"
 
 
+def measured_engine_bytes(home: Path, engine: str) -> tuple[int, str] | None:
+    """The most a voice served by `engine` was measured to take on this machine, and which
+    voice, from measurements.json; None when none was. Stale figures count: a newer build
+    is usually no bigger (CRU-24)."""
+    best: tuple[int, str] | None = None
+    for row in measure._kept_rows(home).values():
+        if (
+            not isinstance(row, dict) or row.get("kind") != KIND_TTS
+            or row.get("engine") != engine or not row.get("total_bytes")
+        ):
+            continue
+        if best is None or row["total_bytes"] > best[0]:
+            best = (int(row["total_bytes"]), str(row["model"]))
+    return best
+
+
 def keep(home: Path, record: dict[str, Any]) -> None:
     with measure._LOCK:
         document = measure._read_all(home)
@@ -398,6 +415,31 @@ def read(home: Path, kind: str, model: str, backend: str) -> dict[str, Any] | No
         with measure._LOCK:
             return measure._read_all(home).get(key(kind, model, backend))
     except (OSError, ValueError):
+        return None
+
+
+def engine_of(kind: str, model: str, backend: str) -> str | None:
+    """The engine that serves the model on this backend (a voice's narrator engine, an image
+    or audio block's `engine`); None where no manifest says. Inference stays within it
+    (CRU-34): Stable Audio fitting says nothing about YuE2."""
+    try:
+        if kind == KIND_TTS:
+            from .voicecatalog import load_all_voices
+
+            voice = load_all_voices().get(model)
+            return None if voice is None else str(voice.narrator_engine)
+        if kind == KIND_IMAGE:
+            from .imagemodels import load_image_manifest
+
+            manifest: Any = load_image_manifest(model)
+        else:
+            from .audiomodels import load_audio_manifest
+
+            manifest = load_audio_manifest(model)
+        if not manifest.supports(backend):
+            return None
+        return str(manifest.spec(backend).engine)
+    except Exception:  # a manifest that does not read names no engine, never a guess
         return None
 
 
@@ -450,6 +492,7 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
         found = read(home, kind, model, backend)
         rows.append({
             "kind": kind, "model": model, "installed": installed,
+            "engine": engine_of(kind, model, backend),
             "need_bytes": need_bytes(kind, model, backend),
             "inferred_from": None,
             "status": "untested" if found is None else (
@@ -466,8 +509,11 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
                 "stopped": found.get("stopped"),
             },
         })
-    for kind in {row["kind"] for row in rows}:
-        fits = [row for row in rows if row["kind"] == kind and row["status"] == "fits"]
+    # Within one kind AND one engine (CRU-34): on the Mac, YuE2 was inferred from Stable
+    # Audio, two engines with different memory curves.
+    for kind, engine in {(row["kind"], row["engine"]) for row in rows if row["engine"]}:
+        fits = [row for row in rows if (row["kind"], row["engine"]) == (kind, engine)
+                and row["status"] == "fits"]
         if not fits:
             continue
         best = max(fits, key=lambda row: (row["need_bytes"] or 0, row["measured"]["total_bytes"]))
@@ -477,7 +523,7 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
         threshold = max(best["need_bytes"] or 0, best["measured"]["total_bytes"])
         for row in rows:
             if (
-                row["kind"] == kind and row["status"] == "untested"
+                (row["kind"], row["engine"]) == (kind, engine) and row["status"] == "untested"
                 and row["need_bytes"] is not None
                 and row["need_bytes"] <= threshold
             ):
