@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -101,11 +102,36 @@ def test_a_pc_runs_the_windows_install_hidden_outside_the_service(tmp_path: Path
     assert command[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
     assert "Start-Process -WindowStyle Hidden" in command[4]
     assert "'-Release','2.0.78'" in command[4] and "install-output.log" in command[4]
+    # CRU-46: through the window helper, copied beside the log, which runs install.ps1.
+    assert "update-window.ps1" in command[4] and "'-Installer'" in command[4]
+    assert (tmp_path / "update-window.ps1").read_bytes() == (
+        selfupdate.HELPERS / "update-window.ps1").read_bytes()
 
 
-def test_a_mac_runs_install_sh_for_the_release(tmp_path: Path) -> None:
+def test_a_mac_runs_install_sh_for_the_release_between_two_notifications(tmp_path: Path) -> None:
     assert selfupdate.installer_command(tmp_path, "2.0.78", tmp_path / "install.sh", wsl=False) == [
-        "sh", str(tmp_path / "install.sh"), "--release", "2.0.78"]
+        "sh", str(tmp_path / "update-notify.sh"), str(tmp_path / "install.sh"), "2.0.78",
+        str(tmp_path / "update-lock.json")]
+    assert (tmp_path / "update-notify.sh").is_file()
+
+
+def test_the_mac_helper_runs_the_install_holds_the_lock_and_passes_its_code(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    if shutil.which("sh") is None or sys.platform == "win32":
+        pytest.skip("runs the Mac helper with a POSIX sh")
+    seen = tmp_path / "seen.txt"
+    install = tmp_path / "install.sh"
+    lock = tmp_path / "update" / "update-lock.json"
+    install.write_text(f'[ -f "{lock}" ] && echo locked > "{seen}"; '
+                       f'echo "$@" >> "{seen}"; exit 3\n', encoding="utf-8")
+    command = selfupdate.installer_command(tmp_path, "9.9.9", install, wsl=False)
+    command[-1] = str(lock)
+    done = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 3
+    assert seen.read_text().split() == ["locked", "--release", "9.9.9"]
+    assert not lock.exists()
 
 
 def test_nothing_installs_without_a_newer_release(tmp_path: Path) -> None:

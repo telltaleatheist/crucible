@@ -347,6 +347,8 @@ class App:
         self.scroll.restore(top)
 
     def poll(self) -> None:
+        if self.c.check_updated():
+            self.show()  # the person pressed Update now: the window says it is done (CRU-46)
         if (self.c.update_available(), self.c.update_pending()) != getattr(
                 self, "update_shown", None):
             self.draw_sidebar()
@@ -395,6 +397,7 @@ def run(home: Path, instance: Instance, root: Any = None) -> int:
     root = root if root is not None else make_root()
     asker = Asker()
     controller = Controller(LocalApi(), LocalHost(home), asker, choose=asker.choose)
+    controller.app_home = home
     app = App(root, controller, asker, home)
     instance.serve(app.heard.put)
     app.start()

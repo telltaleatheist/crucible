@@ -14,6 +14,12 @@ notes.
   - **Release lists:** they ask for 10 releases and are sent with their ETag, so an unchanged list is answered 304 from the kept copy. A check names the newest release it skipped, and why (`skipped`).
   - **Crucible:** it checks for updates at start and when asked, and no longer every six hours (Owen: "check at every start and when asked, never on a timer"). It clears old downloads at start. An update whose release is the version now running reads as finished, whatever its log says.
   - **Publishing the catalog:** it copies to a temporary name and moves the file into place, and its read-back waits up to 90 s, failing with a plain sentence rather than a traceback.
+- **Crucible now shows that it is updating, and says so when it is done (CRU-46).** Owen, 2026-12-07: "can we give the user a progress bar or some other indication that its doing something".
+  - **PC:** a small window says "Updating Crucible to X. It reopens by itself." with a moving bar, from the click until the new version answers. A failed install shows its reason in that window.
+  - **Mac:** a notification when the update starts and another when it ends.
+  - **Opening Crucible mid-update:** the window says "Crucible is updating to X and reopens by itself" instead of starting.
+  - **After an update the person pressed:** the window comes to the front once with "Crucible is updated to X" and what's new. Nothing comes forward when nobody pressed anything.
+  - **The release cut:** it removes the sdist's staging folder that Windows sometimes left in the repo root, which made the next cut refuse a dirty tree.
 
 ## 3.5.4 — 2026-12-07
 

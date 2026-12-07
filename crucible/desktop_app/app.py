@@ -28,11 +28,48 @@ def say(message: str) -> None:
         print(f"crucible: {message}", file=sys.stderr)
 
 
+def show_updating(home: Path) -> int:
+    """Crucible is updating (CRU-46): say so in a small window until the update ends, instead
+    of starting anything. Without Tk, say it on stderr."""
+    from . import updatenotes
+
+    found = updatenotes.updating(home)
+    if found is None:
+        return 0
+    words = updatenotes.updating_words(found)
+    try:
+        import tkinter as tk
+    except ImportError:
+        say(words)
+        return 0
+    root = tk.Tk()
+    root.title("Crucible")
+    root.resizable(False, False)
+    tk.Label(root, text=words, padx=24, pady=18, wraplength=360, justify="left").pack()
+    tk.Button(root, text="OK", width=10, command=root.destroy).pack(pady=(0, 16))
+
+    def watch() -> None:
+        if updatenotes.updating(home) is None:
+            root.destroy()
+            return
+        root.after(1000, watch)
+
+    root.after(1000, watch)
+    root.mainloop()
+    return 0
+
+
 def launch(home: Path) -> int:
+    from . import updatenotes
+
     instance = Instance(home)
     if not instance.claim():
         signal(home, FOCUS)
         return 0
+    if updatenotes.updating(home) is not None:
+        # Opened while Crucible is updating: it says so and starts nothing (CRU-46).
+        instance.close()
+        return show_updating(home)
     try:
         try:
             from .window import run

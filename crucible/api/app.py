@@ -438,7 +438,9 @@ def _attach_queue_pump(app: FastAPI, ctx: AppContext) -> None:
     # Whether a newer Crucible is out (CRU-37); checked in the background from start.
     from .. import selfupdate
 
-    app.state.selfupdate = selfupdate.SelfUpdate(app.state.config.home)
+    app.state.selfupdate = selfupdate.SelfUpdate(
+        app.state.config.home, port=app.state.config.port
+    )
 
 
 def _proxy_client() -> httpx.AsyncClient:

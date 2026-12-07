@@ -81,9 +81,10 @@ class SelfUpdate:
         self, home: Path, *, version: str = VERSION,
         checkout: bool | None = None, sources: tuple[str, ...] | None = None,
         fetch: Callable[..., Any] = updatekit.fetch, check: Callable[..., Any] = updatekit.check,
-        platform: tuple[str, str] | None = None,
+        platform: tuple[str, str] | None = None, port: int = 7100,
     ) -> None:
         self.home = Path(home)
+        self.port = port
         self.version = version
         self.checkout = from_checkout() if checkout is None else checkout
         self._sources = sources
@@ -189,27 +190,48 @@ def _wslpath(path: Path) -> str:
     return done.stdout.strip()
 
 
+HELPERS = Path(__file__).resolve().parent / "updatehelper"
+WINDOW_HELPER = "update-window.ps1"
+NOTIFY_HELPER = "update-notify.sh"
+LOCK_NAME = "update-lock.json"
+
+
+def _helper(state_dir: Path, name: str) -> Path:
+    """The helper copied beside the update log: the installed package is replaced while it
+    runs, the state folder is not."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    copy = state_dir / name
+    copy.write_bytes((HELPERS / name).read_bytes())
+    return copy
+
+
 def installer_command(state_dir: Path, version: str, file: Path, *,
-                      wsl: bool | None = None, winpath: Callable[[Path], str] = _wslpath) -> list[str]:
-    """How this machine installs `file` (the release's own installer):
-    - a PC (this server in WSL): the Windows host's install.ps1, which updates the host and
-      then WSL, started as a hidden Windows process so it is outside the service it restarts
-      (a process in crucible.service's cgroup would be stopped with it); its output goes to
-      install-output.log beside the update log;
-    - a Mac (and Linux): install.sh, run by updatekit's detached runner, in a session of its
-      own so the service manager's restart does not take it."""
+                      wsl: bool | None = None, winpath: Callable[[Path], str] = _wslpath,
+                      port: int = 7100) -> list[str]:
+    """How this machine installs `file` (the release's own installer), through a helper that
+    shows the person it is updating (CRU-46):
+    - a PC (this server in WSL): update-window.ps1, started as a hidden Windows process so it
+      is outside the service it restarts (a process in crucible.service's cgroup would be
+      stopped with it). It runs the Windows host's install.ps1 hidden (which updates the host
+      and then WSL; its output goes to install-output.log beside the update log) and shows
+      "Updating Crucible to X" until the new version answers on `port`;
+    - a Mac (and Linux): update-notify.sh, run by updatekit's detached runner in a session of
+      its own, which runs install.sh between two notifications."""
     if wsl if wsl is not None else in_wsl():
+        helper = winpath(_helper(state_dir, WINDOW_HELPER))
         script, log = winpath(file), winpath(state_dir / INSTALL_OUTPUT)
         quoted = [f"'{part}'" for part in (
-            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Release", version)]
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper, "-Installer", script,
+            "-Release", version, "-Log", log, "-Port", str(port))]
         return [
             "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP "
             "-FilePath powershell.exe -ArgumentList "
-            f"@({','.join(quoted)}) -RedirectStandardOutput '{log}' "
-            f"-RedirectStandardError '{log}.err'",
+            f"@({','.join(quoted)}) -RedirectStandardOutput '{log}.window' "
+            f"-RedirectStandardError '{log}.window.err'",
         ]
-    return ["sh", str(file), "--release", version]
+    helper = _helper(state_dir, NOTIFY_HELPER)
+    return ["sh", str(helper), str(file), version, str(state_dir / LOCK_NAME)]
 
 
 def _tail(path: Path) -> str:
@@ -250,7 +272,8 @@ def start_install(updater_state: "SelfUpdate") -> dict[str, Any]:
     state_dir = updater_state.state_dir
 
     def command(release: updatekit.Release, file: Path) -> list[str]:
-        return installer_command(state_dir, release.version, file)
+        return installer_command(state_dir, release.version, file,
+                                 port=getattr(updater_state, "port", 7100))
 
     hooks = updatekit.Hooks(installer_command=command)
     return updatekit.Updater(state_dir, hooks).install(found)

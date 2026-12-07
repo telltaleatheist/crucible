@@ -8,3 +8,7 @@ dist/
 .pytest_cache/
 build/
 packs/
+
+# The sdist staging folder, when Windows keeps one of its files open past setuptools cleanup
+# (CRU-46); release.sh removes it after the build.
+/crucible-[0-9]*/

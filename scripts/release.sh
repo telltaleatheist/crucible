@@ -86,6 +86,13 @@ mkdir -p "$OUT"
 echo "release: building the python sdist and wheel"
 python -m build --outdir "$OUT" >"$OUT/python-build.log" 2>&1 \
   || { cat "$OUT/python-build.log" >&2; fail "python -m build failed"; }
+# setuptools stages the sdist in ./crucible-<version>/ and removes it, but on Windows a file
+# held open by a scanner can survive the removal (tests/test_host_app_split.py, after 3.3.2
+# and 3.5.3), and the next cut then refuses a dirty tree (CRU-46). Remove what is left.
+if [ -d "$REPO/crucible-$VERSION" ]; then
+  rm -rf "$REPO/crucible-$VERSION" \
+    || echo "release: could not remove the sdist's staging folder crucible-$VERSION/; git ignores it" >&2
+fi
 
 echo "release: building the sdk"
 ( cd sdk/ts && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null )

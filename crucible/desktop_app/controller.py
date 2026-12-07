@@ -9,7 +9,7 @@ from typing import Any, Callable, Mapping
 
 from .. import clock as wall_clock
 from ..errors import CrucibleError
-from . import screens
+from . import screens, updatenotes
 from .api import ApiError, quoted
 from .host import Ask
 from .progress import TaskWatch
@@ -151,6 +151,9 @@ class Controller:
         self.version = 0
         self.refreshing = False
         self.update_checked = False
+        # The window's home (CRU-46): where a pressed update is noted for the window after it.
+        self.app_home: Any = None
+        self.updated_checked: Any = None
 
     def changed(self) -> None:
         with self.lock:
@@ -456,6 +459,8 @@ class Controller:
         def work() -> None:
             if not self.ask(question):
                 return
+            if self.app_home is not None:
+                updatenotes.note_asked(self.app_home, latest, changes)
             try:
                 self.api.send("POST", "/v1/update/install")
             except ApiError as exc:
@@ -481,6 +486,34 @@ class Controller:
                 f"Updating to {latest}. Crucible restarts when the install is done."
             )
         self.act("update", work)
+
+    def check_updated(self) -> bool:
+        """When the server's version is first read, and whenever it changes (CRU-46): if the
+        person pressed Update now and the server now runs that release, say so, with what's
+        new. True when it is said (the window then comes to the front); nothing is said when
+        nobody pressed anything."""
+        if self.app_home is None:
+            return False
+        found = self.doc("update")
+        if not isinstance(found, Mapping) or not found.get("current"):
+            return False
+        # Read again whenever the version the server runs changes: a window that stayed open
+        # through the update hears the new version on a later read.
+        if found["current"] == self.updated_checked:
+            return False
+        self.updated_checked = found["current"]
+        took = updatenotes.take_updated(self.app_home, str(found["current"]))
+        if took is None:
+            return False
+        release, changes = took
+        question = screens.Question(
+            title=f"Crucible is updated to {release}",
+            lines=("What's new:",) if changes else (),
+            bullets=tuple(changes),
+            yes="OK", no="",
+        )
+        self.run(lambda: self.ask(question))
+        return True
 
     def cancel_pending_update(self, latest: str) -> None:
         """The update waiting for the work (CRU-45): asked first, then let go."""
