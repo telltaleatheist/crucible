@@ -1,5 +1,16 @@
-"""A hard memory cap for a measuring run's engine (CRU-26): a cgroup v2 `memory.max` on Linux
-(WSL included), a Job Object memory limit on Windows.
+"""A memory cap for a measuring run's engine: a cgroup v2 `memory.high` on Linux (WSL
+included, CRU-41), a Job Object memory limit on Windows (CRU-26).
+
+Owen, 2026-12-07: "the ultimate goal, of course, is to figure out how to measure without
+wedging. i know the risk is having to reboot, thats fine, but i want to find a way to measure
+without that risk ultimately". A wedge comes from a SIGKILL of a process holding a CUDA
+context, and a cgroup's `memory.max` ends in the kernel's out-of-memory kill, which is one
+(owens-pc, 2026-12-07: a 3 GiB `memory.max` OOM-killed vLLM's API server). So the cap is
+`memory.high` at the watchdog's cap: past it the kernel reclaims cache, then throttles the
+engine, and never kills. The throttle gives the watchdog time to see the engine over its cap
+and SIGTERM it; when a guard trips, the cap is lifted (`relax`) so the engine's own shutdown
+is not throttled. `memory.max` stays unset, and swap is 0, so pressure shows as throttling the
+watchdog reads and not as paging.
 
 Owen, 2026-12-06: "installing wsl requires admin access anyway, right? if the user cant
 install wsl because they dont have admin access then theyll have to use it on windows and well
@@ -20,10 +31,7 @@ Windows. The engine is put in a Job Object with JOB_OBJECT_LIMIT_JOB_MEMORY as s
 spawned; the processes it starts are in the job with it. It needs no admin. The system refuses
 an allocation past the limit, so the engine fails its load instead of being killed.
 
-The cap sits ABOVE the watchdog's (crucible/measure.py default_guards), so the watchdog's
-SIGTERM comes first and the kernel's kill only stops what the watchdog could not. A cgroup's
-out-of-memory kill is a SIGKILL, and a SIGKILL of a CUDA process under WSL has not yet been
-shown not to wedge the VM: until it has, the cap is the second layer, never the first.
+History: CRU-26 put `memory.max` 1 GiB above the watchdog's cap; CRU-41 replaced it.
 """
 from __future__ import annotations
 
@@ -37,15 +45,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .memorybudget import GIB
-
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SERVER_LEAF = "server"
 ENGINE_PREFIX = "engine-"
 
-# How far above the watchdog's cap the hard cap sits: room for the watchdog to read the
-# engine over its cap, send SIGTERM and see it end (reads every 250 ms).
-ABOVE_WATCHDOG_BYTES = 1 * GIB
 
 _ARMED: "int | None" = None
 _LOCK = threading.Lock()
@@ -83,10 +86,13 @@ class Armed:
 
 
 def hard_cap_for(watchdog_cap_bytes: int | None, host_total_bytes: int) -> int | None:
-    """The hard cap that goes with a watchdog cap: above it, below the machine's total."""
+    """The engine's cap that goes with a watchdog cap: the same figure, at most the
+    machine's total. On Linux it is `memory.high`, a throttle and never a kill (CRU-41), so it
+    sits at the watchdog's cap, not above it; on Windows the Job Object refuses allocations
+    past it, which ends the load and never kills either."""
     if watchdog_cap_bytes is None:
         return None
-    return min(watchdog_cap_bytes + ABOVE_WATCHDOG_BYTES, host_total_bytes)
+    return min(watchdog_cap_bytes, host_total_bytes)
 
 
 # ---- Linux: cgroup v2, delegated to the service -----------------------------------------------
@@ -216,20 +222,40 @@ class LinuxCap:
 
 def linux_cap(name: str, limit_bytes: int, root: Path = CGROUP_ROOT,
               own: str | None = None) -> LinuxCap | None:
-    """A cgroup under the service for one engine, limited to `limit_bytes` with no swap, or
-    None where the service's cgroup is not delegated."""
+    """A cgroup under the service for one engine, throttled past `limit_bytes`
+    (`memory.high`) with no swap and no `memory.max`, or None where the service's cgroup is
+    not delegated."""
     service = service_cgroup(root, own)
     if service is None:
         return None
     prepare(service)
     directory = service / f"{ENGINE_PREFIX}{name}"
     directory.mkdir(exist_ok=True)
-    _write(directory / "memory.max", str(int(limit_bytes)))
+    _write(directory / "memory.high", str(int(limit_bytes)))
+    # No hard limit: a hard limit ends in an out-of-memory kill, a SIGKILL (CRU-41).
+    _write(directory / "memory.max", "max")
     if (directory / "memory.swap.max").exists():
         # Over the cap the engine is stopped, not paged: paging is what the guards exist to
         # prevent (CRU-21).
         _write(directory / "memory.swap.max", "0")
     return LinuxCap(directory, int(limit_bytes))
+
+
+def relax(root: Path = CGROUP_ROOT, own: str | None = None) -> list[Path]:
+    """Lift the throttle on every engine cgroup under the service (`memory.high` to max), so
+    an engine the watchdog is stopping is not slowed in its own shutdown (CRU-41). Returns
+    the cgroups it lifted."""
+    service = service_cgroup(root, own)
+    if service is None:
+        return []
+    lifted = []
+    for directory in sorted(service.glob(f"{ENGINE_PREFIX}*")):
+        try:
+            _write(directory / "memory.high", "max")
+            lifted.append(directory)
+        except OSError:
+            continue
+    return lifted
 
 
 # ---- Windows: a Job Object ---------------------------------------------------------------------

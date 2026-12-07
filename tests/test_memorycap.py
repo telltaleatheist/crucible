@@ -42,7 +42,8 @@ def test_the_engine_gets_its_own_capped_child_with_no_swap(tmp_path: Path) -> No
     assert cap is not None
     assert (service / "server").is_dir()
     assert (service / "cgroup.subtree_control").read_text() == "+memory"
-    assert (cap.directory / "memory.max").read_text() == str(14 * GIB)
+    assert (cap.directory / "memory.high").read_text() == str(14 * GIB)
+    assert (cap.directory / "memory.max").read_text() == "max"  # never a kill (CRU-41)
     assert cap.directory.name == "engine-llama-server"
     command = cap.command(["llama-server", "-m", "x.gguf"])
     assert command[:3] == ["/bin/sh", "-c", 'echo $$ > "$0/cgroup.procs" && exec "$@"']
@@ -50,9 +51,9 @@ def test_the_engine_gets_its_own_capped_child_with_no_swap(tmp_path: Path) -> No
     cap.release()  # a real cgroup directory goes; this fake one keeps its files, and stays
 
 
-def test_the_hard_cap_sits_above_the_watchdog_s_and_under_the_total() -> None:
-    assert memorycap.hard_cap_for(12 * GIB, 17 * GIB) == 13 * GIB
-    assert memorycap.hard_cap_for(16.5 * GIB, 17 * GIB) == 17 * GIB  # type: ignore[arg-type]
+def test_the_cap_sits_at_the_watchdog_s_and_under_the_total() -> None:
+    assert memorycap.hard_cap_for(12 * GIB, 17 * GIB) == 12 * GIB
+    assert memorycap.hard_cap_for(18 * GIB, 17 * GIB) == 17 * GIB
     assert memorycap.hard_cap_for(None, 17 * GIB) is None
 
 
@@ -100,3 +101,12 @@ def test_a_busy_controller_write_is_retried_after_moving_what_was_left(
     memorycap.prepare(service)
     assert [name for name, _ in writes].count("cgroup.subtree_control") == 2
     assert (service / "cgroup.subtree_control").read_text() == "+memory"
+
+
+def test_a_tripped_guard_lifts_every_engine_s_throttle(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    cap = memorycap.linux_cap("vllm", 3 * GIB, tmp_path, "/system.slice/crucible.service")
+    assert cap is not None
+    lifted = memorycap.relax(tmp_path, "/system.slice/crucible.service")
+    assert lifted == [service / "engine-vllm"]
+    assert (service / "engine-vllm" / "memory.high").read_text() == "max"

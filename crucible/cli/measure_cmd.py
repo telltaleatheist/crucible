@@ -396,9 +396,9 @@ def add_parser(subparsers: Any) -> None:
                              "(default: what is free less a margin). Mostly for testing "
                              "the guard: a low value stops the run on purpose")
     parser.add_argument("--hard-cap-bytes", type=int, default=None,
-                        help="the kernel's hard cap on the engine (a cgroup's memory.max on "
-                             "Linux, a Job Object on Windows) by itself, for testing it "
-                             "(default: 1 GiB above the watchdog's cap)")
+                        help="the kernel's cap on the engine by itself, for testing it: a "
+                             "cgroup's memory.high on Linux (a throttle, never a kill), a "
+                             "Job Object on Windows (default: the watchdog's cap)")
     parser.add_argument("--free-floor", type=float, default=None,
                         help="end the engine if free memory falls under this fraction of "
                              "the total (default 0.15 on a Mac, 0.08 elsewhere); a high "

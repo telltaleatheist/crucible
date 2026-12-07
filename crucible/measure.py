@@ -1085,6 +1085,11 @@ class Guard:
                 self.tripped = found
                 self._say(f"stopping the engine: {found.guard}: {found.detail}")
                 try:
+                    # The engine's own shutdown is not throttled by its cap (CRU-41).
+                    memorycap.relax()
+                except Exception as exc:
+                    self._say(f"could not lift the engine's memory cap: {exc}")
+                try:
                     self._machine.on_trip()
                 except Exception as exc:
                     self._say(f"could not abort the requests open to the engine: {exc}")
@@ -1198,8 +1203,8 @@ def run(
         watch.start()
         guard.start()
         loaded = True
-        # The engine starts under a hard cap above the watchdog's (crucible/memorycap.py):
-        # the watchdog's SIGTERM comes first, the kernel only stops what it could not.
+        # The engine starts under a cap at the watchdog's (crucible/memorycap.py): past it
+        # the kernel throttles the engine, never kills it, and the watchdog SIGTERMs it.
         with memorycap.Armed(hard_cap):
             _bounded(lambda: door.load(plan.model, plan.form, plan.context), guard)
         _raise_if(cancelled)

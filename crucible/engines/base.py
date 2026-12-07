@@ -427,7 +427,7 @@ class SubprocessEngine:
         except (memorycap.CapError, OSError) as exc:
             self._log_line(f"=== no hard memory cap: {exc}")
         if self._cap is not None:
-            self._log_line(f"=== hard memory cap {self._cap.limit_bytes} B")
+            self._log_line(f"=== memory cap {self._cap.limit_bytes} B")
         self._port = port
         self._served_name = served_name
         try:
