@@ -7,6 +7,9 @@ notes.
 
 ## Unreleased
 
+- **Update now appears as soon as you open Crucible.** The window asks for a newer release when it opens and each time it is shown again, instead of waiting for the server's 6-hour check. It never checks on a timer of its own.
+- **One command releases Crucible:** `./scripts/release-update.sh` cuts the release, installs it on this machine, promotes it, and checks that it is the latest; every other machine then offers it with Update now.
+
 ## 3.1.0 — 2026-12-07
 
 - **Measuring this machine can download the models it needs (CRU-31).** The Measurements panel has a "download what's needed" tick box, and `crucible measure --climb` has `--download`; both are off by default. With it, the climb also takes models this machine does not have, and pulls each into Crucible's model store when it reaches it. The question asked first says how many models it may download, about how many GB, and roughly how long at 40 MB/s. Without it the climb is unchanged. The task's `only` narrows a climb to the model ids it names.
