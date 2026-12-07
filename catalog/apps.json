@@ -1,6 +1,6 @@
 {
   "catalog": 1,
-  "revision": 3,
+  "revision": 4,
   "homes": [
     {
       "key": "gh",
@@ -43,6 +43,16 @@
       "files": {
         "windows": "Briefcase-Setup-v{version}.exe",
         "mac-arm64": "Briefcase-v{version}-mac-arm64.dmg"
+      }
+    },
+    {
+      "key": "contentstudio",
+      "name": "ContentStudio",
+      "repo": "contentstudio-releases",
+      "tag_prefix": "v",
+      "files": {
+        "windows": "ContentStudio-Setup-v{version}.exe",
+        "mac-arm64": "ContentStudio-v{version}-mac-arm64.dmg"
       }
     }
   ]
