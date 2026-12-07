@@ -118,6 +118,10 @@ class KindSpec:
     # the job that takes it off the card where the work does not.
     door_path: str | None = None
     unload: str | None = None
+    # The job that takes it off the card when its work did not run (a cancel, a refusal):
+    # a voice, image or music model loaded and then left would stay resident, unclaimed.
+    # owens-pc, 2026-12-07: a cancelled sigma run left 17.5 GB on the card.
+    off: str | None = None
 
 
 def _tts_points(model: str) -> list[Point]:
@@ -215,15 +219,15 @@ def _items(done: dict[str, Any], events: Any, point: Point) -> float:
 SPECS: dict[str, KindSpec] = {
     KIND_TTS: KindSpec(
         KIND_TTS, "load-voice", "seconds of speech", "s", "real-time factor",
-        _tts_points, _tts_seconds,
+        _tts_points, _tts_seconds, off="unload-voice",
     ),
     KIND_IMAGE: KindSpec(
         KIND_IMAGE, "load-image", "megapixels", "MP", "seconds per image",
-        _image_points, _image_megapixels,
+        _image_points, _image_megapixels, off="unload-image",
     ),
     KIND_AUDIO: KindSpec(
         KIND_AUDIO, "load-audio", "seconds of audio", "s", "real-time factor",
-        _audio_points, _audio_seconds,
+        _audio_points, _audio_seconds, off="unload-audio",
     ),
     KIND_ASR: KindSpec(
         KIND_ASR, None, "seconds of speech", "s", "real-time factor",
@@ -366,11 +370,12 @@ def _point_run(
     finally:
         guard.stop()
         watch.finish()
-        if spec.unload is not None:
+        unload = spec.unload or (spec.off if loaded is not None and ran is None else None)
+        if unload is not None:
             try:
-                door.job({"type": spec.unload, "model": model, "params": {}})
+                door.job({"type": unload, "model": model, "params": {}})
             except Exception as exc:  # the idle wait below says if it stayed on
-                step(f"{spec.unload}: {exc}")
+                step(f"{unload}: {exc}")
         measure._wait_until_idle(machine, 120.0)
     if guard.tripped is not None:
         stopped = guard.tripped
