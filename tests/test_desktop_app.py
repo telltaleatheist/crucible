@@ -553,6 +553,7 @@ def test_the_open_queue_session_is_shown_and_an_operator_can_end_it() -> None:
     asked: list[str] = []
     api = FakeApi()
     c = controller(api, answers=[False, True], asked=asked)
+    c.update_checked = True  # these count only the queue calls
     c.refresh_now("activity")
     assert c.view("activity").session.session_id == "ses-1"
     c.end_session("ses-1")
@@ -566,6 +567,7 @@ def test_the_queue_is_listed_apart_from_the_work_and_each_job_can_be_removed() -
     asked: list[str] = []
     api = FakeApi()
     c = controller(api, answers=[False, True], asked=asked)
+    c.update_checked = True  # these count only the queue calls
     c.refresh_now("activity")
     view = c.view("activity")
     assert [work.cancel for work in view.work] == ["j1", "j2"]

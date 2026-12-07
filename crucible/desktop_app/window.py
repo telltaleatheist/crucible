@@ -70,12 +70,8 @@ def question_dialog(root: tk.Misc, question: str | screens.Question) -> bool:
     """A modal question in Crucible's own look (not the system's message box): a bold title,
     plain lines, bullet points, and two pill buttons. True on the yes button only."""
     if isinstance(question, str):
-        title, _, rest = question.partition("
-
-")
-        question = screens.Question(title=title, lines=tuple(x for x in rest.split("
-
-") if x))
+        title, _, rest = question.partition("\n\n")
+        question = screens.Question(title=title, lines=tuple(x for x in rest.split("\n\n") if x))
     palette = theme.current()
     style = Style(root, palette)
     top = tk.Toplevel(root, bg=palette.bg)
@@ -227,7 +223,9 @@ class App:
             self.root.destroy()
 
     def show(self) -> None:
-        self.c.check_for_update()
+        controller = getattr(self, "c", None)  # absent on a window still being built
+        if controller is not None:
+            controller.check_for_update()
         self.root.deiconify()
         self.root.lift()
         self.root.attributes("-topmost", True)
