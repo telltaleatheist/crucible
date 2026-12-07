@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.5.2 — 2026-12-07
+
 - **A cancelled measurement no longer leaves its voice, image or music model on the card (CRU-33).** A cancel or refusal after the model loaded, but before its job ran, now sends the kind's unload job. On owens-pc, a cancelled sigma run had left 17.5 GB resident and unclaimed.
 - **Update now waits for the work to finish instead of refusing (CRU-45).** On a busy server the window asks "Crucible is busy with <the work>. Update when it finishes?", with the buttons Update when done and Not now.
   - Choosing Update when done sends `POST /v1/update/install` with `{"when": "idle"}`. Crucible then takes no new work (apps wait under the updating hold), lets the work already running finish, and starts the install by itself.
