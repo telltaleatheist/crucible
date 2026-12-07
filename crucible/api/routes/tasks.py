@@ -34,6 +34,11 @@ def register(routers: Routers, ctx: AppContext) -> None:
         one representative job at two sizes (seconds of speech, megapixels, seconds of
         audio, a song's sections), with the memory each took, what one more unit of that
         size costs, and its speed (real-time factor, or seconds per image), kept
+        in `measurements.json`. `asr` transcribes a shipped clip of 20 s, then a minute
+        (real-time factor); `embed` and `rerank` load the model and send a batch of 16,
+        then 64 passages through `/v1/embed` or `/v1/rerank` (items per second). Each such
+        run records its engine build, and its row in `GET /v1/measurements` is `stale`
+        once Crucible places another. A chat model's run is kept
         in (`GET /v1/models` rows carry it as
         `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a
         newer engine build than the run was measured under; each run also records the

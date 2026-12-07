@@ -421,3 +421,84 @@ def test_a_never_served_pc_voice_is_weighed_at_the_batch_not_the_declared_figure
         assert spec.estimate_basis == "measured"
     finally:
         voices.use_measured_engine(None)
+
+
+# ---- CRU-33: ASR, embeddings and rerank, and engine-build staleness -------------------------
+
+
+class VerbDoor(FakeJobs):
+    """Embed and rerank calls go through `post`; each passage costs 0.1 s and 32 MiB."""
+
+    def __init__(self, fake: Fake) -> None:
+        super().__init__(fake)
+        self.posts: list[tuple[str, dict[str, Any]]] = []
+
+    def job(self, body: dict[str, Any]) -> JobRun:
+        if body["type"] == "unload-model":
+            self.bodies.append(body)
+            self.fake.used = 2 * GIB
+            return JobRun({"status": "done"}, {}, [], 1.0)
+        if body["type"] == "asr":
+            self.bodies.append(body)
+            seconds = 20.0 if len(body["inputs"]["speech.ogg"]["inline_base64"]) < 100_000 else 60.0
+            self.fake.used = 4 * GIB
+            time.sleep(0.03)
+            self.fake.used = 2 * GIB
+            return JobRun({"status": "done"}, {"transcript": {"revision": "w" * 40}}, [],
+                          seconds / 10)
+        return super().job(body)
+
+    def post(self, path: str, body: dict[str, Any]) -> JobRun:
+        self.posts.append((path, body))
+        items = len(body.get("inputs") or body.get("documents"))
+        self.fake.used = 8 * GIB + items * 32 * 1024 * 1024
+        time.sleep(0.03)
+        return JobRun({}, {"model": {"revision": "e" * 40}}, [], items * 0.1)
+
+
+def test_a_transcriber_takes_20_s_then_a_fixed_minute_with_no_load_job(tmp_path: Path) -> None:
+    door = VerbDoor(Fake())
+    record = measured(tmp_path, "asr", "whisper-tiny", door=door, fake=door.fake)
+    assert [body["type"] for body in door.bodies] == ["asr", "asr"]
+    assert [p["size"] for p in record["points"]] == [20.0, 60.0]
+    assert record["points"][0]["load_s"] is None
+    assert record["speed"]["name"] == "real-time factor" and record["speed"]["value"] == 0.1
+    assert record["weights"]["revision"] == "w" * 40
+    assert (measurejobs.ASSETS / "speech-minute.ogg").stat().st_size > 100_000
+
+
+def test_embeddings_take_a_fixed_batch_through_the_embed_door(tmp_path: Path) -> None:
+    door = VerbDoor(Fake())
+    record = measured(tmp_path, "embed", "qwen3-embedding-8b", door=door, fake=door.fake)
+    assert [path for path, _ in door.posts] == ["/v1/embed", "/v1/embed"]
+    assert [len(body["inputs"]) for _, body in door.posts] == [16, 64]
+    assert [body["type"] for body in door.bodies] == ["load-model", "unload-model"] * 2
+    assert record["speed"] == {"name": "items per second", "value": 10.0,
+                               "note": "64 passages in 6.40 s, one call, the model already "
+                                       "loaded"}
+    assert record["axis"]["grows"] is True and record["engine"] == "llama-server"
+
+
+def test_rerank_judges_a_fixed_batch_of_passages(tmp_path: Path) -> None:
+    door = VerbDoor(Fake())
+    measured(tmp_path, "rerank", "qwen3-reranker-8b", door=door, fake=door.fake)
+    assert [path for path, _ in door.posts] == ["/v1/rerank", "/v1/rerank"]
+    assert len(door.posts[1][1]["documents"]) == 64 and door.posts[1][1]["query"]
+
+
+def test_a_voice_row_goes_stale_when_its_engine_build_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The test home has no voice catalog; sigma is a Higgs voice, read through its recipe.
+    monkeypatch.setattr(measurejobs, "engine_of", lambda kind, model, backend: "higgs-v3")
+    record = measured(tmp_path, "tts", "sigma")
+    now = measurejobs.engine_build("tts", "sigma", "cuda-linux")
+    assert now and record["engine_build"] == now
+    record = {**record, "driver": None}  # the fake driver is not this machine's
+    measurejobs.keep(tmp_path, record)
+    rows = measurejobs.table(tmp_path, [("tts", "sigma", True)], "cuda-linux")
+    assert rows[0]["stale"] is False
+    measurejobs.keep(tmp_path, {**record, "engine_build": "higgs recipe old 000000000000"})
+    rows = measurejobs.table(tmp_path, [("tts", "sigma", True)], "cuda-linux")
+    assert rows[0]["stale"] is True
+    assert "Crucible now places " + now in rows[0]["stale_reason"]

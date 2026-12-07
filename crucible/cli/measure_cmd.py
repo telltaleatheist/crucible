@@ -185,8 +185,11 @@ def other_lines(view: dict[str, Any], kind: str) -> list[str]:
             else f", took {gib_text(measured['total_bytes'], 1)}"
         )
         need = "" if not row.get("need_bytes") else f"needs {gib_text(row['need_bytes'], 1)}  "
-        lines.append(f"  {row['model']:<34} {need}{status}{took}"
-                     + ("" if row["installed"] else ", not installed"))
+        speed = measured.get("speed") or {}
+        pace = "" if not speed else f", {speed['name']} {speed['value']}"
+        stale = "" if not row.get("stale") else f"  STALE: {row['stale_reason']}"
+        lines.append(f"  {row['model']:<34} {need}{status}{took}{pace}"
+                     + ("" if row["installed"] else ", not installed") + stale)
     return lines
 
 
@@ -361,10 +364,12 @@ def add_parser(subparsers: Any) -> None:
     )
     parser.add_argument("model", nargs="?", default=None,
                         help="the model id (GET /v1/models); leave it out with --stale")
-    parser.add_argument("--kind", default=None, choices=("llm", "tts", "image", "audio"),
-                        help="the kind of model: a voice (tts), an image or an audio "
-                             "(music) model is measured by its own load and one job at two "
-                             "sizes (default: a chat model)")
+    parser.add_argument("--kind", default=None,
+                        choices=("llm", "tts", "image", "audio", "asr", "embed", "rerank"),
+                        help="the kind of model: a voice (tts), an image, an audio (music), "
+                             "a transcriber (asr), an embedding or a rerank model is measured "
+                             "by its own load and one job at two sizes (default: a chat "
+                             "model)")
     parser.add_argument("--climb", action="store_true",
                         help="measure this machine: from the largest installed model the "
                              "card's arithmetic says fits, up while each fits with room to "

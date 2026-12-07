@@ -62,6 +62,7 @@ crucible = [
   "prompting/*.md",
   "envs/**/*",
   "desktop_app/assets/*",
+  "measure_assets/*.ogg",
 ]
 
 [tool.pytest.ini_options]

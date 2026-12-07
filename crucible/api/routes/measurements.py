@@ -52,7 +52,9 @@ def _kind_climb(ctx: AppContext, kind: str, others: list[tuple[str, str, bool]],
     ordered = measurejobs.candidates(kind, others, ctx.backend.kind)
     start = measureclimb.start_index(ordered, budget) if ordered else 0
     loads = measureclimb.estimate(ordered, start)["loads"]
-    noun = {"tts": "voices", "image": "image models", "audio": "audio models"}[kind]
+    noun = {"tts": "voices", "image": "image models", "audio": "audio models",
+            "asr": "transcribers", "embed": "embedding models",
+            "rerank": "rerank models"}[kind]
     return {
         "start": None if not ordered else ordered[start].model,
         "models": loads,
@@ -101,17 +103,24 @@ def _climb_view(ctx: AppContext, ordered: list[Any], budget: int, *,
 
 
 def other_subjects(config: Any, backend: Any) -> list[tuple[str, str, bool]]:
-    """The voices, music and image models on this backend (CRU-28), each measured by its own
-    load job and one representative job. A zeroshot voice needs a reference clip to load, so
+    """The voices, music, image, ASR, embedding and rerank models on this backend (CRU-28,
+    CRU-33), each measured by its own load job (where it has one) and one representative job. A zeroshot voice needs a reference clip to load, so
     it is not offered."""
     from ...voicecatalog import load_all_voices
 
     zeroshot = {voice.id for voice in load_all_voices().values() if voice.kind == "zeroshot"}
     found = []
     for subject in catalog.subjects(config, backend):
-        if subject.job_type not in measurejobs.KINDS or subject.id in zeroshot:
+        kind = subject.job_type
+        if kind == "llm" and subject.kind == "model":
+            # An embedding or rerank model is a chat engine's model (CRU-33).
+            try:
+                kind = measurejobs.kind_of_chat_manifest(manifests.load_manifest(subject.id))
+            except manifests.ManifestError:
+                kind = None
+        if kind not in measurejobs.KINDS or subject.id in zeroshot:
             continue
-        found.append((subject.job_type, subject.id, subject.installed() is not None))
+        found.append((kind, subject.id, subject.installed() is not None))
     return found
 
 

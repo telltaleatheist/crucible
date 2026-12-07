@@ -792,13 +792,16 @@
     );
   }
 
-  var KIND_TITLES = { tts: 'Voices', image: 'Image models', audio: 'Music and sound' };
+  var KIND_TITLES = {
+    tts: 'Voices', image: 'Image models', audio: 'Music and sound', asr: 'Transcribers',
+    embed: 'Embedding models', rerank: 'Rerank models'
+  };
 
   function renderOtherMeasurements(body, others, climbs) {
     if (!others.length) {
       return;
     }
-    var kinds = ['tts', 'image', 'audio'];
+    var kinds = ['tts', 'image', 'audio', 'asr', 'embed', 'rerank'];
     for (var k = 0; k < kinds.length; k += 1) {
       var kind = kinds[k];
       var ofKind = others.filter(function (row) { return row.kind === kind; });
@@ -850,13 +853,16 @@
         if (measured.stopped) {
           detail += '; ' + measured.stopped;
         }
+        if (row.stale) {
+          detail += '; stale: ' + row.stale_reason;
+        }
       } else if (row.inferred_from) {
         detail += '; needs ' + gibText(row.need_bytes) + ', from ' + row.inferred_from.model;
       } else if (row.need_bytes) {
         detail += '; needs ' + gibText(row.need_bytes);
       }
-      var tone = row.status === 'fits' ? 'ok' : row.status === 'does not fit' ? 'bad'
-        : row.status === 'fits (inferred)' ? 'warn' : '';
+      var tone = row.stale ? 'warn' : row.status === 'fits' ? 'ok'
+        : row.status === 'does not fit' ? 'bad' : row.status === 'fits (inferred)' ? 'warn' : '';
       var action = el('span', { class: 'row-action' }, [chip(row.status, tone)]);
       if (row.installed) {
         action.appendChild(el('button', {

@@ -18,9 +18,24 @@ What it records is this machine's own: the card's and the host's peak over the b
 each point, what one more unit of the axis costs, the load and job times, and where, when and
 under what (machine, date, OS, driver, weights revision, the engine's own versions where the
 job reports them). It is kept in measurements.json beside the chat models' rows, keyed by kind.
+
+CRU-33 adds three kinds and staleness:
+
+- **ASR** transcribes a fixed clip of speech shipped with Crucible (20 s, then a minute;
+  crucible/measure_assets/), its speed the real-time factor. A transcriber has no load job: its
+  worker loads the model for the job, so the figure includes that start.
+- **Embeddings and rerank** load through `load-model`, then take a fixed batch of passages (16,
+  then 64) through `POST /v1/embed` or `POST /v1/rerank`, their speed items per second, and
+  come off the card through `unload-model`.
+- **Staleness.** Each run records the build of the engine it ran under (`engine_build`): an
+  env-run engine's recipe (its fingerprint and headline package), or the pinned llama.cpp or
+  vLLM for a model a chat engine serves. A row whose engine build is no longer the one
+  Crucible places is `stale`, with the reason, as a chat model's is (CRU-24).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import time
@@ -36,7 +51,15 @@ from .memorybudget import GIB
 KIND_TTS = "tts"
 KIND_IMAGE = "image"
 KIND_AUDIO = "audio"
-KINDS = (KIND_TTS, KIND_IMAGE, KIND_AUDIO)
+KIND_ASR = "asr"
+KIND_EMBED = "embed"
+KIND_RERANK = "rerank"
+KINDS = (KIND_TTS, KIND_IMAGE, KIND_AUDIO, KIND_ASR, KIND_EMBED, KIND_RERANK)
+# The kinds a chat engine serves (llama-server, vLLM, mlx-lm): their manifests are chat
+# models' manifests, with an [embed] or [rerank] table.
+VERB_KINDS = (KIND_EMBED, KIND_RERANK)
+
+ASSETS = Path(__file__).resolve().parent / "measure_assets"
 
 # A card rise between the two points under this is inside the reads' noise: the axis costs
 # nothing measurable here (the image generators and the voices preallocate).
@@ -74,6 +97,8 @@ class Point:
     params: dict[str, Any]
     # How the size is said in a step ("10 s", "one section"); the axis unit where empty.
     label: str = ""
+    # Files the job takes, by input name: a path shipped with Crucible (CRU-33, ASR).
+    inputs: dict[str, Path] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -88,6 +113,11 @@ class KindSpec:
     points: Callable[[str], list[Point]]
     size_of: Callable[[dict[str, Any], list[tuple[float, str, dict[str, Any]]], Point], float]
     load_params: dict[str, Any] = field(default_factory=dict)
+    # CRU-33: None where the kind has no load job (ASR's worker loads for the job); the
+    # door path its work goes through when it is not a job (`/v1/embed`, `/v1/rerank`);
+    # the job that takes it off the card where the work does not.
+    door_path: str | None = None
+    unload: str | None = None
 
 
 def _tts_points(model: str) -> list[Point]:
@@ -143,6 +173,45 @@ def _audio_seconds(done: dict[str, Any], events: Any, point: Point) -> float:
     return float(found) if found else point.asked
 
 
+ASR_PARAMS = {"language": "en", "vad_filter": False, "word_timestamps": False,
+              "speech_only": False}
+
+
+def _asr_points(model: str) -> list[Point]:
+    """20 s of speech, then a fixed minute (espeak-ng reading a passage like PARAGRAPH)."""
+    return [
+        Point(20.0, dict(ASR_PARAMS), inputs={"speech.ogg": ASSETS / "speech-20s.ogg"}),
+        Point(60.0, dict(ASR_PARAMS), inputs={"speech.ogg": ASSETS / "speech-minute.ogg"}),
+    ]
+
+
+def passages(count: int) -> list[str]:
+    """`count` distinct passages of a few sentences each, the same on every machine."""
+    sentences = [part.strip() + "." for part in PARAGRAPH.split(".") if part.strip()]
+    return [
+        f"Entry {number + 1}. " + " ".join(sentences[(number + k) % len(sentences)]
+                                         for k in range(3))
+        for number in range(count)
+    ]
+
+
+BATCHES = (16, 64)
+
+
+def _embed_points(model: str) -> list[Point]:
+    return [Point(float(n), {"inputs": passages(n), "input_type": "document",
+                             "dimensions": 32}, f"{n} passages") for n in BATCHES]
+
+
+def _rerank_points(model: str) -> list[Point]:
+    return [Point(float(n), {"query": "When does the fishing fleet come back to the harbour?",
+                             "documents": passages(n)}, f"{n} passages") for n in BATCHES]
+
+
+def _items(done: dict[str, Any], events: Any, point: Point) -> float:
+    return point.asked
+
+
 SPECS: dict[str, KindSpec] = {
     KIND_TTS: KindSpec(
         KIND_TTS, "load-voice", "seconds of speech", "s", "real-time factor",
@@ -155,6 +224,18 @@ SPECS: dict[str, KindSpec] = {
     KIND_AUDIO: KindSpec(
         KIND_AUDIO, "load-audio", "seconds of audio", "s", "real-time factor",
         _audio_points, _audio_seconds,
+    ),
+    KIND_ASR: KindSpec(
+        KIND_ASR, None, "seconds of speech", "s", "real-time factor",
+        _asr_points, _items,
+    ),
+    KIND_EMBED: KindSpec(
+        KIND_EMBED, "load-model", "passages in a batch", "items", "items per second",
+        _embed_points, _items, door_path="/v1/embed", unload="unload-model",
+    ),
+    KIND_RERANK: KindSpec(
+        KIND_RERANK, "load-model", "passages in a batch", "items", "items per second",
+        _rerank_points, _items, door_path="/v1/rerank", unload="unload-model",
     ),
 }
 
@@ -207,6 +288,34 @@ class JobDoor:
         done = next((data for _, name, data in events if name == "done"), {})
         return JobRun(state, done, events, seconds)
 
+    def post(self, path: str, body: dict[str, Any]) -> JobRun:
+        """One call that is not a job (`/v1/embed`, `/v1/rerank`), timed; its answer is the
+        run's `done`."""
+        import urllib.error
+
+        from .client.transport import call
+
+        started = time.monotonic()
+        try:
+            answer = call(self._connection, "POST", path, json_body=body)
+        except urllib.error.HTTPError as exc:
+            raise measure.refusal_of(exc, f"{path} {body.get('model')}") from None
+        return JobRun({}, answer, [], time.monotonic() - started)
+
+
+def _inline(inputs: dict[str, Path]) -> dict[str, Any]:
+    return {name: {"inline_base64": base64.b64encode(path.read_bytes()).decode("ascii")}
+            for name, path in inputs.items()}
+
+
+def _work(spec: KindSpec, model: str, point: Point, door: Any) -> JobRun:
+    if spec.door_path is not None:
+        return door.post(spec.door_path, {"model": model, **point.params})
+    body: dict[str, Any] = {"type": spec.kind, "model": model, "params": point.params}
+    if point.inputs:
+        body["inputs"] = _inline(point.inputs)
+    return door.job(body)
+
 
 # ---- the run --------------------------------------------------------------------------------
 
@@ -235,16 +344,17 @@ def _point_run(
     try:
         watch.start()
         guard.start()
-        step(f"load {model}")
-        loaded = measure._bounded(
-            lambda: door.job({"type": spec.load, "model": model, "params": spec.load_params}),
-            guard,
-        )
+        if spec.load is not None:
+            step(f"load {model}")
+            loaded = measure._bounded(
+                lambda: door.job({"type": spec.load, "model": model,
+                                  "params": spec.load_params}),
+                guard,
+            )
         measure._raise_if(cancelled)
         step(f"{spec.kind} job at {point.label or f'{point.asked:g} {spec.unit}'}")
         ran = measure._bounded(
-            lambda: door.job({"type": spec.kind, "model": model, "params": point.params}),
-            guard, deadline_s=JOB_DEADLINE_S,
+            lambda: _work(spec, model, point, door), guard, deadline_s=JOB_DEADLINE_S,
         )
         watch.sample()
     except measure.Cancelled:
@@ -256,6 +366,11 @@ def _point_run(
     finally:
         guard.stop()
         watch.finish()
+        if spec.unload is not None:
+            try:
+                door.job({"type": spec.unload, "model": model, "params": {}})
+            except Exception as exc:  # the idle wait below says if it stayed on
+                step(f"{spec.unload}: {exc}")
         measure._wait_until_idle(machine, 120.0)
     if guard.tripped is not None:
         stopped = guard.tripped
@@ -263,7 +378,7 @@ def _point_run(
             "asked": point.asked, "stopped": f"stopped by {stopped.guard} ({stopped.detail})",
             "observed_bytes": stopped.observed_bytes, "detail": failure,
         }
-    assert loaded is not None and ran is not None
+    assert ran is not None and (loaded is not None or spec.load is None)
     size = spec.size_of(ran.done, ran.events, point)
     return {
         "asked": point.asked,
@@ -271,7 +386,7 @@ def _point_run(
         "card_bytes": watch.card_peak,
         "host_bytes": watch.ram_peak or None,
         "card_before_bytes": card_before,
-        "load_s": round(loaded.seconds, 2),
+        "load_s": None if loaded is None else round(loaded.seconds, 2),
         "job_s": round(ran.seconds, 2),
         "reads": watch.reads,
         "revision": _revision(ran.done),
@@ -280,7 +395,7 @@ def _point_run(
 
 
 def _revision(done: dict[str, Any]) -> str | None:
-    for key in ("image", "audio", "voice"):
+    for key in ("image", "audio", "voice", "model", "transcript", "asr"):
         block = done.get(key)
         if isinstance(block, dict) and block.get("revision"):
             return str(block["revision"])
@@ -325,6 +440,15 @@ def speed_figure(spec: KindSpec, points: list[dict[str, Any]]) -> dict[str, Any]
     if spec.kind == KIND_IMAGE:
         return {"name": spec.speed, "value": round(point["job_s"], 2),
                 "note": f"one {point['size']:.2f} MP image at the model's default steps"}
+    if spec.kind in VERB_KINDS:
+        return {"name": spec.speed, "value": round(point["size"] / point["job_s"], 2),
+                "note": f"{point['size']:.0f} passages in {point['job_s']:.2f} s, one call, "
+                        "the model already loaded"}
+    if spec.kind == KIND_ASR:
+        return {"name": spec.speed, "value": round(point["job_s"] / point["size"], 3),
+                "note": f"{point['job_s']:.1f} s to transcribe {point['size']:.0f} s of "
+                        "speech, the worker starting the model included; under 1 is faster "
+                        "than real time"}
     return {"name": spec.speed, "value": round(point["job_s"] / point["size"], 3),
             "note": f"{point['job_s']:.1f} s of work for {point['size']:.1f} s of audio, "
                     "the model already loaded; under 1 is faster than real time"}
@@ -361,6 +485,7 @@ def run(
     record = {
         "kind": kind, "model": model, "backend": backend, "form": None,
         "engine": engine_of(kind, model, backend),
+        "engine_build": engine_build(kind, model, backend),
         "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
         "measured_at": now.isoformat(), "crucible_version": crucible_version,
         "os": identity.get("os"), "driver": identity.get("driver"),
@@ -484,6 +609,11 @@ def engine_of(kind: str, model: str, backend: str) -> str | None:
 
             voice = load_all_voices().get(model)
             return None if voice is None else str(voice.narrator_engine)
+        if kind in (KIND_ASR, *VERB_KINDS):
+            manifest = _manifest(kind, model)
+            if manifest is None or not manifest.supports(backend):
+                return None
+            return str(manifest.spec(backend).engine)
         if kind == KIND_IMAGE:
             from .imagemodels import load_image_manifest
 
@@ -499,6 +629,93 @@ def engine_of(kind: str, model: str, backend: str) -> str | None:
         return None
 
 
+def _manifest(kind: str, model: str) -> Any:
+    if kind == KIND_ASR:
+        from .asrmodels import load_asr_manifest
+
+        return load_asr_manifest(model)
+    from .manifests import load_manifest
+
+    return load_manifest(model)
+
+
+def kind_of_chat_manifest(manifest: Any) -> str | None:
+    """`embed` or `rerank` for a chat-engine model that writes vectors or judges relevance;
+    None for a model that chats (the chat climb's)."""
+    if getattr(manifest, "embed", None) is not None:
+        return KIND_EMBED
+    if getattr(manifest, "rerank", None) is not None:
+        return KIND_RERANK
+    return None
+
+
+# Where an ASR engine runs (crucible/jobs/asr ENV_FOR_ENGINE): its own worker env, the
+# aligner's, or a chat engine's.
+_ASR_ENV = {"faster-whisper": "asr", "mlx-whisper": "asr", "qwen-asr": "align"}
+_CHAT_ENGINES = ("llama-server", "vllm", "mlx-lm", "mlx-audio")
+
+
+def _env_of(kind: str, engine: str, backend: str) -> Any:
+    from . import jobenv
+
+    if kind == KIND_TTS:
+        return jobenv.tts_env(engine, backend)
+    if kind == KIND_AUDIO:
+        return jobenv.audio_env(engine, backend)
+    if kind == KIND_IMAGE:
+        return jobenv.worker_env("image", backend)
+    if kind == KIND_ASR and engine in _ASR_ENV:
+        return jobenv.worker_env(_ASR_ENV[engine], backend)
+    return None
+
+
+def engine_build(kind: str, model: str, backend: str) -> str | None:
+    """The build Crucible places for the engine that serves this model here (CRU-33): the
+    pinned llama.cpp or vLLM for a chat engine, else the engine's env recipe, named by its
+    headline package and a fingerprint of the recipe, so any change to a pin is a new build.
+    None where it cannot be read, which is never called stale."""
+    from . import enginebuild, jobenv
+
+    engine = engine_of(kind, model, backend)
+    if engine is None:
+        return None
+    if engine in _CHAT_ENGINES:
+        return enginebuild.pinned(engine, backend)
+    try:
+        env = _env_of(kind, engine, backend)
+        if env is None:
+            return None
+        path = jobenv.recipe_for(env)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except Exception:  # an env this build cannot name is no build, never a guess
+        return None
+    try:
+        version = jobenv.recipe_pins(path).get(env.headline)
+    except Exception:  # a recipe with a line pins cannot read still has its fingerprint
+        version = None
+    headline = "" if version is None else f", {env.headline} {version}"
+    return f"{engine} recipe {env.recipe_name} {digest}{headline}"
+
+
+def stale_reason(row: dict[str, Any]) -> str | None:
+    """Why a kept run of a voice, image, music, ASR, embed or rerank model no longer speaks
+    for this machine: its engine build is not the one Crucible places now (CRU-33), or, as a
+    chat model's, its weights or the card's driver changed (measure.stale_reason)."""
+    reasons = []
+    recorded = row.get("engine_build")
+    engine = row.get("engine") or ""
+    if recorded and engine in _CHAT_ENGINES:
+        reasons.append(measure.stale_reason({**row, "kind": None}))
+    else:
+        now = engine_build(row.get("kind") or "", row.get("model") or "",
+                           row.get("backend") or "")
+        if recorded and now and recorded != now:
+            reasons.append(f"measured under {recorded}; Crucible now places {now}")
+        reasons.append(measure._driver_changed(row))
+    found = [reason for reason in reasons if reason]
+    return "; ".join(found) if found else None
+
+
 def need_bytes(kind: str, model: str, backend: str) -> int | None:
     """What the model's manifest says it needs on this backend (its `memory_bytes_estimate`),
     the rank within its kind (CRU-32); None where no manifest says."""
@@ -507,6 +724,8 @@ def need_bytes(kind: str, model: str, backend: str) -> int | None:
             from .voicecatalog import load_all_voices
 
             manifest: Any = load_all_voices().get(model)
+        elif kind in (KIND_ASR, *VERB_KINDS):
+            manifest = _manifest(kind, model)
         elif kind == KIND_IMAGE:
             from .imagemodels import load_image_manifest
 
@@ -546,8 +765,10 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
     rows = []
     for kind, model, installed in subjects:
         found = read(home, kind, model, backend)
+        reason = None if found is None else stale_reason(found)
         rows.append({
             "kind": kind, "model": model, "installed": installed,
+            "stale": reason is not None, "stale_reason": reason,
             "engine": engine_of(kind, model, backend),
             "need_bytes": need_bytes(kind, model, backend),
             "inferred_from": None,
@@ -562,6 +783,7 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
                 "date": found.get("date"),
                 "driver": found.get("driver"),
                 "weights_revision": (found.get("weights") or {}).get("revision"),
+                "engine_build": found.get("engine_build"),
                 "stopped": found.get("stopped"),
             },
         })

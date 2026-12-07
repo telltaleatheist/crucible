@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **Measuring now covers transcribers, embedding models and rerank models, and voice, music and image rows go stale when their engine changes (CRU-33).**
+  - A transcriber (`kind` `asr`) gets a 20-second clip of speech and then a fixed minute. Both clips ship with Crucible. The speed figure is the real-time factor, and it includes the worker starting the model.
+  - An embedding or rerank model is loaded and given a batch of 16 passages, then 64, through `/v1/embed` or `/v1/rerank`. The speed figure is items per second.
+  - Every such run records the build of the engine it ran under. For a model a chat engine serves, that is the pinned llama.cpp or vLLM; otherwise it is the engine's env recipe. Once Crucible places a different build, the row in `GET /v1/measurements`, on the Measurements page and in `crucible measure` is marked stale, with the reason.
+  - `crucible measure --kind` takes `asr`, `embed` and `rerank`.
+
 ## 3.2.1 — 2026-12-07
 
 - **Update now appears as soon as you open Crucible.** The window asks for a newer release when it opens and each time it is shown again, instead of waiting for the server's 6-hour check. It never checks on a timer of its own.
