@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.59 — 2026-12-07
+
 - Measuring this machine skips embedding and reranking models, which answer no chat. They still show in the Measurements table, and can be marked fits (inferred).
 
 ## 2.0.58 — 2026-12-07
