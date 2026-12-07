@@ -238,11 +238,18 @@ def _measured(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def table(home: Path, ordered: list[Candidate], backend: str) -> list[dict[str, Any]]:
+def table(
+    home: Path, ordered: list[Candidate], backend: str, last: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """One row per candidate: fits (measured), does not fit (a guard stopped it), fits
     (inferred) from the largest measured fit whose measured total is at least its computed
-    need, or untested. A stale measurement still counts, flagged; a model is not measured until
-    the user measures it, so an inferred row says which model it rests on."""
+    need, computed not to fit (the last climb's load was refused by the card's arithmetic),
+    or untested. A stale measurement still counts, flagged; a model is not measured until the
+    user measures it, so an inferred row says which model it rests on."""
+    refused = {
+        (step["model"], step["form"]): step for step in (last or {}).get("steps") or []
+        if step["outcome"] == REFUSED
+    }
     rows: list[dict[str, Any]] = []
     for candidate in ordered:
         fit = measure.read(home, candidate.model, backend, candidate.form)
@@ -261,6 +268,12 @@ def table(home: Path, ordered: list[Candidate], backend: str) -> list[dict[str, 
                 "date": stopped.get("date"),
             },
         })
+    for row in rows:
+        step = refused.get((row["model"], row["form"]))
+        if row["status"] == UNTESTED and step is not None:
+            row["status"] = REFUSED
+            row["basis"] = "computed"
+            row["limit"] = {"message": step["detail"], "context": step["context"], "date": None}
     fits = [row for row in rows if row["status"] == FITS and row["measured"]["total_bytes"]]
     if fits:
         best = max(fits, key=lambda row: row["measured"]["total_bytes"])

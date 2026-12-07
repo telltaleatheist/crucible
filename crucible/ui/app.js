@@ -685,7 +685,7 @@
       var row = view.rows[index];
       var measured = row.measured;
       var tone = row.status === 'fits' ? 'ok'
-        : row.status === 'does not fit' ? 'bad'
+        : row.status === 'does not fit' || row.status === 'computed not to fit' ? 'bad'
         : row.status === 'fits (inferred)' ? 'warn' : '';
       var label = row.model + (row.form ? ' (' + row.form + ')' : '');
       var detail = 'needs ' + gibText(row.need_bytes) + ' at ' +

@@ -177,3 +177,13 @@ def test_the_server_serves_the_table_and_refuses_a_climb_without_consent(
         assert "minutes" in body["climb"]["consent"] or body["climb"]["start"] is None
         refused = client.post("/v1/tasks", headers=auth, json={"type": "measure-climb"})
         assert refused.status_code in (400, 422), refused.text
+
+
+def test_a_load_the_card_refused_in_the_last_climb_shows_as_computed_not_to_fit(
+    tmp_path: Path,
+) -> None:
+    last = {"steps": [{"model": "e", "form": None, "context": 16384,
+                       "outcome": measureclimb.REFUSED, "detail": "context_over_limit"}]}
+    row = measureclimb.table(tmp_path, ORDERED, "cuda-linux", last)[4]
+    assert row["status"] == measureclimb.REFUSED and row["basis"] == "computed"
+    assert row["limit"]["message"] == "context_over_limit"

@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- The Measurements table shows a model whose load the card's arithmetic refused in the last climb as "computed not to fit", not as untested.
+
 ## 2.0.60 — 2026-12-07
 
 - When Crucible refuses a measuring load because the card can't afford its context (`context_over_limit`, `insufficient_kv_cache`), the refusal is now reported by its code. Measuring this machine counts it as computed not to fit and steps down to the next model. Before, it showed as a bare HTTP 400 and stopped the climb.

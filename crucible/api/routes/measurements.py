@@ -23,7 +23,9 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
         "backend": kind,
         "card": ctx.backend.gpu.name,
         "available_bytes": budget,
-        "rows": measureclimb.table(ctx.config.home, ordered, kind),
+        "rows": measureclimb.table(
+            ctx.config.home, ordered, kind, measureclimb.last_climb(ctx.config.home)
+        ),
         "climb": {
             "start": None if not installed else {
                 "model": installed[start].model, "form": installed[start].form,
