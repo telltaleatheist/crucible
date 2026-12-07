@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.56 — 2026-12-07
+
 - `crucible measure` holds the model for the whole run (`POST /v1/holds`). Before, Crucible unloaded it after its first chat, so every speed step started the engine again and the reading speed timed a load: qwen3.5-9b on owens-pc "read" 43.9 tok/s. With the speed steps on, the load they run on has room for a recall of about 30,000 tokens: vLLM's only load is at 32,768 tokens (its pool is the same size at any context), and llama-server's larger load is at 32,768 unless `--context` says otherwise.
 
 ## 2.0.55 — 2026-12-07
