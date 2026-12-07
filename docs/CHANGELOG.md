@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.57 — 2026-12-07
+
 - **`crucible measure` separates what a model must hold from cache it can give back (CRU-25).** A model's host memory on Linux is now its anonymous and shared memory (`Pss_Anon` + `Pss_Shmem`), without the file pages the kernel drops and reads back. This counts for its footprint, the fit check and the measuring guard's cap. Before, Qwen4's load counted 14.5 GB of file pages while llama.cpp read the GGUF through its mapping to fill the card, close to tripping the cap. Each measurement also keeps `cache_bytes` (file pages resident after the chat) and `mapped_bytes` (how much of its weight files the engine keeps mapped and reads from disk as needed: the page cache it benefits from). Both are shown in `card.measured_memory`, and neither counts as required. Qwen4's engram reads about 11.2 GiB here. A Mac's footprint already leaves file pages out, so it records neither; Windows still counts them.
 
 ## 2.0.56 — 2026-12-07
