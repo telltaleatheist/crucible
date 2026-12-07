@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.55 — 2026-12-07
+
 - **`crucible measure` also measures speed and recall (CRU-23).** After the memory steps, on the same load (the climb's larger one, or vLLM's only one), it measures writing speed for one 400-token answer with thinking off, the total for 4 written at once (or as many as the engine admits, which the figure's note says), prompt reading speed and a three-fact recall check (facts at 10, 50 and 90 % of a document of up to 30,000 tokens, smaller when the load's context is). This follows Owen's bench of 2026-12-05/06. It goes through the chat door an app uses, with the guards on. The figures are kept in `measurements.json` and stand on this machine's card in `GET /v1/models` (`write_alone`, `write_at_4`, `read`, `recall`) before the manifest's, each with its machine, date, engine build and weights. If a guard stops the engine during these steps, the memory and the speeds already taken are kept. The steps stop after 10 minutes. `--no-speed` (or `"speed": false` on the task) skips them. docs/MODELS.md still shows only the manifests' figures.
 
 ## 2.0.54 — 2026-12-06
