@@ -1051,3 +1051,46 @@ def test_the_speed_load_has_room_for_the_recall() -> None:
     assert contexts("llama-server", 204_800, None, speed=True) == (4096, 32_768)
     assert contexts("llama-server", 204_800, 16_384, speed=True) == (4096, 16_384)
     assert contexts("llama-server", 4096, None, speed=True) == (4096, None)
+
+
+# ---- cache apart from what a model must hold (CRU-25) --------------------------------------
+
+
+def test_the_run_keeps_the_cache_apart_from_what_the_model_holds(tmp_path: Path) -> None:
+    from crucible.cli.measure_cmd import cache_lines
+
+    fake = FakeMachine()
+    machine = measure.Machine(**{
+        **fake.machine().__dict__,
+        "cache_bytes": lambda pids: GIB // 4,
+        "mapped_bytes": lambda pids: 12_060_610_560,
+    })
+    found = measure.run(
+        PLAN, machine, FakeDoor(fake), home=tmp_path, engine="llama-server",
+        engine_build="b", launch_flags=(), crucible_version="9", sample_s=0.01, environ={},
+    )
+    assert (found.cache_bytes, found.mapped_bytes) == (GIB // 4, 12_060_610_560)
+    memory = measure.merge_card(tmp_path, "demo", "cuda-linux", None, None)["measured_memory"]
+    assert memory["mapped_bytes"] == 12_060_610_560 and memory["cache_bytes"] == GIB // 4
+    assert "12_060_610_560 B" in measure.snippet(found)
+    lines = cache_lines(found.to_dict())
+    assert "11.23 GiB of its weights read from disk" in lines[0]
+
+
+def test_a_cache_that_cannot_be_read_is_left_out_not_zero(tmp_path: Path) -> None:
+    from crucible.accelerator import ProbeError
+
+    def unreadable(pids: Any) -> int:
+        raise ProbeError("no smaps")
+
+    fake = FakeMachine()
+    said: list[str] = []
+    machine = measure.Machine(**{
+        **fake.machine().__dict__, "cache_bytes": unreadable, "mapped_bytes": lambda p: None,
+    })
+    found = measure.run(
+        PLAN, machine, FakeDoor(fake), home=tmp_path, engine="vllm", engine_build="b",
+        launch_flags=(), crucible_version="9", sample_s=0.01, environ={}, step=said.append,
+    )
+    assert found.cache_bytes is None and found.mapped_bytes is None
+    assert any("could not read the model's cache" in line for line in said)

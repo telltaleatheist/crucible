@@ -24,7 +24,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as
         `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a
         newer engine build than the run was measured under; each run also records the
-        weights it loaded, as `weights`). Unless `speed` is false, the last load then
+        weights it loaded, as `weights`; host memory is what the model must hold, and
+        `cache_bytes` and `mapped_bytes` are the file pages it can give back and how much of
+        its weights it keeps mapped from disk). Unless `speed` is false, the last load then
         measures writing speed alone and 4 at once (as many as the engine admits), prompt
         reading speed and a three-fact recall check; they are kept under the run's `speed`
         and laid over the card's `write_alone`, `write_at_4`, `read` and `recall`, each with

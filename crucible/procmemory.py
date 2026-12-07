@@ -87,6 +87,95 @@ def linux_pss_bytes(pids: Iterable[int], proc: Path = PROC) -> int:
     return total
 
 
+# What a model must hold against what it can give back (CRU-25). An engine that maps its weights
+# from a file holds those pages as clean file-backed memory, which the kernel drops under
+# pressure and reads back from disk when they are touched again. owens-pc, 2026-12-07, Qwen4 on
+# llama-server: while loading it held 14.5 GB of file pages (Pss_File, the whole GGUF read
+# through its mapping to fill the card), then kept a 12.06 GB mapping of the engram with 0.2 GB
+# of it resident, and 2.3 GB of anonymous and shared memory. Counting Pss would have weighed the
+# load's file pages as memory the model needs; the held figure is Pss_Anon plus Pss_Shmem.
+_HELD_KEYS = ("Pss_Anon", "Pss_Shmem")
+
+# A file mapping of these is a model's weights, not a library.
+WEIGHT_SUFFIXES = (".gguf", ".safetensors")
+
+
+def _rollup_fields(path: Path) -> dict[str, int] | None:
+    """The kB figures of one smaps_rollup, in bytes; None for a process that has gone."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except OSError as exc:
+        raise ProbeError(f"could not read {path}: {exc}") from None
+    fields: dict[str, int] = {}
+    for line in text.splitlines()[1:]:
+        key, _, value = line.partition(":")
+        parts = value.split()
+        if len(parts) != 2:
+            continue
+        if parts[1] != "kB":
+            raise ProbeError(f"{path} gives {key} in {parts[1]!r}, not kB")
+        fields[key] = int(parts[0]) * 1024
+    return fields
+
+
+def linux_held_bytes(pids: Iterable[int], proc: Path = PROC) -> int:
+    """What `pids` must hold: anonymous and shared memory (Pss_Anon + Pss_Shmem), not the
+    file-backed pages the kernel can drop and read back. A kernel too old to split its Pss
+    (before 5.9) gives the whole Pss."""
+    total = 0
+    for pid in pids:
+        path = proc / str(pid) / "smaps_rollup"
+        fields = _rollup_fields(path)
+        if fields is None:
+            continue
+        if all(key in fields for key in _HELD_KEYS):
+            total += sum(fields[key] for key in _HELD_KEYS)
+        elif "Pss" in fields:
+            total += fields["Pss"]
+        else:
+            raise ProbeError(f"{path} has no Pss line")
+    return total
+
+
+def linux_file_bytes(pids: Iterable[int], proc: Path = PROC) -> int | None:
+    """The file-backed pages `pids` have resident (Pss_File): cache the model is using, which
+    the kernel can take back. None where the kernel does not split its Pss."""
+    total = 0
+    for pid in pids:
+        fields = _rollup_fields(proc / str(pid) / "smaps_rollup")
+        if fields is None:
+            continue
+        if "Pss_File" not in fields:
+            return None
+        total += fields["Pss_File"]
+    return total
+
+
+def linux_mapped_weights_bytes(pids: Iterable[int], proc: Path = PROC) -> int:
+    """How much of the model's weight files `pids` keep mapped (the mappings' sizes, resident
+    or not): what the engine reads from disk as it needs it, so the page cache it benefits
+    from. A file mapped by two processes, or twice by one, counts once."""
+    sizes: dict[tuple[str, str], int] = {}
+    for pid in pids:
+        path = proc / str(pid) / "maps"
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError as exc:
+            raise ProbeError(f"could not read {path}: {exc}") from None
+        for line in text.splitlines():
+            parts = line.split(None, 5)
+            if len(parts) < 6 or not parts[5].endswith(WEIGHT_SUFFIXES):
+                continue
+            start, _, end = parts[0].partition("-")
+            # The same file range mapped again is the same pages: key by file and offset.
+            sizes[(parts[5], parts[2])] = int(end, 16) - int(start, 16)
+    return sum(sizes.values())
+
+
 def under_wsl(release: Path = WSL_RELEASE) -> bool:
     try:
         return "microsoft" in release.read_text(encoding="ascii").lower()
@@ -312,12 +401,30 @@ def mac_pressure_level() -> int | None:
 
 
 def process_bytes(pids: Iterable[int]) -> int:
-    """What ``pids`` hold in host memory, summed, by this system's own count."""
+    """What ``pids`` must hold in host memory, summed, by this system's own count: on Linux
+    without the file-backed pages the kernel can give back (linux_held_bytes); a Mac's
+    footprint leaves clean file pages out already. Windows' working set still counts them."""
     if sys.platform == "darwin":
         return mac_footprint_bytes(pids)
     if sys.platform == "win32":
         return windows_working_set_bytes(pids)
-    return linux_pss_bytes(pids)
+    return linux_held_bytes(pids)
+
+
+def cache_bytes(pids: Iterable[int]) -> int | None:
+    """The file-backed pages ``pids`` have resident, which the system can take back; None
+    where this system's count does not separate them (a Mac, Windows)."""
+    if sys.platform in ("darwin", "win32"):
+        return None
+    return linux_file_bytes(pids)
+
+
+def mapped_weights_bytes(pids: Iterable[int]) -> int | None:
+    """How much of the model's weight files ``pids`` keep mapped and read from disk as needed;
+    None where this system is not read for it (a Mac, Windows)."""
+    if sys.platform in ("darwin", "win32"):
+        return None
+    return linux_mapped_weights_bytes(pids)
 
 
 def with_children(pids: frozenset[int]) -> frozenset[int]:

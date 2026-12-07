@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **`crucible measure` separates what a model must hold from cache it can give back (CRU-25).** A model's host memory on Linux is now its anonymous and shared memory (`Pss_Anon` + `Pss_Shmem`), without the file pages the kernel drops and reads back. This counts for its footprint, the fit check and the measuring guard's cap. Before, Qwen4's load counted 14.5 GB of file pages while llama.cpp read the GGUF through its mapping to fill the card, close to tripping the cap. Each measurement also keeps `cache_bytes` (file pages resident after the chat) and `mapped_bytes` (how much of its weight files the engine keeps mapped and reads from disk as needed: the page cache it benefits from). Both are shown in `card.measured_memory`, and neither counts as required. Qwen4's engram reads about 11.2 GiB here. A Mac's footprint already leaves file pages out, so it records neither; Windows still counts them.
+
 ## 2.0.56 — 2026-12-07
 
 - `crucible measure` holds the model for the whole run (`POST /v1/holds`). Before, Crucible unloaded it after its first chat, so every speed step started the engine again and the reading speed timed a load: qwen3.5-9b on owens-pc "read" 43.9 tok/s. With the speed steps on, the load they run on has room for a recall of about 30,000 tokens: vLLM's only load is at 32,768 tokens (its pool is the same size at any context), and llama-server's larger load is at 32,768 unless `--context` says otherwise.

@@ -49,6 +49,20 @@ def stale_runs(rows: list[dict[str, Any]]) -> list[tuple[str, str | None, str]]:
     return found
 
 
+def cache_lines(found: dict[str, Any]) -> list[str]:
+    """The cache the model can give back, apart from what it must hold (CRU-25)."""
+    lines: list[str] = []
+    mapped = found.get("mapped_bytes")
+    if mapped:
+        lines.append(f"  mapped:  {gib_text(mapped, 2)} of its weights read from disk as "
+                     "needed (page cache it benefits from, not required)")
+    cache = found.get("cache_bytes")
+    if cache:
+        lines.append(f"  cache:   {gib_text(cache, 2)} of file pages resident after the "
+                     "chat, which the system can take back")
+    return lines
+
+
 def speed_lines(speed: dict[str, Any] | None) -> list[str]:
     """What the speed steps found, one line a figure, then their notes."""
     if not speed:
@@ -157,6 +171,8 @@ def _measure_one(
     elif host is not None:
         # One pool, so no card line: its whole figure is host memory.
         print(f"  unified memory:  {gib_text(host, 2)} ({host:,} B) held by its processes")
+    for line in cache_lines(found):
+        print(line)
     print(f"  {found['reads']} reads, every {found['sample_s']} s; "
           f"{found['prompt_tokens']} prompt and {found['reply_tokens']} reply tokens")
     print(f"  engine: {found['engine_build']}")

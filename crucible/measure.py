@@ -164,6 +164,10 @@ class Machine:
     # What the guards read and do, one reader per system (crucible/procmemory.py).
     host_memory: Callable[[], tuple[int, int]] = procmemory.host_memory
     engine_bytes: Callable[[Iterable[int]], int] = procmemory.process_bytes
+    # What the engine holds as cache it can give back, and how much of its weights it keeps
+    # mapped from disk (CRU-25); None where this system does not separate them.
+    cache_bytes: Callable[[Iterable[int]], int | None] = procmemory.cache_bytes
+    mapped_bytes: Callable[[Iterable[int]], int | None] = procmemory.mapped_weights_bytes
     swap_used: Callable[[], int | None] = procmemory.swap_used_bytes
     pressure: Callable[[], int | None] = procmemory.mac_pressure_level
     # The engine's own log, where one that preallocates its KV pool reports its size.
@@ -298,6 +302,12 @@ class Measurement:
     # The speed steps' figures (`speed_figures`), on the run that took them; None for a run
     # that took none.
     speed: "dict[str, Any] | None" = None
+    # Cache, not required (CRU-25): the file-backed pages the model's processes had resident
+    # after the chat, which the system takes back under pressure, and how much of its weight
+    # files the engine keeps mapped and reads from disk as it needs them (the page cache it
+    # benefits from: Qwen4's engram). Neither is in host_bytes. None where not read.
+    cache_bytes: int | None = None
+    mapped_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -325,6 +335,8 @@ class Measurement:
             "crucible_version": self.crucible_version,
             "weights": self.weights,
             "speed": self.speed,
+            "cache_bytes": self.cache_bytes,
+            "mapped_bytes": self.mapped_bytes,
         }
 
     @property
@@ -435,6 +447,7 @@ def measured_memory(row: dict[str, Any]) -> dict[str, Any]:
         key: row.get(key)
         for key in (
             "basis", "machine", "date", "context", "card_bytes", "host_bytes",
+            "cache_bytes", "mapped_bytes",
             "engine", "engine_build", "launch_flags", "crucible_version", "terms", "weights",
         )
     }, row)
@@ -486,6 +499,16 @@ def weights_identity(spec: Any) -> dict[str, Any]:
     }
 
 
+def _cache_comment(measurement: Measurement) -> list[str]:
+    if not measurement.mapped_bytes:
+        return []
+    return [
+        f"# Cache, not required: {measurement.mapped_bytes:_} B "
+        f"({gib_text(measurement.mapped_bytes)}) of its weights stay mapped from disk and are "
+        "read as needed; the page cache holds what fits."
+    ]
+
+
 def snippet(measurement: Measurement) -> str:
     """What a person pastes into a shipped manifest for our own measurement of it: the
     figure and its provenance as a comment, and the number that replaces the estimate. The
@@ -506,6 +529,7 @@ def snippet(measurement: Measurement) -> str:
         )
         + f"; engine {measurement.engine_build}.",
         f"# Launch flags: {' '.join(measurement.launch_flags) or '(none)'}",
+        *_cache_comment(measurement),
         f"# For {where}: memory_bytes_estimate = {total}"
         " (its [memory] terms need a second context to split)",
     ]) if total is not None else "# nothing was read; no figure to paste"
@@ -777,6 +801,20 @@ def speed_figures(
 
 def prompt_text() -> str:
     return PROMPT_PARAGRAPH * PROMPT_REPEATS + "\n\n" + PROMPT_QUESTION
+
+
+def _cache_reads(machine: Machine, say: Callable[[str], None]) -> tuple[int | None, int | None]:
+    """(cache, mapped) for the model's processes now; a read that fails is said and left
+    out, never taken as zero."""
+    pids = list(machine.pids())
+    found: list[int | None] = []
+    for what, reader in (("cache", machine.cache_bytes), ("mapped weights", machine.mapped_bytes)):
+        try:
+            found.append(reader(pids))
+        except accelerator.ProbeError as exc:
+            say(f"could not read the model's {what} ({exc}); it is left out")
+            found.append(None)
+    return found[0], found[1]
 
 
 def refuse_unless_idle(machine: Machine) -> None:
@@ -1055,6 +1093,7 @@ def run(
     engine_kv: tuple[int, int] | None = None
     reply: dict[str, Any] = {}
     peaks: tuple[int | None, int | None] | None = None
+    cache: tuple[int | None, int | None] = (None, None)
     figures: dict[str, Any] = {}
     notes: list[str] = []
     took_speeds = False
@@ -1072,6 +1111,7 @@ def run(
         _raise_if(cancelled)
         watch.sample()
         peaks = (watch.card_peak, watch.ram_peak)
+        cache = _cache_reads(machine, say)
         if speed and (engine_kv is not None or not speed_only_if_pool):
             took_speeds = True
             take_speeds(
@@ -1140,6 +1180,8 @@ def run(
         engine_kv_bytes=None if engine_kv is None else engine_kv[0],
         engine_kv_tokens=None if engine_kv is None else engine_kv[1],
         weights=weights,
+        cache_bytes=cache[0],
+        mapped_bytes=cache[1],
         speed=None if not took_speeds else speed_figures(figures, notes, {
             "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
             "engine": engine, "engine_build": engine_build, "weights": weights,
@@ -1398,6 +1440,7 @@ def terms_snippet(measurement: Measurement, terms: Terms, manifest_weights: int 
         f"{terms.big_context:,} tokens took {terms.small_bytes:_} and {terms.big_bytes:_} B "
         f"({terms.kv_source}); engine {measurement.engine_build}.",
         f"# Launch flags: {' '.join(measurement.launch_flags) or '(none)'}",
+        *_cache_comment(measurement),
         f"# Largest context that fits within {terms.margin:.0%} of what was free: "
         f"{terms.max_context:,} (limited by {terms.limited_by})"
         + ("" if terms.confirmed is None else f"; confirmed by a load: {terms.confirmed}"),
