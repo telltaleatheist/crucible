@@ -11,24 +11,29 @@ import json
 import sys
 from pathlib import Path
 
-from .catalog import OSES, CatalogError, fill, http_get, problems, read
-from .releases import SUMS, parse, version_of
+from .catalog import OSES, CatalogError, fill, notes, problems, read
+from .releases import SUMS, get_list, parse, version_of
 
 
 def check_online(document: dict) -> list[str]:
     catalog = read(document)
-    notes = []
+    said: list[str] = []
     for app in catalog.apps.values():
-        home = catalog.homes[0]
+        homes = catalog.homes_of(app)
+        if not homes:
+            said.append(f"{app.key}: names no home the catalog has")
+            continue
+        home = homes[0]
+        url = home.address(app.repo)
         try:
-            listed = parse(json.loads(http_get(home.address(app.repo)).decode("utf-8")))
+            listed = parse(json.loads(get_list(url, {}).decode("utf-8")), base=url)
         except (OSError, ValueError) as exc:
-            notes.append(f"{app.key}: {home.key} did not answer ({exc})")
+            said.append(f"{app.key}: {home.key} did not answer ({exc})")
             continue
         released = [r for r in listed if not r.draft and not r.prerelease
                     and version_of(app.tag_prefix, r.tag) is not None]
         if not released:
-            notes.append(f"{app.key}: no release yet on {home.key}")
+            said.append(f"{app.key}: no release yet on {home.key}")
             continue
         newest = max(released, key=lambda r: version_of(app.tag_prefix, r.tag))  # type: ignore[arg-type, return-value]
         version = ".".join(map(str, version_of(app.tag_prefix, newest.tag)))  # type: ignore[arg-type]
@@ -36,9 +41,9 @@ def check_online(document: dict) -> list[str]:
         missing = sorted({name for name in missing if name not in newest.assets})
         if SUMS not in newest.assets:
             missing.append(SUMS)
-        notes.append(f"{app.key}: {newest.tag} " + (
+        said.append(f"{app.key}: {newest.tag} " + (
             f"lacks {missing}" if missing else "carries every file and SHA256SUMS"))
-    return notes
+    return said
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     if wrong:
         print(f"updatekit: {args.file} has {len(wrong)} problem(s)", file=sys.stderr)
         return 1
+    for note in notes(document):
+        print(f"  note: {note}")
     apps = document["apps"]
     print(f"{args.file}: catalog revision {document['revision']}, {len(apps)} app(s): "
           + ", ".join(app["key"] for app in apps) + f"; platforms {list(OSES)}")

@@ -64,9 +64,10 @@ def register(routers: Routers, ctx: AppContext) -> None:
         """Whether a newer Crucible release is out for this machine: `current`, `latest`,
         `available`, `notes` (each newer release's `version`, `notes` and `page`, newest
         first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and
-        `checkout` (a server running from a git checkout offers no update). Checked at
-        start and every six hours, from the apps catalog (docs/catalog.md); nothing that
-        names the machine is sent. Nothing installs by itself."""
+        `checkout` (a server running from a git checkout offers no update), and `skipped`
+        (the newest release passed over, and why). Checked at start and whenever asked (POST
+        /v1/update/check), never on a timer, from the apps catalog (docs/catalog.md);
+        nothing that names the machine is sent. Nothing installs by itself."""
         found = ctx.app.state.selfupdate.snapshot()
         pending = _pending(ctx)
         found["pending"] = pending.current()
