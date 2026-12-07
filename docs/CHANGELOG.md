@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.68 — 2026-12-07
+
 - **A Crucible server started outside its service no longer blocks upgrades silently (CRU-30).** Found on owens-pc, 2026-12-06: a `crucible serve` started by hand held port 7100, the service exited on start, and every upgrade failed to stop the server through the service. Two releases waited an hour.
   - `GET /v1/ping` now says the serving process's `pid` and whether its service runs it (`supervised`).
   - `crucible doctor` reports `stray_server`: "a Crucible server is running outside its service (pid N, started by hand?)".
