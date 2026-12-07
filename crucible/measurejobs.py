@@ -399,6 +399,62 @@ def measured_engine_bytes(home: Path, engine: str) -> tuple[int, str] | None:
     return best
 
 
+# The voice ids of each narrator engine, kept for VOICE_ENGINES_S: a voice's size is read on
+# every /v1/voices row and fit, and the voice list changes only when a pin or override does.
+VOICE_ENGINES_S = 60.0
+_VOICE_ENGINES: tuple[float, dict[str, str]] | None = None
+
+
+def _voice_engines() -> dict[str, str]:
+    global _VOICE_ENGINES
+    now = time.monotonic()
+    if _VOICE_ENGINES is not None and now - _VOICE_ENGINES[0] < VOICE_ENGINES_S:
+        return _VOICE_ENGINES[1]
+    from .voicecatalog import load_all_voices
+
+    found = {voice.id: str(voice.narrator_engine) for voice in load_all_voices().values()}
+    _VOICE_ENGINES = (now, found)
+    return found
+
+
+def served_engine_bytes(home: Path, engine: str, *, unified: bool,
+                        engines: dict[str, str] | None = None) -> tuple[int, str] | None:
+    """The most a voice of `engine` took on this machine while it SERVED (footprints.json:
+    the card's rise, or a Mac's footprint where card and memory are one pool), and which
+    voice; None before any voice of it served here (CRU-35).
+
+    owens-pc, 2026-12-07: every Higgs voice declares 19e9 at its serving width of 12, sigma
+    took 22.4e9 serving a batch at that width, and a measuring run (one chunk at a time)
+    takes 17.4 GiB, so neither the declared figure nor the measured one stood for a batch;
+    a voice that had never served was weighed 3.4 GB light. Every voice of the engine now
+    borrows what any of them took serving."""
+    ids = engines if engines is not None else _voice_engines()
+    best: tuple[int, str] | None = None
+    for print_ in footprints.read_every(home):
+        if ids.get(print_.model) != engine:
+            continue
+        figure = print_.ram_bytes if unified else print_.card_bytes
+        if figure and (best is None or figure > best[0]):
+            best = (int(figure), print_.model)
+    return best
+
+
+def engine_bytes(home: Path, engine: str, *, unified: bool) -> int | None:
+    """What a voice of `engine` is sized by on this machine, where its own readings say more
+    than the config: the larger of a measuring run's figure (CRU-34) and what any voice of
+    the engine took serving (CRU-35). Never lower than the config (voices._measured_here)."""
+    figures = []
+    for reader in (lambda: measured_engine_bytes(home, engine),
+                   lambda: served_engine_bytes(home, engine, unified=unified)):
+        try:
+            found = reader()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if found is not None:
+            figures.append(found[0])
+    return max(figures) if figures else None
+
+
 def keep(home: Path, record: dict[str, Any]) -> None:
     with measure._LOCK:
         document = measure._read_all(home)

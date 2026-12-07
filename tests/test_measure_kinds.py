@@ -377,3 +377,47 @@ def test_the_fit_reads_the_measured_size(tmp_path: Path) -> None:
         assert plan.need_bytes == MAC_THIRDREICH
     finally:
         voices.use_measured_engine(None)
+
+
+# ---- a voice is sized by what its engine took serving a batch (CRU-35) ------------------------
+
+
+def _served(tmp_path: Path, model: str, estimate: int, card: int, ram: int) -> None:
+    from crucible import footprints
+
+    footprints.record(tmp_path, model, estimate, footprints.Run(
+        run_id=f"{model}@t", card_bytes=card, ram_bytes=ram, measured_at="2026-12-03T22:28:56Z"))
+
+
+def test_every_voice_of_an_engine_borrows_what_one_took_serving(tmp_path: Path) -> None:
+    engines = {"sigma": "higgs-v3", "mistborn": "higgs-v3", "other": "some-engine"}
+    # owens-pc, 2026-12-03: sigma at width 12
+    _served(tmp_path, "sigma", 19_000_000_000, 22_416_457_728, 9_221_642_240)
+    _served(tmp_path, "other", 5_000_000_000, 30_000_000_000, 1)
+    found = measurejobs.served_engine_bytes(tmp_path, "higgs-v3", unified=False, engines=engines)
+    assert found == (22_416_457_728, "sigma")
+    # a Mac's one pool is its footprint
+    assert measurejobs.served_engine_bytes(
+        tmp_path, "higgs-v3", unified=True, engines=engines) == (9_221_642_240, "sigma")
+    assert measurejobs.served_engine_bytes(tmp_path, "nothing", unified=False, engines=engines) is None
+
+
+def test_a_never_served_pc_voice_is_weighed_at_the_batch_not_the_declared_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crucible import voices
+    from crucible.voicecatalog import load_all_voices
+
+    monkeypatch.setattr(measurejobs, "_voice_engines", lambda: {"sigma": "higgs-v3"})
+    _served(tmp_path, "sigma", 19_000_000_000, 22_416_457_728, 9_221_642_240)
+    # a measuring run's smaller one-chunk figure does not pull it down
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": "thirdreich", "backend": "cuda-linux",
+                                "engine": "higgs-v3", "total_bytes": int(17.4 * GIB)})
+    voices.use_measured_engine(lambda engine: measurejobs.engine_bytes(
+        tmp_path, engine, unified=False))
+    try:
+        spec = load_all_voices()["higgs-default"].spec("cuda-linux")
+        assert spec.memory_bytes_estimate == 22_416_457_728
+        assert spec.estimate_basis == "measured"
+    finally:
+        voices.use_measured_engine(None)

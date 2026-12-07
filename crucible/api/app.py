@@ -618,7 +618,9 @@ def create_app(config: Config, backend: Backend) -> FastAPI:
     )
     # A voice engine measured on this machine at more than its voices state (CRU-34).
     voice_manifests.use_measured_engine(
-        lambda engine: (measurejobs.measured_engine_bytes(config.home, engine) or (None,))[0]
+        lambda engine: measurejobs.engine_bytes(
+            config.home, engine, unified=backend.kind == "mlx-darwin"
+        )
     )
     residency = Residency(config)
     keeper = RegistryKeeper(config, backend, residency)

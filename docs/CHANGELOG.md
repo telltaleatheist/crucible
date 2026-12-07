@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A voice that has never served on this machine is weighed at what its engine really took serving (CRU-35).** On owens-pc every Higgs voice declares 19e9 at its serving width of 12. sigma took 22.4e9 serving a batch there. A measuring run, which renders one chunk at a time, took 17.4 GiB. So a voice that had never served was weighed 3.4 GB light on a 24 GB card. Now every voice of an engine is sized by the most any of them took serving here (the card, or a Mac's one pool), or by a measuring run's figure if that is larger. It is never sized below the config's figure. `/v1/voices`, the fit and the measuring climb all read it.
+
 ## 2.0.79 — 2026-12-07
 
 - After Update now, `GET /v1/update` reads an update as finished once its release is the version running. On a PC the runner that logged it goes down with the old server. The Windows installer now starts in `%TEMP%`, not in the WSL path, which Windows' cmd cannot use as its directory.
