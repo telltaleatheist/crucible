@@ -117,6 +117,7 @@ REPORT_DEFAULTS: tuple[tuple[str, Callable[[], Any]], ...] = (
     ("model_forms", list),
     ("ffmpeg", lambda: None),
     ("c_compiler", lambda: None),
+    ("server", lambda: None),
     ("notes", list),
     ("problems", list),
 )
@@ -893,6 +894,39 @@ def check_model_forms(host: Host) -> Section:
     return Section("model_forms", {"model_forms": entries}, tuple(findings))
 
 
+def check_server(host: Host) -> Section:
+    """Whether the server answering on this machine's port is the one its service runs
+    (CRU-30). A server started by hand holds the port, so the service cannot start and an
+    upgrade cannot stop the server through it."""
+    if host.config is None:
+        return Section("server", {})
+    from .. import local
+    from ..controller_client import LocalError
+
+    try:
+        url, name, _ = local.connection(host.home)
+        ping = local.request(url + "/v1/ping", timeout=5)
+    except (OSError, ValueError, LocalError):
+        return Section("server", {"server": {"answering": False}})
+    if ping.get("crucible") is not True or ping.get("name") != name:
+        return Section("server", {"server": {"answering": False}})
+    facts = {"answering": True, "pid": ping.get("pid"), "supervised": ping.get("supervised")}
+    if ping.get("supervised") is not False:
+        return Section("server", {"server": facts})
+    return Section(
+        "server",
+        {"server": facts},
+        (Finding.run(
+            "stray_server",
+            f"a Crucible server is running outside its service (pid {ping.get('pid')}, "
+            f"started by hand?). It holds {url}, so the service cannot start and an "
+            "upgrade cannot stop the server through it. `crucible local stop` ends it "
+            "with SIGTERM when nothing is loaded on it; then `crucible local start`",
+            "crucible local stop",
+        ),),
+    )
+
+
 CHECKS: tuple[Check, ...] = (
     check_backend,
     check_path,
@@ -909,6 +943,7 @@ CHECKS: tuple[Check, ...] = (
     check_job_types,
     check_model_forms,
     check_desktop_reserve,
+    check_server,
 )
 
 

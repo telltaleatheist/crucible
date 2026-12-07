@@ -220,6 +220,8 @@ Unauthenticated. Lets a client tell "wrong token" from "not a Crucible", and say
 | `api_version` | integer | yes | — |  |
 | `pairing_version` | integer | yes | — |  |
 | `auth` | `'token'` or `'none'` | yes | — | Whether every other route needs `Authorization: Bearer <token>` (`token`) or nothing (`none`, like Ollama: a bearer sent anyway is ignored). Answered here, without a token, so a client or an agent can tell before it asks anyone for one ([auth] mode, docs/DESIGN.md section 9). |
+| `pid` | integer or null | no | — | The serving process's id on its machine. |
+| `supervised` | boolean or null | no | — | Whether this process is the one the machine's service runs: false when a service is installed but this server was started some other way (by hand), and so holds the port the service needs; null where there is no service to be under. |
 
 ## Pairing
 
@@ -3347,6 +3349,8 @@ The weights that made the decision, as an artifact sidecar names them.
 | `api_version` | integer | yes | — |  |
 | `pairing_version` | integer | yes | — |  |
 | `auth` | `'token'` or `'none'` | yes | — | Whether every other route needs `Authorization: Bearer <token>` (`token`) or nothing (`none`, like Ollama: a bearer sent anyway is ignored). Answered here, without a token, so a client or an agent can tell before it asks anyone for one ([auth] mode, docs/DESIGN.md section 9). |
+| `pid` | integer or null | no | — | The serving process's id on its machine. |
+| `supervised` | boolean or null | no | — | Whether this process is the one the machine's service runs: false when a service is installed but this server was started some other way (by hand), and so holds the port the service needs; null where there is no service to be under. |
 
 ### `PollPairing`
 

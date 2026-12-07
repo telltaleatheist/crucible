@@ -4,6 +4,7 @@ import getpass
 import os
 import plistlib
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,6 +101,36 @@ def root_prefix(environ: Mapping[str, str] | None = None) -> list[str]:
             "or run this as root"
         )
     return root_argv(distro)
+
+
+def supervision(
+    home: Path | None = None, *, cgroup_file: Path = Path("/proc/self/cgroup"),
+    platform: str | None = None,
+) -> bool | None:
+    """Whether this process is the one its service runs (CRU-30): True under the service,
+    False when a service is installed on this machine but this process is not it (a server
+    started by hand, which holds the port so the service cannot start), None where there is
+    no service to be under (a Windows host, a checkout with nothing installed).
+
+    owens-pc, 2026-12-06: a `crucible serve` started by hand in WSL's /init.scope held 7100
+    and the service exited on start; every upgrade then failed to stop the server through
+    the service, and two releases went unpromoted for an hour."""
+    home = home if home is not None else user_home()
+    platform = platform if platform is not None else sys.platform
+    if platform in ("darwin", "win32"):
+        # Not said on a Mac until launchd's own mark on a job it started (XPC_SERVICE_NAME)
+        # has been checked there: a wrong False would have an upgrade stop the server the
+        # service runs. Windows hosts run no service.
+        return None
+    if installed_scope(home) is None:
+        return None
+    try:
+        text = cgroup_file.read_text(encoding="ascii")
+    except OSError:
+        return None
+    return any(
+        line.startswith("0::") and f"/{UNIT_NAME}" in line for line in text.splitlines()
+    )
 
 
 def installed_scope(home: Path) -> str | None:

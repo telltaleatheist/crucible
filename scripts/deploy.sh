@@ -241,6 +241,33 @@ py="$home/server/bin/python"
 PROBE
 }
 
+# Whether the server answering is the one the machine's service runs (CRU-30, GET /v1/ping's
+# `supervised`). Prints "stray <pid>" for a server started outside its service, else
+# "service" or "unknown(...)". owens-pc, 2026-12-06: a `crucible serve` started by hand
+# held 7100, the service could not start, and every upgrade failed to stop the server; two
+# releases waited an hour for a "now runs" that never came.
+stray_probe() {
+  probe_preamble
+  cat <<'PROBE'
+answer=$(curl -sS -m 8 "http://$host:$port/v1/ping" 2>/dev/null) || { echo "unknown(nothing answers)"; exit 0; }
+printf '%s' "$answer" | "$py" -c '
+import json, sys
+d = json.load(sys.stdin)
+print("stray %s" % d.get("pid") if d.get("supervised") is False else "service")
+'
+PROBE
+}
+
+say_stray() {
+  local machine="$1" state="$2"
+  case "$state" in
+    stray*)
+      echo "deploy: $machine: a Crucible server is running outside its service (pid ${state#stray }, started by hand?)."
+      echo "deploy:   It holds the port, so the service cannot start. This release's install stops it"
+      echo "deploy:   with SIGTERM when nothing is loaded on it; an older one cannot." ;;
+  esac
+}
+
 # Take the update hold (crucible/updating.py) BEFORE asking whether the server works: it
 # stops admitting work first and answers second, so nothing is admitted between the answer
 # and the restart (1.0.102 killed a phone song admitted 8 s after an idle answer). Prints
@@ -340,6 +367,17 @@ deploy_one() {
   local machine="$1" want="$2" started after
   started="$(date +%s)"
   if "install_$machine" "$want"; then
+    # A stray server is said at once, not after await_release has waited it out (CRU-30).
+    stray="$("on_$machine" "$(stray_probe)")"
+    case "$stray" in
+      stray*)
+        say_stray "$machine" "$stray"
+        echo "the install finished but a server outside the service still answers" \
+          | tee "$work/$machine.why"
+        echo "update hold: $("on_$machine" "$(release_probe)")"
+        echo $(( $(date +%s) - started )) > "$work/$machine.seconds"
+        return ;;
+    esac
     after="$(await_release "$machine" "$want")"
     if [ "$after" = "$want" ]; then
       echo "now runs $after"
@@ -350,6 +388,7 @@ deploy_one() {
     fi
   else
     echo "installer failed" > "$work/$machine.why"
+    say_stray "$machine" "$("on_$machine" "$(stray_probe)")"
     echo "update hold: $("on_$machine" "$(release_probe)")"
   fi
   echo $(( $(date +%s) - started )) > "$work/$machine.seconds"
@@ -366,6 +405,7 @@ for machine in $FLEET; do
     failed="$failed $machine(unreachable: ${BEFORE[$machine]})"; continue
   fi
 
+  say_stray "$machine" "$("on_$machine" "$(stray_probe)")"
   if [ "$interrupt" != "1" ]; then
     state="$("on_$machine" "$(hold_probe "$release")")"
     case "$state" in

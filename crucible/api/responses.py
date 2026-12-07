@@ -26,6 +26,16 @@ class Ping(_Open):
         "Answered here, without a token, so a client or an agent can tell before it asks "
         "anyone for one ([auth] mode, docs/DESIGN.md section 9)."
     )
+    pid: int | None = Field(
+        default=None,
+        description="The serving process's id on its machine.",
+    )
+    supervised: bool | None = Field(
+        default=None,
+        description="Whether this process is the one the machine's service runs: false when "
+        "a service is installed but this server was started some other way (by hand), and "
+        "so holds the port the service needs; null where there is no service to be under.",
+    )
 
 
 class ErrorBody(_Open):

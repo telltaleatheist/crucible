@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **A Crucible server started outside its service no longer blocks upgrades silently (CRU-30).** Found on owens-pc, 2026-12-06: a `crucible serve` started by hand held port 7100, the service exited on start, and every upgrade failed to stop the server through the service. Two releases waited an hour.
+  - `GET /v1/ping` now says the serving process's `pid` and whether its service runs it (`supervised`).
+  - `crucible doctor` reports `stray_server`: "a Crucible server is running outside its service (pid N, started by hand?)".
+  - `scripts/deploy.sh` says so before installing. After an install that still finds one, it fails at once instead of waiting.
+  - An upgrade (`crucible local shutdown`) ends such a server with SIGTERM when nothing is loaded or running on it, never SIGKILL, so the service can take the port back. If the server is busy, the upgrade refuses and says why.
+  - A Mac does not answer `supervised` yet.
+
 ## 2.0.67 — 2026-12-07
 
 - Fixed: a voice measured on a machine at more than its voices state now reaches `GET /v1/voices` and the fit check for every voice of its engine, packaged and pinned alike. On 2.0.66 the measured size was added in a way that the pinned voices' own check refused (a measured basis carries no estimate note), so those voices dropped out of `/v1/voices`. The packaged ones never saw the measured size at all.

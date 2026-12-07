@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from fastapi import Depends, Request, Response
@@ -15,13 +16,21 @@ from ..responses import Ping
 def register(routers: Routers, ctx: AppContext) -> None:
     public, private = routers.public, routers.private
     config = ctx.config
+    # Read once: a process does not move in or out of its service while it runs (CRU-30).
+    try:
+        from ... import service
+
+        supervised = service.supervision()
+    except Exception:  # an unreadable answer is no answer, never a guess
+        supervised = None
 
     @public.get("/ping", response_model=Ping, response_model_exclude_unset=True)
     async def ping() -> dict[str, Any]:
         """Unauthenticated. Lets a client tell "wrong token" from "not a Crucible", and
         says in `auth` whether this server asks for a token at all (`token` or `none`)."""
         return {"crucible": True, "name": config.name, "api_version": API_VERSION,
-                "pairing_version": 1, "auth": config.auth}
+                "pairing_version": 1, "auth": config.auth, "pid": os.getpid(),
+                "supervised": supervised}
 
     @public.post("/pairing/start", dependencies=[Depends(require_api_version)])
     async def start_pairing(body: StartPairing, request: Request, response: Response) -> dict:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -291,7 +293,63 @@ def _shutdown_service(home: Path) -> None:
     observed = service.status(service.mechanism_for(config.backend_kind),
                               service.user_home(), runner=service.subprocess_runner)
     if observed.installed:
+        stop_a_stray_server(home)
         run_engine_verb("stop")
+
+
+# How long a server started outside its service has to end after SIGTERM before the upgrade
+# gives up on it (it unloads nothing: it is stopped only when nothing is resident).
+STRAY_STOP_SECONDS = 60.0
+
+
+def stop_a_stray_server(home: Path, *, kill: Callable[[int, int], None] = os.kill,
+                        wait_s: float = STRAY_STOP_SECONDS) -> int | None:
+    """End a Crucible server that is running outside its service (CRU-30), so the service
+    can take the port back: the pid it names, SIGTERM only, and only while nothing is
+    resident or running on it. Returns that pid, or None when the server answering is the
+    service's own or none answers. Refuses by name when the stray server is busy.
+
+    owens-pc, 2026-12-06: a `crucible serve` started by hand held 7100; the service exited
+    on start, and every upgrade failed to stop the server through the service
+    (`local_stop_failed: The paired engine is answering`)."""
+    url, name, token = connection(home)
+    try:
+        ping = request(url + "/v1/ping", timeout=INFO_TIMEOUT)
+    except (OSError, ValueError, LocalError):
+        return None
+    if ping.get("crucible") is not True or ping.get("name") != name:
+        return None
+    pid = ping.get("pid")
+    if ping.get("supervised") is not False or not isinstance(pid, int):
+        return None
+    try:
+        activity = request(url + "/v1/activity", token=token, timeout=INFO_TIMEOUT)
+    except (OSError, ValueError, LocalError) as exc:
+        raise LocalError(
+            f"stray_server: a Crucible server is running outside its service (pid {pid}, "
+            f"started by hand?), and what it holds could not be read ({exc}), so it was "
+            f"left running. Stop it yourself (kill -TERM {pid}), then run this again"
+        ) from exc
+    busy = [what for what in ("resident", "running") if activity.get(what)]
+    if busy:
+        raise LocalError(
+            f"stray_server: a Crucible server is running outside its service (pid {pid}, "
+            f"started by hand?), and it has work on it ({', '.join(busy)}), so it was left "
+            f"running. When it is idle, stop it (kill -TERM {pid}) or run this again"
+        )
+    kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        try:
+            request(url + "/v1/ping", timeout=INFO_TIMEOUT)
+        except (OSError, ValueError, LocalError):
+            return pid
+        time.sleep(SETTLE_POLL_SECONDS)
+    raise LocalError(
+        f"stray_server: the Crucible server running outside its service (pid {pid}) was "
+        f"sent SIGTERM and still answered {wait_s:.0f} s later; it was not killed. Find "
+        "out what it is waiting on, stop it, then run this again"
+    )
 
 
 def _controller_bearer(home: Path) -> str:

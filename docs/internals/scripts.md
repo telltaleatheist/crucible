@@ -205,6 +205,22 @@ different operator has a different list.
   the subshells share stdin; `|| answer=""` turns a closed stdin into a refusal.
 - `--only` names are validated; the retired names `wsl` and `windows` are refused with what
   replaced them.
+- **A server outside its service is said, before and after the install (CRU-30).**
+  `stray_probe` reads `GET /v1/ping`'s `supervised`. A server started by hand holds the port,
+  so the service cannot start, and an older release's install cannot stop it through the
+  service. owens-pc, 2026-12-06: 2.0.53 and 2.0.54 waited an hour for a "now runs" that never
+  came. The deploy prints the stray's pid before installing. After an install that still finds
+  one, it fails at once and does not wait out `await_release`. From 2.0.68 the install itself
+  (`crucible local shutdown`) ends a stray with SIGTERM when nothing is loaded on it.
+
+### Restoring a machine after a checkout server
+
+After live tests against a checkout's `crucible serve`, stop that server, then give the
+machine back to its service: `crucible service start`, or on owens-pc
+`wsl -u root -e systemctl start crucible.service`. Never start `crucible serve` by hand to
+"restore" it. That is the stray that blocked two releases. Check with
+`cat /proc/$(pgrep -f "bin/crucible serve")/cgroup`, which must name `crucible.service`, or
+with `crucible doctor` (`stray_server`).
 
 ## Tests (`tests.sh`)
 
