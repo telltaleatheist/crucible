@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.61 — 2026-12-07
+
 - The Measurements table shows a model whose load the card's arithmetic refused in the last climb as "computed not to fit", not as untested.
 
 ## 2.0.60 — 2026-12-07
