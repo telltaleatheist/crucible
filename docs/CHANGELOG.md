@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.75 — 2026-12-07
+
 - The measuring watchdog decides that an engine is held at its memory cap from the engine's own memory (everything but its page cache), not from the cgroup's total. A throttled engine sits just under its cap and so was seen late.
 
 ## 2.0.74 — 2026-12-07
