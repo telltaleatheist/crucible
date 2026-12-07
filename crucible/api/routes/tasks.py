@@ -27,7 +27,12 @@ def register(routers: Routers, ctx: AppContext) -> None:
         running). A `measure` task (`model`, optional `form` and `context`) loads the model
         through Crucible's own doors, serves one chat while it samples the card and the
         model's host memory twice a second, unloads it, and keeps what it took in the task's
-        `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as
+        `result` and in this machine's `measurements.json`. With `kind` `tts`, `image` or
+        `audio` it measures a voice, an image or an audio model instead: its load job and
+        one representative job at two sizes (seconds of speech, megapixels, seconds of
+        audio, a song's sections), with the memory each took, what one more unit of that
+        size costs, and its speed (real-time factor, or seconds per image), kept
+        in (`GET /v1/models` rows carry it as
         `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a
         newer engine build than the run was measured under; each run also records the
         weights it loaded, as `weights`; host memory is what the model must hold, and

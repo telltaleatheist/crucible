@@ -615,6 +615,70 @@
     await submit(request, 'measurements');
   }
 
+  // CRU-28: voices, music and image models, each measured by its own load and one job at two
+  // sizes. Each is measured on its own, from its row, after the person says yes.
+  async function measureKind(row) {
+    if (!window.confirm(
+      'Measure ' + row.model + '? Crucible loads it and runs two ' + row.kind +
+      ' jobs, one small and one larger; the card is busy for a few minutes and apps\' ' +
+      'requests wait their turn.'
+    )) {
+      return;
+    }
+    await submit({ type: 'measure', kind: row.kind, model: row.model }, 'measurements');
+  }
+
+  function renderOtherMeasurements(body, others) {
+    if (!others.length) {
+      return;
+    }
+    body.appendChild(el('p', { class: 'subhead', text: 'Voices, music and images' }));
+    var rows = el('div', { class: 'rows' });
+    for (var index = 0; index < others.length; index += 1) {
+      var row = others[index];
+      var measured = row.measured;
+      var detail = row.kind + (row.installed ? '' : ', not installed');
+      if (measured) {
+        detail += '; took ' + gibText(measured.total_bytes);
+        var axis = measured.axis || {};
+        if (axis.grows === false) {
+          detail += ', the same at every ' + axis.name;
+        } else if (axis.per_unit_bytes) {
+          detail += ', ' + gibText(axis.per_unit_bytes) + ' more per ' + axis.unit + ' of ' +
+            axis.name;
+        }
+        if (measured.speed) {
+          detail += '; ' + measured.speed.name + ' ' + measured.speed.value;
+        }
+        if (measured.stopped) {
+          detail += '; ' + measured.stopped;
+        }
+      }
+      var tone = row.status === 'fits' ? 'ok' : row.status === 'does not fit' ? 'bad' : '';
+      var action = el('span', { class: 'row-action' }, [chip(row.status, tone)]);
+      if (row.installed) {
+        action.appendChild(el('button', {
+          class: 'button quiet',
+          type: 'button',
+          disabled: state.running !== null,
+          onclick: (function (picked) {
+            return function () { measureKind(picked); };
+          })(row)
+        }, [measured ? 'Measure again' : 'Measure']));
+      }
+      rows.appendChild(el('div', { class: 'row' }, [
+        el('span', null, [
+          el('span', { class: 'row-title', text: row.model }),
+          el('span', { class: 'row-id', text: detail })
+        ]),
+        el('span', { class: 'row-size', text: measured ? measured.date : '' }),
+        el('span'),
+        action
+      ]));
+    }
+    body.appendChild(rows);
+  }
+
   function renderMeasurements() {
     var body = document.getElementById('measurements-body');
     body.textContent = '';
@@ -751,6 +815,7 @@
       rows.appendChild(cells);
     }
     body.appendChild(rows);
+    renderOtherMeasurements(body, view.other_rows || []);
     var last = view.last_climb;
     if (last && last.upper_bound) {
       body.appendChild(el('p', {

@@ -346,6 +346,9 @@ class TaskStore:
                 "its machine, so it cannot measure a model"
             )
         machine = self._measure_machine()
+        if request.get("kind") not in (None, "llm"):
+            measure.refuse_unless_idle(machine)
+            return
         plan, _ = self._measure_plan(request)
         measure.refuse_unless_idle(machine)
         measure.refuse_unless_it_fits(plan, machine)
@@ -486,9 +489,46 @@ class TaskStore:
         if stopped is not None:
             raise TaskCancelled(f"task {task.id} was cancelled")
 
+    async def _run_measure_kind(self, task: Task) -> None:
+        """A voice, music or image model (CRU-28, crucible/measurejobs.py): its load job and
+        one representative job at each of two sizes, the guards on throughout."""
+        from .. import VERSION, measurejobs
+        from ..client.connection import Connection
+
+        assert self._measure_machine is not None
+        machine = self._measure_machine()
+        door = measurejobs.JobDoor(
+            Connection(
+                url=f"http://127.0.0.1:{self._config.port}",
+                token=self._config.token or None,
+                name=None,
+                source="loopback",
+            )
+        )
+        stages = 0
+
+        def step(text: str) -> None:
+            nonlocal stages
+            stages += 1
+            self._from_thread(task, "step", {"name": text, "index": min(stages, 6), "total": 6})
+
+        try:
+            task.result = await asyncio.to_thread(
+                measurejobs.run, task.request["kind"], task.request["model"], machine, door,
+                home=self._config.home, backend=self._backend.kind, crucible_version=VERSION,
+                step=step, cancelled=lambda: task.cancel_requested,
+                cap_bytes=task.request.get("cap_bytes"),
+                free_floor=task.request.get("free_floor"),
+            )
+        except measure.Cancelled:
+            raise TaskCancelled(f"task {task.id} was cancelled") from None
+
     async def _run_measure(self, task: Task) -> None:
         from ..client.connection import Connection
 
+        if task.request.get("kind") not in (None, "llm"):
+            await self._run_measure_kind(task)
+            return
         assert self._measure_machine is not None
         task.raise_if_cancelled()
         machine = self._measure_machine()

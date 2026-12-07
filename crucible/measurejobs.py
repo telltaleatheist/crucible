@@ -1,0 +1,427 @@
+"""Measuring the other kinds of model: voices, music and image generators (CRU-28).
+
+Owen, 2026-12-06: "we need to figure out how to do that for the higgs voice models too. and
+yue2, and the image generators, etc". A chat model is measured by loading it and serving a chat
+(crucible/measure.py); every other kind is measured the same way through its own doors: its
+load job (`load-voice`, `load-image`, `load-audio`), then one representative job while the
+guards and the sampler run. The model comes off the card when that job ends, as it does for an
+app. Each kind states:
+
+- its representative job, at two points on its **size axis**, the thing whose growth costs
+  memory the way context does for a chat model: seconds of speech for a voice, megapixels for
+  an image, seconds of audio for music (a song's length follows its lyrics, so YuE2's two
+  points are one section and two);
+- its **speed figure**: the real-time factor for a voice or music (seconds of work for each
+  second of audio, timed on the job alone, the model already loaded), seconds per image.
+
+What it records is this machine's own: the card's and the host's peak over the baseline for
+each point, what one more unit of the axis costs, the load and job times, and where, when and
+under what (machine, date, OS, driver, weights revision, the engine's own versions where the
+job reports them). It is kept in measurements.json beside the chat models' rows, keyed by kind.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from . import footprints, measure
+from .errors import ApiError
+from .memorybudget import GIB
+
+KIND_TTS = "tts"
+KIND_IMAGE = "image"
+KIND_AUDIO = "audio"
+KINDS = (KIND_TTS, KIND_IMAGE, KIND_AUDIO)
+
+# A card rise between the two points under this is inside the reads' noise: the axis costs
+# nothing measurable here (the image generators and the voices preallocate).
+AXIS_NOISE_BYTES = 128 * 1024 * 1024
+
+# One job, the model already loaded, may take this long before the run gives up on it and
+# leaves it to end by itself (a YuE2 song took ~70 s on owens-pc, 2026-11-28).
+JOB_DEADLINE_S = 900.0
+
+PARAGRAPH = (
+    "The harbour town of Merrow sits where the river Alder meets the sea. Its fishing fleet "
+    "leaves before dawn and returns at dusk, and the market on the quay opens as soon as the "
+    "first boats are tied up. The lighthouse keeper logs every vessel that passes, along with "
+    "the weather, the tide and anything unusual she sees from the lamp room."
+)
+SONG_TAGS = (
+    "English, warm piano pop, expressive female voice, acoustic piano, rounded bass and light "
+    "drums, lyrical memorable melody, 88 BPM"
+)
+VERSE = (
+    "[Verse]\nThe kettle sings the morning in\nThe window fogs, the day begins\n"
+    "The street below is waking slow\nAnd every light is soft and low\n\n"
+)
+CHORUS = (
+    "[Chorus]\nStay, stay a while\nThe light is soft, the hour is mild\n"
+    "Stay, stay a while\nAnd let the morning hold us still\n\n"
+)
+
+
+@dataclass(frozen=True)
+class Point:
+    """One place on a kind's size axis: the job's params and the size it asks for."""
+
+    asked: float
+    params: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class KindSpec:
+    """How one kind of model is measured."""
+
+    kind: str
+    load: str
+    axis: str
+    unit: str
+    speed: str
+    points: Callable[[str], list[Point]]
+    size_of: Callable[[dict[str, Any], list[tuple[float, str, dict[str, Any]]], Point], float]
+    load_params: dict[str, Any] = field(default_factory=dict)
+
+
+def _tts_points(model: str) -> list[Point]:
+    """About 10 s of speech, then about 30 s, in chunks of one or three sentences rendered one
+    at a time, so the time is the voice's own."""
+    sentences = [part.strip() + "." for part in PARAGRAPH.split(".") if part.strip()]
+    short = [{"index": 0, "text": sentences[0]}]
+    whole = [{"index": number, "text": text} for number, text in enumerate(sentences)]
+    return [
+        Point(10.0, {"language": "en", "take": 0, "chunks": short, "width": 1}),
+        Point(30.0, {"language": "en", "take": 0, "chunks": whole, "width": 1}),
+    ]
+
+
+def _tts_seconds(done: dict[str, Any], events: list[tuple[float, str, dict[str, Any]]],
+                 point: Point) -> float:
+    return float(sum(data.get("seconds") or 0 for _, name, data in events if name == "chunk"))
+
+
+def _image_points(model: str) -> list[Point]:
+    return [
+        Point(768 * 768 / 1e6, {"prompt": "a red apple on a kitchen table, window light",
+                                "width": 768, "height": 768, "seed": 1}),
+        Point(1024 * 1024 / 1e6, {"prompt": "a red apple on a kitchen table, window light",
+                                  "width": 1024, "height": 1024, "seed": 1}),
+    ]
+
+
+def _image_megapixels(done: dict[str, Any], events: Any, point: Point) -> float:
+    return point.asked
+
+
+def _audio_points(model: str) -> list[Point]:
+    if model.startswith("yue"):
+        return [
+            Point(1.0, {"tags": SONG_TAGS, "lyrics": VERSE, "seed": 3}),
+            Point(2.0, {"tags": SONG_TAGS, "lyrics": VERSE + CHORUS, "seed": 3}),
+        ]
+    prompt = (
+        "TrackType: Music, VocalType: Instrumental. Warm lo-fi hip hop, dusty Rhodes, soft "
+        "vinyl crackle, laid-back boom bap drums, 84 BPM"
+    )
+    return [
+        Point(10.0, {"prompt": prompt, "duration_s": 10, "seed": 1}),
+        Point(30.0, {"prompt": prompt, "duration_s": 30, "seed": 1}),
+    ]
+
+
+def _audio_seconds(done: dict[str, Any], events: Any, point: Point) -> float:
+    audio = done.get("audio") or {}
+    found = audio.get("audio_seconds")
+    return float(found) if found else point.asked
+
+
+SPECS: dict[str, KindSpec] = {
+    KIND_TTS: KindSpec(
+        KIND_TTS, "load-voice", "seconds of speech", "s", "real-time factor",
+        _tts_points, _tts_seconds,
+    ),
+    KIND_IMAGE: KindSpec(
+        KIND_IMAGE, "load-image", "megapixels", "MP", "seconds per image",
+        _image_points, _image_megapixels,
+    ),
+    KIND_AUDIO: KindSpec(
+        KIND_AUDIO, "load-audio", "seconds of audio", "s", "real-time factor",
+        _audio_points, _audio_seconds,
+    ),
+}
+
+
+# ---- the door: Crucible's job queue, timed ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JobRun:
+    """One job through the queue: its final state, its `done` event's data, every event with
+    the seconds since submit it arrived at, and how long it took."""
+
+    state: dict[str, Any]
+    done: dict[str, Any]
+    events: list[tuple[float, str, dict[str, Any]]]
+    seconds: float
+
+
+class JobDoor:
+    """POST /v1/jobs and its event stream, as an app sends them."""
+
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    def job(self, body: dict[str, Any]) -> JobRun:
+        import urllib.error
+
+        from .client.transport import call, follow
+
+        started = time.monotonic()
+        try:
+            accepted = call(self._connection, "POST", "/v1/jobs", json_body=body)
+        except urllib.error.HTTPError as exc:
+            raise measure.refusal_of(exc, f"{body['type']} {body.get('model')}") from None
+        job_id = accepted["job_id"]
+        events: list[tuple[float, str, dict[str, Any]]] = []
+        for frame in follow(self._connection, f"/v1/jobs/{job_id}/events"):
+            events.append(
+                (time.monotonic() - started, frame.get("event") or "", frame.get("data") or {})
+            )
+        seconds = time.monotonic() - started
+        state = call(self._connection, "GET", f"/v1/jobs/{job_id}")
+        if state.get("status") != "done":
+            error = state.get("error") or {}
+            raise ApiError(
+                409, str(error.get("code") or "job_failed"),
+                f"{body['type']} {body.get('model')}: "
+                f"{error.get('message') or state.get('status')}",
+            )
+        done = next((data for _, name, data in events if name == "done"), {})
+        return JobRun(state, done, events, seconds)
+
+
+# ---- the run --------------------------------------------------------------------------------
+
+
+def _point_run(
+    spec: KindSpec, model: str, point: Point, machine: measure.Machine, door: Any, *,
+    home: Path, step: Callable[[str], None], cancelled: Callable[[], bool],
+    cap_bytes: int | None, free_floor: float | None, sample_s: float,
+    guard_interval_s: float,
+) -> dict[str, Any]:
+    """Load, one job, and the model off the card again: what it took at one point."""
+    measure.refuse_unless_idle(machine)
+    card_before = None if machine.card_used is None else machine.card_used()
+    host_before = machine.host_available()
+    guards = measure.default_guards(machine, host_before, cap_bytes=cap_bytes,
+                                    free_floor=free_floor)
+    watch = footprints.Watch(
+        home=home, model=model, estimate_bytes=0, card_before=card_before,
+        card_used=machine.card_used or (lambda: 0), pids=machine.pids,
+        working=lambda: True, say=step, sample_s=sample_s, keep_run=False,
+    )
+    guard = measure.Guard(machine, guards, step, guard_interval_s)
+    loaded: JobRun | None = None
+    ran: JobRun | None = None
+    failure: str | None = None
+    try:
+        watch.start()
+        guard.start()
+        step(f"load {model}")
+        loaded = measure._bounded(
+            lambda: door.job({"type": spec.load, "model": model, "params": spec.load_params}),
+            guard,
+        )
+        measure._raise_if(cancelled)
+        step(f"{spec.kind} job at {point.asked:g} {spec.unit}")
+        ran = measure._bounded(
+            lambda: door.job({"type": spec.kind, "model": model, "params": point.params}),
+            guard, deadline_s=JOB_DEADLINE_S,
+        )
+        watch.sample()
+    except measure.Cancelled:
+        raise
+    except Exception as exc:
+        if guard.tripped is None:
+            raise
+        failure = str(exc)
+    finally:
+        guard.stop()
+        watch.finish()
+        measure._wait_until_idle(machine, 120.0)
+    if guard.tripped is not None:
+        stopped = guard.tripped
+        return {
+            "asked": point.asked, "stopped": f"stopped by {stopped.guard} ({stopped.detail})",
+            "observed_bytes": stopped.observed_bytes, "detail": failure,
+        }
+    assert loaded is not None and ran is not None
+    size = spec.size_of(ran.done, ran.events, point)
+    return {
+        "asked": point.asked,
+        "size": size,
+        "card_bytes": watch.card_peak,
+        "host_bytes": watch.ram_peak or None,
+        "card_before_bytes": card_before,
+        "load_s": round(loaded.seconds, 2),
+        "job_s": round(ran.seconds, 2),
+        "reads": watch.reads,
+        "revision": _revision(ran.done),
+        "versions": _versions(ran.done),
+    }
+
+
+def _revision(done: dict[str, Any]) -> str | None:
+    for key in ("image", "audio", "voice"):
+        block = done.get(key)
+        if isinstance(block, dict) and block.get("revision"):
+            return str(block["revision"])
+        if isinstance(block, dict) and block.get("identity"):
+            return str(block["identity"])
+    return None
+
+
+def _versions(done: dict[str, Any]) -> Any:
+    for key in ("image", "audio"):
+        block = done.get(key)
+        if isinstance(block, dict) and block.get("versions"):
+            return block["versions"]
+    return None
+
+
+def axis_cost(points: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """What one more unit of the axis costs on the card (or in host memory where there is no
+    card), from the two points; `grows` false when the rise is inside the reads' noise."""
+    taken = [p for p in points if p.get("size") is not None and "stopped" not in p]
+    if len(taken) < 2:
+        return None
+    small, big = taken[0], taken[-1]
+    key = "card_bytes" if small.get("card_bytes") is not None else "host_bytes"
+    if small.get(key) is None or big.get(key) is None or big["size"] <= small["size"]:
+        return None
+    rise = big[key] - small[key]
+    grows = rise > AXIS_NOISE_BYTES
+    return {
+        "per_unit_bytes": max(0, int(rise / (big["size"] - small["size"]))) if grows else 0,
+        "grows": grows,
+        "of": key,
+    }
+
+
+def speed_figure(spec: KindSpec, points: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The kind's speed, from the larger point the run took (the job alone, the model loaded)."""
+    taken = [p for p in points if p.get("size") and "stopped" not in p]
+    if not taken:
+        return None
+    point = taken[-1]
+    if spec.kind == KIND_IMAGE:
+        return {"name": spec.speed, "value": round(point["job_s"], 2),
+                "note": f"one {point['size']:.2f} MP image at the model's default steps"}
+    return {"name": spec.speed, "value": round(point["job_s"] / point["size"], 3),
+            "note": f"{point['job_s']:.1f} s of work for {point['size']:.1f} s of audio, "
+                    "the model already loaded; under 1 is faster than real time"}
+
+
+def run(
+    kind: str, model: str, machine: measure.Machine, door: Any, *, home: Path,
+    backend: str, crucible_version: str, step: Callable[[str], None] = lambda text: None,
+    cancelled: Callable[[], bool] = lambda: False, cap_bytes: int | None = None,
+    free_floor: float | None = None, sample_s: float = measure.SAMPLE_S,
+    guard_interval_s: float = measure.GUARD_INTERVAL_S,
+) -> dict[str, Any]:
+    """Measure one model of `kind` at the two points of its axis and keep what it took. A
+    guard's stop at the larger point keeps the smaller one and says where it stopped."""
+    spec = SPECS.get(kind)
+    if spec is None:
+        raise ApiError(400, "kind_not_measured",
+                       f"measuring covers {['llm', *KINDS]}; {kind!r} is not one of them")
+    points: list[dict[str, Any]] = []
+    for point in spec.points(model):
+        measure._raise_if(cancelled)
+        found = _point_run(
+            spec, model, point, machine, door, home=home, step=step, cancelled=cancelled,
+            cap_bytes=cap_bytes, free_floor=free_floor, sample_s=sample_s,
+            guard_interval_s=guard_interval_s,
+        )
+        points.append(found)
+        if "stopped" in found:
+            break
+    now = datetime.now(timezone.utc)
+    identity = machine.system()
+    taken = [p for p in points if "stopped" not in p]
+    peak = max((p.get("card_bytes") or p.get("host_bytes") or 0 for p in taken), default=None)
+    record = {
+        "kind": kind, "model": model, "backend": backend, "form": None,
+        "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
+        "measured_at": now.isoformat(), "crucible_version": crucible_version,
+        "os": identity.get("os"), "driver": identity.get("driver"),
+        "weights": {"revision": next((p["revision"] for p in taken if p.get("revision")), None)},
+        "versions": next((p["versions"] for p in taken if p.get("versions")), None),
+        "axis": {"name": spec.axis, "unit": spec.unit, **(axis_cost(points) or {})},
+        "points": points,
+        "total_bytes": peak or None,
+        "speed": speed_figure(spec, points),
+        "stopped": next((p["stopped"] for p in points if "stopped" in p), None),
+    }
+    keep(home, record)
+    return record
+
+
+# ---- kept beside the chat models' rows ---------------------------------------------------------
+
+
+def key(kind: str, model: str, backend: str) -> str:
+    return f"{kind}:{model}|{backend}|"
+
+
+def keep(home: Path, record: dict[str, Any]) -> None:
+    with measure._LOCK:
+        document = measure._read_all(home)
+        document[key(record["kind"], record["model"], record["backend"])] = record
+        path = measure.measurements_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        writing = path.with_name(path.name + ".writing")
+        writing.write_text(json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(writing, path)
+
+
+def read(home: Path, kind: str, model: str, backend: str) -> dict[str, Any] | None:
+    try:
+        with measure._LOCK:
+            return measure._read_all(home).get(key(kind, model, backend))
+    except (OSError, ValueError):
+        return None
+
+
+def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -> list[dict[str, Any]]:
+    """One row per (kind, model, installed) subject: measured here or untested, with its
+    memory, axis cost and speed."""
+    rows = []
+    for kind, model, installed in subjects:
+        found = read(home, kind, model, backend)
+        rows.append({
+            "kind": kind, "model": model, "installed": installed,
+            "status": "untested" if found is None else (
+                "does not fit" if found.get("total_bytes") is None else "fits"
+            ),
+            "measured": None if found is None else {
+                "total_bytes": found.get("total_bytes"),
+                "axis": found.get("axis"),
+                "speed": found.get("speed"),
+                "points": found.get("points"),
+                "date": found.get("date"),
+                "driver": found.get("driver"),
+                "weights_revision": (found.get("weights") or {}).get("revision"),
+                "stopped": found.get("stopped"),
+            },
+        })
+    return rows
+
+
+def gib(value: int | None) -> str:
+    return "-" if value is None else f"{value / GIB:.2f} GiB"

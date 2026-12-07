@@ -7,6 +7,14 @@ notes.
 
 ## Unreleased
 
+- **Measuring covers voices, music and image models (CRU-28).** Owen, 2026-12-06: "we need to figure out how to do that for the higgs voice models too. and yue2, and the image generators". `crucible measure --kind tts|image|audio <id>` (or `"kind"` on the measure task, or the Measure button on its row in the Measurements panel) loads the model through its own load job. It then runs one representative job at two sizes, with the guards on:
+  - a voice speaks one sentence, then a short paragraph, one chunk at a time;
+  - an image model makes a 768x768 image, then a 1024x1024 one;
+  - Stable Audio makes 10 s, then 30 s;
+  - YuE2 sings one verse, then a verse and a chorus.
+
+  It records the memory each size took, what one more second or megapixel costs (or that it costs nothing measurable), the load and job times, and the speed: the real-time factor for speech and music (seconds of work for each second of audio, timed with the model already loaded), and seconds per image for pictures. These go in `measurements.json` and `GET /v1/measurements` (`other_rows`). If a guard stops the larger size, the smaller size is kept.
+
 ## 2.0.61 — 2026-12-07
 
 - The Measurements table shows a model whose load the card's arithmetic refused in the last climb as "computed not to fit", not as untested.

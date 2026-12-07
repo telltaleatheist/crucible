@@ -132,7 +132,7 @@ class TaskCreate(BaseModel):
         "repair": ("scope",),
         "measure": (
             "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm",
-            "speed",
+            "speed", "kind",
         ),
         "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor"),
     }

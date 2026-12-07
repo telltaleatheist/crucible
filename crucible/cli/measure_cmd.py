@@ -176,7 +176,55 @@ def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
     if args.model is None:
         print("crucible: say which model to measure, or --stale", file=sys.stderr)
         return EXIT_REFUSED
+    if args.kind not in (None, "llm"):
+        return _measure_kind(connection, args)
     return _measure_one(connection, args, args.model, args.form)
+
+
+def _measure_kind(connection: Connection, args: argparse.Namespace) -> int:
+    """A voice, music or image model (CRU-28): two jobs, one small and one larger."""
+    body: dict[str, Any] = {"type": "measure", "kind": args.kind, "model": args.model}
+    for name in ("cap_bytes", "free_floor"):
+        if getattr(args, name) is not None:
+            body[name] = getattr(args, name)
+    accepted = call(connection, "POST", "/v1/tasks", json_body=body)
+    task_id = accepted["task_id"]
+    for event in follow(connection, f"/v1/tasks/{task_id}/events"):
+        data = event.get("data") or {}
+        if event.get("event") == "step":
+            print(f"  {data.get('name')}", file=sys.stderr)
+    state = call(connection, "GET", f"/v1/tasks/{task_id}")
+    if state["state"] != "done":
+        error = state.get("error") or {}
+        print(f"crucible: measuring {args.model} {state['state']}: {error.get('code', '')} "
+              f"{error.get('message', '')}".rstrip(), file=sys.stderr)
+        return EXIT_REFUSED
+    for line in kind_lines(state["result"]):
+        print(line)
+    return EXIT_STOPPED if state["result"].get("stopped") else EXIT_OK
+
+
+def kind_lines(record: dict[str, Any]) -> list[str]:
+    axis = record.get("axis") or {}
+    lines = [f"{record['model']} ({record['kind']}) on {record['machine']}, {record['date']}:"]
+    for point in record.get("points") or []:
+        if "stopped" in point:
+            lines.append(f"  at {point['asked']:g} {axis.get('unit', '')}: {point['stopped']}")
+            continue
+        took = point["card_bytes"] if point.get("card_bytes") is not None else point.get(
+            "host_bytes")
+        lines.append(
+            f"  {point['size']:.2f} {axis.get('unit', '')}: {gib_text(took or 0, 2)}, loaded "
+            f"in {point['load_s']:.1f} s, the job took {point['job_s']:.1f} s"
+        )
+    if axis.get("grows") is False:
+        lines.append(f"  {axis['name']}: no cost measurable between the two")
+    elif axis.get("per_unit_bytes"):
+        lines.append(f"  {axis['name']}: {axis['per_unit_bytes']:,} B more per {axis['unit']}")
+    speed = record.get("speed")
+    if speed:
+        lines.append(f"  {speed['name']}: {speed['value']} ({speed['note']})")
+    return lines
 
 
 def _measure_stale(connection: Connection, args: argparse.Namespace) -> int:
@@ -281,6 +329,10 @@ def add_parser(subparsers: Any) -> None:
     )
     parser.add_argument("model", nargs="?", default=None,
                         help="the model id (GET /v1/models); leave it out with --stale")
+    parser.add_argument("--kind", default=None, choices=("llm", "tts", "image", "audio"),
+                        help="the kind of model: a voice (tts), an image or an audio "
+                             "(music) model is measured by its own load and one job at two "
+                             "sizes (default: a chat model)")
     parser.add_argument("--climb", action="store_true",
                         help="measure this machine: from the largest installed model the "
                              "card's arithmetic says fits, up while each fits with room to "

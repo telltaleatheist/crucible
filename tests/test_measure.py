@@ -190,11 +190,12 @@ def test_a_measure_task_names_a_model_and_takes_no_other_task_s_fields() -> None
     assert TaskCreate(type="measure", model="qwen3.5-9b").request() == {
         "type": "measure", "model": "qwen3.5-9b", "form": None, "context": None,
         "cap_bytes": None, "free_floor": None, "single": None, "confirm": None, "speed": None,
+        "kind": None,
     }
     with pytest.raises(ValueError):
         TaskCreate(type="measure")
     with pytest.raises(ValueError):
-        TaskCreate(type="measure", model="x", kind="model")
+        TaskCreate(type="measure", model="x", id="model")
 
 
 def test_the_task_s_own_checks_refuse_what_cannot_be_measured_here() -> None:

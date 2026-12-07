@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from ... import manifests, measureclimb, weights
+from ... import catalog, manifests, measureclimb, measurejobs, weights
 from ..context import AppContext, Routers
 
 
@@ -43,7 +43,23 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
             ),
         },
         "last_climb": measureclimb.last_climb(ctx.config.home),
+        "other_rows": measurejobs.table(ctx.config.home, _other_subjects(ctx), kind),
     }
+
+
+def _other_subjects(ctx: AppContext) -> list[tuple[str, str, bool]]:
+    """The voices, music and image models on this backend (CRU-28), each measured by its own
+    load job and one representative job. A zeroshot voice needs a reference clip to load, so
+    it is not offered."""
+    from ...voicecatalog import load_all_voices
+
+    zeroshot = {voice.id for voice in load_all_voices().values() if voice.kind == "zeroshot"}
+    found = []
+    for subject in catalog.subjects(ctx.config, ctx.backend):
+        if subject.job_type not in measurejobs.KINDS or subject.id in zeroshot:
+            continue
+        found.append((subject.job_type, subject.id, subject.installed() is not None))
+    return found
 
 
 def register(routers: Routers, ctx: AppContext) -> None:

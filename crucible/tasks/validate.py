@@ -177,9 +177,25 @@ def validate_measure_climb(config: Config, backend: Backend, request: dict[str, 
 def validate_measure(config: Config, backend: Backend, request: dict[str, Any]) -> None:
     """A measure task names a model this backend has a block for, one of its forms, and a
     context the model serves (crucible/measure.py)."""
-    from .. import manifests
+    from .. import manifests, measurejobs
 
     model = request["model"]
+    kind = request.get("kind")
+    if kind is not None and kind != "llm":
+        # A voice, a music or an image model (CRU-28): its own load job refuses an id it
+        # does not know, by name.
+        if kind not in measurejobs.KINDS:
+            raise ApiError(
+                400, "kind_not_measured",
+                f"measuring covers {['llm', *measurejobs.KINDS]}; {kind!r} is not one of them",
+            )
+        stray = [name for name in ("form", "context", "single", "confirm") if request.get(name)]
+        if stray:
+            raise ApiError(
+                400, "invalid_request",
+                f"{stray} are a chat model's; a {kind} model is measured at its own two sizes",
+            )
+        return
     try:
         manifest = manifests.load_manifest(model)
     except manifests.ManifestError:
