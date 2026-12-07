@@ -180,6 +180,27 @@ def validate_assets(assets: list[dict], version: str, *, fetch=fetch_asset,
     if attested[0] != published:
         raise ValueError(
             f'{wheel} hashes to {published} but {wheel_sha} attests {attested[0]}')
+    check_sums(names, wheel, published, version, fetch)
+
+
+SUMS = 'SHA256SUMS'
+
+
+def check_sums(names: list[str], wheel: str, wheel_digest: str, version: str, fetch) -> None:
+    """A release that carries SHA256SUMS (CRU-40: what updatekit checks a download against)
+    lists every other asset in it, and its line for the wheel is the wheel's digest."""
+    if SUMS not in names:
+        return
+    lines: dict[str, str] = {}
+    for line in fetch(version, SUMS).decode('utf-8').splitlines():
+        parts = line.split()
+        if len(parts) == 2 and re.fullmatch(r'[a-f0-9]{64}', parts[0]):
+            lines[parts[1].lstrip('*')] = parts[0]
+    missing = [name for name in names if name != SUMS and name not in lines]
+    if missing:
+        raise ValueError(f'{SUMS} does not list {missing}')
+    if lines[wheel] != wheel_digest:
+        raise ValueError(f'{SUMS} gives {wheel} {lines[wheel]}, but it hashes to {wheel_digest}')
 
 
 def fleet_of(deploy_sh: Path = DEPLOY_SH) -> list[str]:

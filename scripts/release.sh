@@ -127,6 +127,17 @@ SETUP_EXE="$OUT/crucible-setup-$VERSION.exe"
 [ -s "$SETUP_EXE" ] || fail "expected asset $SETUP_EXE was not built"
 
 ASSETS=("$SDIST" "$WHEEL" "$WHEEL_SHA" "$TGZ" "$BOOT" "$INSTALL_SH" "$INSTALL_PS1" "$SETUP_EXE")
+# SHA256SUMS (CRU-40): every other asset's digest, the release format updatekit and
+# BookForge's updater share. An update checks its download against it before running it.
+# Integrity only, not a signature (Owen, 2026-12-07: unsigned).
+SUMS="$OUT/SHA256SUMS"
+for asset in "${ASSETS[@]}"; do
+  if command -v sha256sum >/dev/null 2>&1; then digest="$(sha256sum < "$asset")"
+  else digest="$(shasum -a 256 < "$asset")"; fi
+  printf '%s  %s\n' "${digest%% *}" "$(basename "$asset")"
+done > "$SUMS" || fail "could not write $SUMS"
+[ "$(wc -l < "$SUMS")" -eq "${#ASSETS[@]}" ] || fail "$SUMS does not list every asset"
+ASSETS+=("$SUMS")
 ASSET_LIST="$OUT/$(python scripts/promote_release.py --write-asset-list "$OUT" "${ASSETS[@]}")" \
   || fail "could not write the asset list into $OUT"
 

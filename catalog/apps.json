@@ -1,0 +1,17 @@
+{
+  "catalog": 1,
+  "revision": 1,
+  "homes": [
+    {"key": "gh", "releases": "https://api.github.com/repos/telltaleatheist/{repo}/releases?per_page={count}", "order": 1}
+  ],
+  "catalog_sources": [
+    "https://owenmorgan.com/apps/catalog.json",
+    "https://raw.githubusercontent.com/telltaleatheist/crucible/main/catalog/apps.json"
+  ],
+  "apps": [
+    {"key": "crucible", "name": "Crucible", "repo": "crucible", "tag_prefix": "v",
+     "files": {"windows": "install.ps1", "mac": "install.sh", "linux": "install.sh"}},
+    {"key": "bookforge", "name": "BookForge", "repo": "bookforge-releases", "tag_prefix": "v",
+     "files": {"windows": "BookForge-Setup-v{version}.exe", "mac-arm64": "BookForge-v{version}-mac-arm64.dmg", "linux": "BookForge-v{version}-x86_64.AppImage"}}
+  ]
+}

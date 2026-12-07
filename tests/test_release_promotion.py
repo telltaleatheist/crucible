@@ -507,3 +507,20 @@ def test_promote_imports_nothing_from_the_deleted_pack_module():
     for literal in literals:
         for gone in ['rootfs', 'envpacks.json', '.tar.zst']:
             assert gone not in literal, f'promote_release.py still names {gone}: {literal!r}'
+
+
+# ---- SHA256SUMS (CRU-40) --------------------------------------------------------------------
+
+
+def test_sha256sums_must_list_every_other_asset_and_the_wheel_s_digest():
+    names = ['crucible-9.9.9-py3-none-any.whl', 'install.sh', 'SHA256SUMS']
+    good = f'{WHEEL_DIGEST}  {names[0]}\n{"a" * 64}  install.sh\n'.encode()
+    promote_release.check_sums(names, names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: good)
+    partial = f'{WHEEL_DIGEST}  {names[0]}\n'.encode()
+    with pytest.raises(ValueError, match="does not list"):
+        promote_release.check_sums(names, names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: partial)
+    wrong = f'{"0" * 64}  {names[0]}\n{"a" * 64}  install.sh\n'.encode()
+    with pytest.raises(ValueError, match="hashes to"):
+        promote_release.check_sums(names, names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: wrong)
+    # a release cut before SHA256SUMS existed passes as before
+    promote_release.check_sums(names[:2], names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: b'')

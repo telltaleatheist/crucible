@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **updatekit: one update library for Owen's Python apps (CRU-40).** Owen, 2026-12-07: "just write an update library that can be shared between python apps".
+  - It lives in `updatekit/`, self-contained and standard library only, with no Crucible imports.
+  - It reads the apps catalog, `catalog/apps.json`, to be published at `https://owenmorgan.com/apps/catalog.json`. BookForge's updater reads the same file. It finds the newest full release carrying this platform's file and `SHA256SUMS`, downloads the file, and refuses it unless it matches `SHA256SUMS`.
+  - It runs the install in a detached process with the app's own hooks, logging `started`, `finished` or `failed`.
+  - Adding an app is one catalog entry (docs/catalog.md). `python -m updatekit catalog check` checks the file, and `python catalog/publish.py` publishes it.
+- Every release now carries `SHA256SUMS`, listing every other asset. Promoting a release checks that it lists them all and that its wheel line is right.
+
 ## 2.0.75 — 2026-12-07
 
 - The measuring watchdog decides that an engine is held at its memory cap from the engine's own memory (everything but its page cache), not from the cgroup's total. A throttled engine sits just under its cap and so was seen late.
