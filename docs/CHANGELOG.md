@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.8.6 — 2026-12-07
+
 - **`release-update.sh` ends by naming the machines that now offer Update now**, and the release each runs. It no longer says a machine will offer one when it already runs the release.
 
 ## 3.8.5 — 2026-12-07
