@@ -7,11 +7,6 @@ notes.
 
 ## Unreleased
 
-## 3.5.4 — 2026-12-07
-
-- **A measurement that is running when Update when done is chosen now finishes (CRU-45).** A task's own later steps (loading the model, running its job) came back through Crucible's doors and were refused under the waiting update's hold, so the task failed. Each running task now holds a secret that its own steps send back, and only those steps pass the hold. Another app on the same machine still waits with `503 server_updating`.
-
-## 3.5.3 — 2026-12-07
 - **updatekit reads the catalog as app-updater does, and downloads like it (CRU-43).**
   - **Catalog:** a home may say its `kind` (`github`, `gitea` or `static`), and an app may list its own `homes` in order. A static home is a `releases.json` on any web server, and its download addresses may be relative to it. The checker notes an unknown kind or home and never refuses a catalog over them.
   - **Downloads:** they go through a `.part` file. Only 30 s of silence ends an attempt; the whole body has no time limit. A retry resumes with `Range`, but only when the 206 starts exactly where the file stopped. 5xx, 429 and broken connections are retried within a budget.
@@ -19,6 +14,12 @@ notes.
   - **Release lists:** they ask for 10 releases and are sent with their ETag, so an unchanged list is answered 304 from the kept copy. A check names the newest release it skipped, and why (`skipped`).
   - **Crucible:** it checks for updates at start and when asked, and no longer every six hours (Owen: "check at every start and when asked, never on a timer"). It clears old downloads at start. An update whose release is the version now running reads as finished, whatever its log says.
   - **Publishing the catalog:** it copies to a temporary name and moves the file into place, and its read-back waits up to 90 s, failing with a plain sentence rather than a traceback.
+
+## 3.5.4 — 2026-12-07
+
+- **A measurement that is running when Update when done is chosen now finishes (CRU-45).** A task's own later steps (loading the model, running its job) came back through Crucible's doors and were refused under the waiting update's hold, so the task failed. Each running task now holds a secret that its own steps send back, and only those steps pass the hold. Another app on the same machine still waits with `503 server_updating`.
+
+## 3.5.3 — 2026-12-07
 
 - **The Mac window scrolls with the trackpad again.** Two-finger scrolling did nothing, because the Mac sends it as a different kind of event from a mouse wheel. Wheel scrolling on both machines now moves the same distance per notch.
 
