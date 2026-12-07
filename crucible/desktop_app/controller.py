@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -65,6 +66,31 @@ TASK_CHANGES = frozenset({"task.running", "task.done", "task.failed", "task.canc
 RECONNECT_SECONDS = (1.0, 2.0, 4.0, 8.0, 15.0)
 
 HOST_ERRORS = (CrucibleError, OSError, ValueError, RuntimeError)
+
+
+# What a busy server is doing, in plain words (CRU-45), by the job or task type its
+# server_working refusal names.
+WORK_WORDS = {
+    "tts": "reading text aloud", "asr": "transcribing audio", "align": "aligning audio",
+    "image": "making an image", "audio": "making music", "video": "making a video",
+    "measure": "measuring a model", "measure-climb": "measuring this machine",
+    "pull": "downloading a model", "install": "installing", "load-model": "loading a model",
+    "load-voice": "loading a voice", "rvc": "converting a voice", "denoise": "cleaning audio",
+    "segment": "cutting out an image", "score": "writing a score",
+}
+_WORK_TYPE = re.compile(r"\b(?:job|task) \w+ \(([\w-]+)\)")
+
+
+def busy_words(message: str) -> str:
+    """The work a server_working refusal names, in plain words: "measuring a model"."""
+    kinds = _WORK_TYPE.findall(message)
+    if kinds:
+        return " and ".join(dict.fromkeys(WORK_WORDS.get(kind, f"a {kind} job") for kind in kinds))
+    if "chat completion" in message:
+        return "a chat"
+    if "waiting in the queue" in message:
+        return "work waiting in its queue"
+    return "a job"
 
 
 def update_refusal_words(error: ApiError) -> str:
@@ -393,13 +419,22 @@ class Controller:
             return None
         return str(found.get("latest"))
 
+    def update_pending(self) -> bool:
+        """An update waits for the current work to finish (CRU-45)."""
+        found = self.doc("update")
+        return isinstance(found, Mapping) and bool(found.get("pending"))
+
     def update_now(self) -> None:
         """"Update now" (CRU-38): asks first in the window's own dialog, with what the newer
         releases change in plain words; the server takes its updating hold, starts the
-        installer detached and restarts. A refusal (a job running) is shown, not hidden."""
+        installer detached and restarts. A busy server (CRU-45) offers to update when the
+        work finishes, never stopping it; pressed while one waits, it offers to cancel."""
         found = self.doc("update") or {}
         latest = self.update_available()
         if latest is None:
+            return
+        if self.update_pending():
+            self.cancel_pending_update(latest)
             return
         changes: list[str] = []
         for note in found.get("notes") or []:
@@ -424,13 +459,41 @@ class Controller:
             try:
                 self.api.send("POST", "/v1/update/install")
             except ApiError as exc:
-                self.ask(screens.Question(
-                    title=f"Crucible can't update to {latest} right now",
-                    lines=(update_refusal_words(exc),), yes="OK", no=""))
-                raise
+                if exc.code != "server_working":
+                    self.ask(screens.Question(
+                        title=f"Crucible can't update to {latest} right now",
+                        lines=(update_refusal_words(exc),), yes="OK", no=""))
+                    raise
+                if not self.ask(screens.Question(
+                    title=f"Crucible is busy with {busy_words(exc.message)}",
+                    lines=("Update when it finishes?",),
+                    yes="Update when done", no="Not now",
+                    after=("The work goes on to the end; nothing is stopped. Crucible takes no "
+                           "new work meanwhile, so apps wait, then it updates and restarts.",),
+                )):
+                    return
+                self.api.send("POST", "/v1/update/install", {"when": "idle"})
+                self.notices["update"] = (
+                    f"Updating to {latest} after the current work finishes."
+                )
+                return
             self.notices["update"] = (
                 f"Updating to {latest}. Crucible restarts when the install is done."
             )
+        self.act("update", work)
+
+    def cancel_pending_update(self, latest: str) -> None:
+        """The update waiting for the work (CRU-45): asked first, then let go."""
+        def work() -> None:
+            if not self.ask(screens.Question(
+                title=f"Crucible updates to {latest} after the current work",
+                lines=("Cancel that update? Crucible goes on as it is and takes new work "
+                       "again.",),
+                yes="Cancel the update", no="Keep waiting",
+            )):
+                return
+            self.api.send("DELETE", "/v1/update/install")
+            self.notices["update"] = f"The update to {latest} was cancelled."
         self.act("update", work)
 
     def server(self, action: str) -> None:

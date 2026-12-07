@@ -152,10 +152,13 @@ def test_the_desktop_offers_the_update_and_asks_before_sending(tmp_path: Path) -
     controller = Controller(Api(), None, lambda question: asked.append(question) or True,
                             run=lambda work: work(), choose=lambda *a: None)
     controller.docs["update"] = {"available": True, "latest": "2.0.78", "checkout": False,
-                                 "notes": [{"version": "2.0.78", "notes": "Faster loads."}]}
+                                 "notes": [{"version": "2.0.78", "notes":
+                                            "## What changed\n\n- **Faster loads.** More.\n"}]}
     assert controller.update_available() == "2.0.78"
     controller.update_now()
-    assert "Update Crucible to 2.0.78" in asked[0] and "Faster loads." in asked[0]
+    question: Any = asked[0]  # a themed screens.Question since fa96ebed
+    shown = " ".join((question.title, *question.lines, *question.bullets, *question.after))
+    assert "Update Crucible to 2.0.78" in shown and "Faster loads" in shown
     assert sent == [("POST", "/v1/update/install")]
     controller.docs["update"] = {"available": False}
     assert controller.update_available() is None

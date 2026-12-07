@@ -8,6 +8,12 @@ notes.
 ## Unreleased
 
 - **A cancelled measurement no longer leaves its voice, image or music model on the card (CRU-33).** A cancel or refusal after the model loaded, but before its job ran, now sends the kind's unload job. On owens-pc, a cancelled sigma run had left 17.5 GB resident and unclaimed.
+- **Update now waits for the work to finish instead of refusing (CRU-45).** On a busy server the window asks "Crucible is busy with <the work>. Update when it finishes?", with the buttons Update when done and Not now.
+  - Choosing Update when done sends `POST /v1/update/install` with `{"when": "idle"}`. Crucible then takes no new work (apps wait under the updating hold), lets the work already running finish, and starts the install by itself.
+  - Nothing is stopped or cancelled.
+  - The sidebar button reads "Updating after this job". Pressing it offers to cancel, which is `DELETE /v1/update/install`.
+  - `GET /v1/update` shows `pending`. The update log records `waiting` and `waited`.
+  - Owen, 2026-12-07: "we dont want it to force quit to update and kill jobs. maybe we can queue the update to start after the last job finishes?"
 
 - **The Update now question is Crucible's own dialog**, in its light or dark theme: what's new in a few plain bullet points, that Crucible restarts by itself, and on a PC that Windows and WSL update together. No install commands or markdown. If Crucible is busy with a job, it says so instead of doing nothing.
 
