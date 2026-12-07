@@ -1104,8 +1104,8 @@ class Guard:
         if now - self._throttled_since < THROTTLE_TRIP_S:
             return None
         return Stop(
-            "memory cap", over, self._guards.cap_bytes,
-            f"the kernel has held the engine above its memory cap for "
+            "memory cap", None, self._guards.cap_bytes,
+            f"the kernel has held the engine at its memory cap for "
             f"{now - self._throttled_since:.0f} s, throttling it",
         )
 

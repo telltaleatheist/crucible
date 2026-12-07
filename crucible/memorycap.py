@@ -241,16 +241,28 @@ def linux_cap(name: str, limit_bytes: int, root: Path = CGROUP_ROOT,
     return LinuxCap(directory, int(limit_bytes))
 
 
-# Above `memory.high` by more than this, an engine's cgroup is held there by the kernel, not
-# passing through while cache is reclaimed (which brings it back under at once).
-OVER_HIGH_NOISE_BYTES = 16 * 1024 * 1024
+# Within this of `memory.high`, an engine's own memory (what reclaiming cache cannot give
+# back) is at its cap and the kernel is throttling it.
+AT_CAP_NOISE_BYTES = 64 * 1024 * 1024
+
+
+def _stat(directory: Path) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for line in (directory / "memory.stat").read_text(encoding="ascii").splitlines():
+        key, _, value = line.partition(" ")
+        if value.strip().isdigit():
+            found[key] = int(value)
+    return found
 
 
 def over_cap(root: Path = CGROUP_ROOT, own: str | None = None) -> int | None:
-    """How far the most-over engine cgroup sits above its `memory.high` (0 when none is
-    over), or None where there is no capped engine to read. An engine only stays above it
-    when reclaiming its cache cannot bring it back under, which is when the kernel throttles
-    it (CRU-41)."""
+    """How far the most-held capped engine's own memory reaches into the last
+    AT_CAP_NOISE_BYTES under its `memory.high` (0 when none does), or None where there is no
+    capped engine to read. Its own memory is what reclaiming cannot give back: everything but
+    its page cache (`file`, less `shmem`, which has nowhere to go with swap at 0). An engine
+    whose own memory is at its cap is throttled by the kernel and cannot get under it, where
+    one at its cap only for cache gives the cache back (CRU-41: Qwen4 sat at a 15.8 GB cap
+    reading its 32 GB file and was never at risk)."""
     service = service_cgroup(root, own)
     if service is None:
         return None
@@ -261,9 +273,11 @@ def over_cap(root: Path = CGROUP_ROOT, own: str | None = None) -> int | None:
             if high == "max":
                 continue
             current = int((directory / "memory.current").read_text(encoding="ascii"))
+            stat = _stat(directory)
         except (OSError, ValueError):
             continue
-        over = max(0, current - int(high) - OVER_HIGH_NOISE_BYTES)
+        own_bytes = current - max(0, stat.get("file", 0) - stat.get("shmem", 0))
+        over = max(0, own_bytes - (int(high) - AT_CAP_NOISE_BYTES))
         worst = over if worst is None else max(worst, over)
     return worst
 
