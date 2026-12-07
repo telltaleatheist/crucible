@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- The measuring watchdog decides that an engine is held at its memory cap from the engine's own memory (everything but its page cache), not from the cgroup's total. A throttled engine sits just under its cap and so was seen late.
+
 ## 2.0.74 — 2026-12-07
 
 - The measuring watchdog stops an engine that the kernel has held above its memory cap for 3 s. On owens-pc, vLLM sat throttled at a 3 GiB cap for two and a half minutes while its own count stayed under the watchdog's cap. Cache being reclaimed never keeps an engine above its cap, so a large model's load is not stopped for it.
