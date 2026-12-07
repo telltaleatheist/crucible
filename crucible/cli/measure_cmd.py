@@ -83,7 +83,90 @@ def speed_lines(speed: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def table_lines(view: dict[str, Any]) -> list[str]:
+    """This machine's table (GET /v1/measurements), one line a model and form."""
+    lines = []
+    for row in view["rows"]:
+        label = row["model"] + (f" ({row['form']})" if row["form"] else "")
+        status = row["status"]
+        if row["inferred_from"]:
+            source = row["inferred_from"]
+            status += " from " + source["model"] + (
+                f" ({source['form']})" if source["form"] else ""
+            )
+        measured = row["measured"] or {}
+        took = (
+            "" if not measured.get("total_bytes")
+            else f", took {gib_text(measured['total_bytes'], 1)} at "
+            f"{measured['context']:,}"
+        )
+        stale = " STALE: " + measured["stale_reason"] if measured.get("stale") else ""
+        lines.append(f"  {label:<34} needs {gib_text(row['need_bytes'], 1):>9}  "
+                     f"{status}{took}{'' if row['installed'] else ', not installed'}{stale}")
+    return lines
+
+
+def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
+    view = call(connection, "GET", "/v1/measurements")
+    climb = view["climb"]
+    print(f"{view['card']}: {gib_text(view['available_bytes'], 2)} for a model.")
+    for line in table_lines(view):
+        print(line)
+    if climb["start"] is None:
+        print("crucible: no model is installed for this backend, so there is nothing to "
+              "measure", file=sys.stderr)
+        return EXIT_REFUSED
+    print()
+    print(climb["consent"])
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("crucible: say --yes to measure without being asked", file=sys.stderr)
+            return EXIT_REFUSED
+        if input("Measure this machine now? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("not measured")
+            return EXIT_OK
+    body: dict[str, Any] = {"type": "measure-climb", "consent": True}
+    if args.margin is not None:
+        body["margin"] = args.margin
+    if args.no_speed:
+        body["speed"] = False
+    accepted = call(connection, "POST", "/v1/tasks", json_body=body)
+    task_id = accepted["task_id"]
+    for event in follow(connection, f"/v1/tasks/{task_id}/events"):
+        data = event.get("data") or {}
+        if event.get("event") == "step":
+            print(f"  {data.get('name')}", file=sys.stderr)
+    state = call(connection, "GET", f"/v1/tasks/{task_id}")
+    record = state.get("result") or {}
+    for step in record.get("steps") or []:
+        label = step["model"] + (f" ({step['form']})" if step["form"] else "")
+        took = "" if not step["total_bytes"] else f" ({gib_text(step['total_bytes'], 2)})"
+        print(f"{label} at {step['context']:,}: {step['outcome']}{took}")
+    bound = record.get("upper_bound")
+    if bound:
+        print(f"upper bound here: {bound['model']}"
+              + (f" ({bound['form']})" if bound["form"] else ""))
+    if state["state"] == "cancelled":
+        print("stopped; every result before it is kept")
+        return EXIT_OK
+    if state["state"] != "done":
+        error = state.get("error") or {}
+        print(f"crucible: the climb {state['state']}: {error.get('code', '')} "
+              f"{error.get('message', '')}".rstrip(), file=sys.stderr)
+        return EXIT_REFUSED
+    print()
+    for line in table_lines(call(connection, "GET", "/v1/measurements")):
+        print(line)
+    return EXIT_OK
+
+
 def cmd_measure(connection: Connection, args: argparse.Namespace) -> int:
+    if args.climb:
+        if args.model is not None or args.form is not None or args.stale:
+            print("crucible: --climb measures this machine's installed models in turn; give "
+                  "it no model, --form or --stale", file=sys.stderr)
+            return EXIT_REFUSED
+        return _measure_climb(connection, args)
     if args.stale:
         if args.model is not None or args.form is not None:
             print("crucible: --stale measures every stale model again; give it no model "
@@ -198,6 +281,17 @@ def add_parser(subparsers: Any) -> None:
     )
     parser.add_argument("model", nargs="?", default=None,
                         help="the model id (GET /v1/models); leave it out with --stale")
+    parser.add_argument("--climb", action="store_true",
+                        help="measure this machine: from the largest installed model the "
+                             "card's arithmetic says fits, up while each fits with room to "
+                             "spare, down while each does not, until the upper bound; "
+                             "everything smaller is then marked fits (inferred). It asks "
+                             "first")
+    parser.add_argument("--yes", action="store_true",
+                        help="with --climb: do not ask, now is a fine time")
+    parser.add_argument("--margin", type=float, default=None,
+                        help="with --climb: the room to spare, as a fraction of what was "
+                             "free, below which no larger model is tried (default 0.10)")
     parser.add_argument("--stale", action="store_true",
                         help="list every model whose run here was measured under an older "
                              "engine build than the one Crucible now places, and measure "

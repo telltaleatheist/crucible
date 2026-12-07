@@ -30,10 +30,14 @@ load unloads the model before it ends.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
+import platform
 import re
+import shutil
 import signal
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -180,6 +184,8 @@ class Machine:
     # How many chats the resident model's engine admits at once (engines.chat_admission), or
     # None for no limit: the speed steps send no more than this together.
     chat_width: Callable[[], int | None] = lambda: None
+    # The OS and GPU driver this machine runs (system_identity), recorded with each run.
+    system: Callable[[], dict[str, Any]] = lambda: {}
 
 
 @dataclass(frozen=True)
@@ -228,6 +234,8 @@ class Limit:
     # Which weights were loaded (`weights_identity`), so a changed model can be told from the
     # one measured (CRU-27).
     weights: "dict[str, Any] | None" = None
+    os: str | None = None
+    driver: str | None = None
 
     @property
     def message(self) -> str:
@@ -265,6 +273,8 @@ class Limit:
             "crucible_version": self.crucible_version,
             "left_resident": list(self.left_resident),
             "weights": self.weights,
+            "os": self.os,
+            "driver": self.driver,
         }
 
 
@@ -308,6 +318,9 @@ class Measurement:
     # benefits from: Qwen4's engram). Neither is in host_bytes. None where not read.
     cache_bytes: int | None = None
     mapped_bytes: int | None = None
+    # The OS and GPU driver it ran under (CRU-27); a new driver marks it stale.
+    os: str | None = None
+    driver: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -337,6 +350,8 @@ class Measurement:
             "speed": self.speed,
             "cache_bytes": self.cache_bytes,
             "mapped_bytes": self.mapped_bytes,
+            "os": self.os,
+            "driver": self.driver,
         }
 
     @property
@@ -428,10 +443,79 @@ def read(
 
 def stale_reason(row: dict[str, Any]) -> str | None:
     """Why a kept run no longer speaks for this machine, or None: its engine build is not the
-    one Crucible places on its backend now (CRU-24, crucible/enginebuild.py)."""
-    return enginebuild.stale_reason(
-        row.get("engine") or "", row.get("backend") or "", row.get("engine_build")
+    one Crucible places on its backend now (CRU-24, crucible/enginebuild.py), its weights are
+    not the revision the manifest names now, or the card's driver has changed since (CRU-27).
+    A run that did not record one of these is not called stale for it. The OS is recorded
+    but not compared: a kernel patch would mark every figure stale for nothing."""
+    reasons = [
+        enginebuild.stale_reason(
+            row.get("engine") or "", row.get("backend") or "", row.get("engine_build")
+        ),
+        _weights_changed(row),
+        _driver_changed(row),
+    ]
+    found = [reason for reason in reasons if reason is not None]
+    return "; ".join(found) if found else None
+
+
+@functools.lru_cache(maxsize=512)
+def current_revision(model: str, backend: str, form: str | None) -> str | None:
+    """The weights revision the manifest names for this model, backend and form now; None
+    where it names none here. Manifests are package files, fixed for the process's life."""
+    from . import manifests
+
+    try:
+        manifest = manifests.load_manifest(model)
+        if not manifest.supports(backend):
+            return None
+        return manifest.spec(backend, form).revision
+    except (manifests.ManifestError, manifests.UnknownForm):
+        return None
+
+
+def _weights_changed(row: dict[str, Any]) -> str | None:
+    recorded = (row.get("weights") or {}).get("revision")
+    if not recorded or not row.get("model") or not row.get("backend"):
+        return None
+    now = current_revision(row["model"], row["backend"], row.get("form") or None)
+    if now is None or now == recorded:
+        return None
+    return f"measured with weights {recorded[:12]}; the model is now {now[:12]}"
+
+
+@functools.lru_cache(maxsize=1)
+def current_driver() -> str | None:
+    """This machine's GPU driver version (nvidia-smi), or None where there is none to read.
+    A new driver needs a restart of the machine, and so of this process: read once."""
+    found = shutil.which("nvidia-smi") or (
+        "/usr/lib/wsl/lib/nvidia-smi" if os.path.exists("/usr/lib/wsl/lib/nvidia-smi") else None
     )
+    if found is None:
+        return None
+    try:
+        done = subprocess.run(
+            [found, "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    line = done.stdout.strip().splitlines()[0].strip() if done.stdout.strip() else ""
+    return line or None
+
+
+def system_identity() -> dict[str, str | None]:
+    """The OS and GPU driver a run is taken under (CRU-27)."""
+    return {"os": platform.platform(), "driver": current_driver()}
+
+
+def _driver_changed(row: dict[str, Any]) -> str | None:
+    recorded = row.get("driver")
+    if not recorded:
+        return None
+    now = current_driver()
+    if now is None or now == recorded:
+        return None
+    return f"measured under driver {recorded}; this machine now runs {now}"
 
 
 def _with_staleness(figures: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
@@ -447,7 +531,7 @@ def measured_memory(row: dict[str, Any]) -> dict[str, Any]:
         key: row.get(key)
         for key in (
             "basis", "machine", "date", "context", "card_bytes", "host_bytes",
-            "cache_bytes", "mapped_bytes",
+            "cache_bytes", "mapped_bytes", "os", "driver",
             "engine", "engine_build", "launch_flags", "crucible_version", "terms", "weights",
         )
     }, row)
@@ -1134,6 +1218,7 @@ def run(
         if loaded:
             left = _unload_for_sure(door, machine, plan.model, tripped=guard.tripped is not None)
     now = datetime.now(timezone.utc)
+    identity = machine.system()
     if guard.tripped is not None and peaks is None:
         stopped = guard.tripped
         limit = Limit(
@@ -1143,6 +1228,7 @@ def run(
             date=now.date().isoformat(), measured_at=now.isoformat(), engine=engine,
             engine_build=engine_build, launch_flags=launch_flags,
             crucible_version=crucible_version, left_resident=tuple(left), weights=weights,
+            os=identity.get("os"), driver=identity.get("driver"),
         )
         keep_limit(home, limit)
         return limit
@@ -1182,6 +1268,8 @@ def run(
         weights=weights,
         cache_bytes=cache[0],
         mapped_bytes=cache[1],
+        os=identity.get("os"),
+        driver=identity.get("driver"),
         speed=None if not took_speeds else speed_figures(figures, notes, {
             "basis": "measured", "machine": machine.name, "date": now.date().isoformat(),
             "engine": engine, "engine_build": engine_build, "weights": weights,
@@ -1812,5 +1900,6 @@ def machine_here(
         on_trip=on_trip,
         engine_log=engine_log,
         chat_width=chat_width,
+        system=system_identity,
         kill=lambda pids: kill_processes(pids, escalate=backend == "mlx-darwin"),
     )

@@ -16,8 +16,14 @@ def register(routers: Routers, ctx: AppContext) -> None:
 
     @private.post("/tasks", status_code=202, responses=TASK_BUSY_RESPONSES)
     async def create_task(body: TaskCreate) -> dict[str, str]:
-        """Admit one operator task (pull, install, module, engine, engine-restart, repair
-        or measure), or refuse by name. One task at a time (`409 task_busy` names the one
+        """Admit one operator task (pull, install, module, engine, engine-restart, repair,
+        measure or measure-climb), or refuse by name. A `measure-climb` task (`consent`
+        true, optional `margin`) measures this machine: the installed models in order of
+        what each is computed to need, from the largest the card's arithmetic says fits,
+        up while each fits with `margin` to spare and down while each does not, one
+        measuring run each at the model's served context (GET /v1/measurements shows the
+        table, the inferred fits and the sentence to ask first); it is refused
+        `400 consent_required` without `consent`, and a cancel keeps every result. One task at a time (`409 task_busy` names the one
         running). A `measure` task (`model`, optional `form` and `context`) loads the model
         through Crucible's own doors, serves one chat while it samples the card and the
         model's host memory twice a second, unloads it, and keeps what it took in the task's

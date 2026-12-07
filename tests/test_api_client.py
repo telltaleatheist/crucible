@@ -755,6 +755,7 @@ COVERED: dict[str, str] = {
     "PUT /v1/voices/{voice_id}": "api voice-write",
     "DELETE /v1/voices/{voice_id}": "api voice-remove",
     "GET /v1/catalog": "api catalog",
+    "GET /v1/measurements": "api measurements",
     "DELETE /v1/catalog/{kind}/{subject_id}": "api catalog-remove",
     "GET /v1/settings": "api settings",
     "PUT /v1/settings": "api settings --patch",

@@ -1333,3 +1333,16 @@ body.has-player {
 .result-audio {
   width: 100%;
 }
+
+/* The Measurements panel's button row (CRU-27). */
+.measure-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin: 8px 0 12px;
+}
+
+.field.inline input {
+  width: 6em;
+}

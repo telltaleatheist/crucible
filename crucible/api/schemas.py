@@ -120,6 +120,8 @@ class TaskCreate(BaseModel):
     single: bool | None = None
     confirm: bool | None = None
     speed: bool | None = None
+    consent: bool | None = None
+    margin: float | None = Field(default=None, ge=0, lt=1)
 
     FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),
@@ -132,6 +134,7 @@ class TaskCreate(BaseModel):
             "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm",
             "speed",
         ),
+        "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor"),
     }
     REQUIRED: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),
@@ -141,6 +144,7 @@ class TaskCreate(BaseModel):
         "engine-restart": (),
         "repair": (),
         "measure": ("model",),
+        "measure-climb": ("consent",),
     }
 
     @model_validator(mode="after")

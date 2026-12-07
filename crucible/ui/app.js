@@ -37,6 +37,8 @@
     upstreamDraft: {},
     routeDraft: {},
     voices: null,
+    measurements: null,
+    climbMargin: 10,
     voiceEdit: null,
     voiceAdd: { id: '', repo: '', revision: '' },
     allowanceDraft: null,
@@ -559,6 +561,210 @@
     renderQueue();
   }
 
+  async function loadMeasurements() {
+    try {
+      state.measurements = await call('/v1/measurements');
+      setRefusal('measurements', null);
+    } catch (refusal) {
+      state.measurements = null;
+      setRefusal('measurements', refusal);
+    }
+  }
+
+  function gibText(bytes) {
+    if (bytes === null || bytes === undefined) {
+      return '-';
+    }
+    return (bytes / 1073741824).toFixed(1) + ' GiB';
+  }
+
+  // CRU-27. Owen, 2026-12-06: "there should be a testing mode that the user consents to and
+  // says basically 'yes, now is a fine time to test'". The climb starts only from the button,
+  // after the person has read what it takes and said yes; nothing here starts it by itself.
+  async function measureMachine() {
+    var view = state.measurements;
+    if (view === null || !view.climb.start) {
+      return;
+    }
+    if (!window.confirm(view.climb.consent + '\n\nMeasure this machine now?')) {
+      return;
+    }
+    var margin = Number(state.climbMargin);
+    await submit(
+      {
+        type: 'measure-climb',
+        consent: true,
+        margin: isFinite(margin) && margin >= 0 && margin < 100 ? margin / 100 : 0.1
+      },
+      'measurements'
+    );
+  }
+
+  async function remeasure(row) {
+    var label = row.model + (row.form ? ' (' + row.form + ')' : '');
+    if (!window.confirm(
+      'Measure ' + label + ' again? It loads the model twice; the card is busy for a ' +
+      'few minutes and apps\' requests wait their turn.'
+    )) {
+      return;
+    }
+    var request = { type: 'measure', model: row.model };
+    if (row.form) {
+      request.form = row.form;
+    }
+    await submit(request, 'measurements');
+  }
+
+  function renderMeasurements() {
+    var body = document.getElementById('measurements-body');
+    body.textContent = '';
+    var refusal = refusalBox(state.refusals.measurements);
+    if (refusal) {
+      body.appendChild(refusal);
+    }
+    var view = state.measurements;
+    if (view === null) {
+      if (!refusal) {
+        body.appendChild(el('p', { class: 'empty', text: 'reading…' }));
+      }
+      return;
+    }
+    var climbing = state.running && state.running.type === 'measure-climb';
+    var margin = el('input', {
+      id: 'climb-margin',
+      type: 'number',
+      min: '0',
+      max: '50',
+      step: '1',
+      value: String(state.climbMargin),
+      oninput: function (event) {
+        state.climbMargin = event.target.value;
+      }
+    });
+    var start = el('button', {
+      class: 'button primary',
+      type: 'button',
+      id: 'measure-machine',
+      disabled: climbing || state.running !== null || !view.climb.start,
+      onclick: measureMachine
+    }, ['Measure this machine']);
+    var tools = el('div', { class: 'measure-tools' }, [
+      start,
+      el('label', { class: 'field inline' }, [
+        el('span', { class: 'field-label', text: 'Room to spare, %' }),
+        margin
+      ])
+    ]);
+    if (climbing) {
+      tools.appendChild(el('button', {
+        class: 'button',
+        type: 'button',
+        id: 'measure-stop',
+        onclick: function () {
+          cancelTask(state.running.task_id);
+        }
+      }, ['Stop']));
+    }
+    body.appendChild(
+      el('p', {
+        class: 'note',
+        text:
+          view.card + ' gives a model ' + gibText(view.available_bytes) + '. ' +
+          (view.climb.start
+            ? 'A climb starts at ' + view.climb.start.model +
+              (view.climb.start.form ? ' (' + view.climb.start.form + ')' : '') +
+              ', about ' + view.climb.loads + ' loads and ' + view.climb.minutes +
+              ' minutes, and asks first.'
+            : 'No model is installed for this backend, so there is nothing to measure.')
+      })
+    );
+    body.appendChild(tools);
+
+    var rows = el('div', { class: 'rows' });
+    for (var index = view.rows.length - 1; index >= 0; index -= 1) {
+      var row = view.rows[index];
+      var measured = row.measured;
+      var tone = row.status === 'fits' ? 'ok'
+        : row.status === 'does not fit' ? 'bad'
+        : row.status === 'fits (inferred)' ? 'warn' : '';
+      var label = row.model + (row.form ? ' (' + row.form + ')' : '');
+      var detail = 'needs ' + gibText(row.need_bytes) + ' at ' +
+        row.context.toLocaleString() + (row.installed ? '' : ', not installed');
+      if (measured) {
+        detail += '; took ' + gibText(measured.total_bytes) + ' at ' +
+          Number(measured.context).toLocaleString();
+        if (measured.max_context) {
+          detail += ', up to ' + Number(measured.max_context).toLocaleString() + ' tokens';
+        }
+        if (measured.write_alone) {
+          detail += '; ' + measured.write_alone + ' tok/s alone';
+        }
+        if (measured.write_at_4) {
+          detail += ', ' + measured.write_at_4 + ' at 4';
+        }
+        if (measured.read) {
+          detail += ', reads ' + measured.read;
+        }
+        if (measured.recall) {
+          detail += ', recall ' + measured.recall;
+        }
+        if (measured.mapped_bytes) {
+          detail += '; ' + gibText(measured.mapped_bytes) + ' read from disk as cache';
+        }
+      } else if (row.limit) {
+        detail += '; ' + row.limit.message;
+      } else if (row.inferred_from) {
+        detail += '; from ' + row.inferred_from.model +
+          (row.inferred_from.form ? ' (' + row.inferred_from.form + ')' : '');
+      }
+      var provenance = measured
+        ? measured.date + ', ' + (measured.engine_build || '').split(';')[0] +
+          (measured.driver ? ', driver ' + measured.driver : '') +
+          (measured.weights_revision ? ', weights ' + measured.weights_revision.slice(0, 12) : '')
+        : '';
+      var action = el('span', { class: 'row-action' }, [chip(row.status, tone)]);
+      if (measured && measured.stale) {
+        action.appendChild(chip('stale', 'warn'));
+        action.appendChild(el('button', {
+          class: 'button quiet',
+          type: 'button',
+          disabled: state.running !== null,
+          onclick: (function (picked) {
+            return function () { remeasure(picked); };
+          })(row)
+        }, ['Measure again']));
+      }
+      var cells = el('div', { class: 'row' }, [
+        el('span', null, [
+          el('span', { class: 'row-title', text: label }),
+          el('span', { class: 'row-id', text: detail })
+        ]),
+        el('span', { class: 'row-size', text: provenance }),
+        el('span'),
+        action
+      ]);
+      if (measured && measured.stale) {
+        cells.appendChild(el('div', { class: 'row-span' }, [
+          el('p', { class: 'note', text: measured.stale_reason })
+        ]));
+      }
+      rows.appendChild(cells);
+    }
+    body.appendChild(rows);
+    var last = view.last_climb;
+    if (last && last.upper_bound) {
+      body.appendChild(el('p', {
+        class: 'note',
+        text:
+          'Last climb, ' + clockText(last.finished_at) + ': the upper bound here is ' +
+          last.upper_bound.model +
+          (last.upper_bound.form ? ' (' + last.upper_bound.form + ')' : '') +
+          ' at ' + last.upper_bound.context.toLocaleString() + ' tokens, in ' +
+          last.steps.length + ' loads' + (last.stopped ? '; ' + last.stopped : '') + '.'
+      }));
+    }
+  }
+
   async function loadCatalog() {
     try {
       state.catalog = await call('/v1/catalog');
@@ -831,8 +1037,11 @@
     tasks: function () { return loadTasks(); },
     settings: function () { return loadSettings(); },
     slow: function () {
-      return Promise.all([loadInfo(), loadCapability(), loadCatalog(), loadVoices()]);
-    }
+      return Promise.all([
+        loadInfo(), loadCapability(), loadCatalog(), loadVoices(), loadMeasurements()
+      ]);
+    },
+    measurements: function () { return loadMeasurements(); }
   };
 
   function markStale(name) {
@@ -863,6 +1072,9 @@
   function applyEvent(name, data) {
     var live = state.live;
     if (name === 'step') {
+      if (live.task && String(live.task.type).indexOf('measure') === 0) {
+        markStale('measurements');
+      }
       live.step = data;
       live.bytesDone = null;
       live.bytesTotal = null;
@@ -4142,6 +4354,7 @@
     renderStatus();
     renderQueue();
     renderTasks();
+    renderMeasurements();
     renderJobTypes();
     renderSettings();
     renderVoices();
@@ -4192,6 +4405,7 @@
       loadSettings(),
       loadVoices(),
       loadCatalog(),
+      loadMeasurements(),
       loadPairingRequests()
     ]);
     await loadTasks();

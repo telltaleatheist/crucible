@@ -873,6 +873,8 @@ READERS = (
      "the llm models this SERVER holds (`crucible models list` reads this BUILD)"),
     ("voices", "/v1/voices", "the tts voices this SERVER holds"),
     ("catalog", "/v1/catalog", "every subject this backend can hold, installed or not"),
+    ("measurements", "/v1/measurements",
+     "this machine's measured table: fits, inferred, untested, stale"),
     ("openai-models", "/v1/openai/models",
      "the resident model plus routed upstreams, OpenAI-shaped"),
 )

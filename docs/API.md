@@ -93,6 +93,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `GET /v1/jobs/{job_id}/events` | The job's events as SSE, from the first: `queued`, `started`, `warming`, `progress`, `note`, then one of `done` (with its artifacts and the job type's result fields), `failed` (with `error`), `cancelled` or `removed`, after which the stream ends. |
 | `POST /v1/jobs/{job_id}/hold` | Keep this job's artifacts for a later job's `{"artifact": {job_id, name}}` inputs until the hold is released or `retention_days` collects it. |
 | `DELETE /v1/jobs/{job_id}/hold` | The chain is complete: release the hold and remove the job now. |
+| `GET /v1/measurements` | This machine's measured table (CRU-27): one row per model and form on this backend, ranked by what Crucible computes each needs at its served context, with its `status`: `fits` (measured here), `does not fit` (a guard stopped it), `fits (inferred)` (its computed need is at most the measured total of the largest model that fit; `inferred_from` names it) or `untested`. |
 | `GET /v1/models` | Every model this build has a manifest for, and where it stands here. |
 | `POST /v1/openai/chat/completions` | An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/<id>` model, forwarded to that upstream. |
 | `POST /v1/openai/embeddings` | OpenAI's embeddings: `{object: "list", data: [{embedding, index}], model, usage}`, unit-length vectors, with what wrote them under `crucible` (its `model.fingerprint` is what to store beside them; docs/internals/api.md "Embed"). |
@@ -139,7 +140,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/settings/upstreams/{name}/test` | List what an upstream serves, using the body's `key` or `url` when given, else the stored record. |
 | `GET /v1/setup` | Everything an app needs to be pointed at this server in one read, including its token and pairing lines, and `network`: whether other devices can reach it (`reachable`, `urls`), said as a `sentence`, and when they cannot, `how` to open it, the one `command` that does (when one exists) and what that `changes`. |
 | `GET /v1/tasks` | The last few tasks, newest first. |
-| `POST /v1/tasks` | Admit one operator task (pull, install, module, engine, engine-restart, repair or measure), or refuse by name. |
+| `POST /v1/tasks` | Admit one operator task (pull, install, module, engine, engine-restart, repair, measure or measure-climb), or refuse by name. |
 | `GET /v1/tasks/{task_id}` | One task's state: type, status, progress, and its error when it failed. |
 | `DELETE /v1/tasks/{task_id}` | Cancel a task. |
 | `GET /v1/tasks/{task_id}/events` | The task's events as SSE, ending with `done`, `failed` or `cancelled`; the same shape and resume rules as a job's. |
@@ -686,7 +687,7 @@ The last few tasks, newest first. In memory; a restart forgets them.
 
 ### `POST /v1/tasks`
 
-Admit one operator task (pull, install, module, engine, engine-restart, repair or measure), or refuse by name. One task at a time (`409 task_busy` names the one running). A `measure` task (`model`, optional `form` and `context`) loads the model through Crucible's own doors, serves one chat while it samples the card and the model's host memory twice a second, unloads it, and keeps what it took in the task's `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a newer engine build than the run was measured under; each run also records the weights it loaded, as `weights`; host memory is what the model must hold, and `cache_bytes` and `mapped_bytes` are the file pages it can give back and how much of its weights it keeps mapped from disk). Unless `speed` is false, the last load then measures writing speed alone and 4 at once (as many as the engine admits), prompt reading speed and a three-fact recall check; they are kept under the run's `speed` and laid over the card's `write_alone`, `write_at_4`, `read` and `recall`, each with its machine, date, engine build and weights. It is refused `409 machine_not_idle` while anything is resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic says the load needs more than is free. A watchdog reads the engine's host memory and the machine's every 250 ms and ends the engine when it passes `cap_bytes` (default: what was free less a margin), when free memory falls under `free_floor` of the total (default 15 % on a Mac, 8 % elsewhere) or swap grows by 512 MB (a Mac also at critical pressure); the task then ends `done` with a `limit` result ("did not fit at context N: stopped by ...") kept as `card.measured_limit`, and nothing left resident. Nothing on the card stops a task: an install ends by adding the job types it turned on, never by replacing one a job is running on. A module judges each of its job types and subjects against this card first and skips what cannot run here (a `skipped` event, and rows in the task's `unmet`), then turns on the job type that serves each entry (`enable <type>` steps), so one module leaves the server ready to serve what it asked for. An install whose env is already built builds nothing and takes the same `enable <type>` steps, so it is the request a `job_type_disabled` refusal names whether or not the env is on disk.
+Admit one operator task (pull, install, module, engine, engine-restart, repair, measure or measure-climb), or refuse by name. A `measure-climb` task (`consent` true, optional `margin`) measures this machine: the installed models in order of what each is computed to need, from the largest the card's arithmetic says fits, up while each fits with `margin` to spare and down while each does not, one measuring run each at the model's served context (GET /v1/measurements shows the table, the inferred fits and the sentence to ask first); it is refused `400 consent_required` without `consent`, and a cancel keeps every result. One task at a time (`409 task_busy` names the one running). A `measure` task (`model`, optional `form` and `context`) loads the model through Crucible's own doors, serves one chat while it samples the card and the model's host memory twice a second, unloads it, and keeps what it took in the task's `result` and in this machine's `measurements.json` (`GET /v1/models` rows carry it as `card.measured_memory`, with `stale` true and a `stale_reason` once Crucible places a newer engine build than the run was measured under; each run also records the weights it loaded, as `weights`; host memory is what the model must hold, and `cache_bytes` and `mapped_bytes` are the file pages it can give back and how much of its weights it keeps mapped from disk). Unless `speed` is false, the last load then measures writing speed alone and 4 at once (as many as the engine admits), prompt reading speed and a three-fact recall check; they are kept under the run's `speed` and laid over the card's `write_alone`, `write_at_4`, `read` and `recall`, each with its machine, date, engine build and weights. It is refused `409 machine_not_idle` while anything is resident or queued, and `409 measure_will_not_fit` when the card's own arithmetic says the load needs more than is free. A watchdog reads the engine's host memory and the machine's every 250 ms and ends the engine when it passes `cap_bytes` (default: what was free less a margin), when free memory falls under `free_floor` of the total (default 15 % on a Mac, 8 % elsewhere) or swap grows by 512 MB (a Mac also at critical pressure); the task then ends `done` with a `limit` result ("did not fit at context N: stopped by ...") kept as `card.measured_limit`, and nothing left resident. Nothing on the card stops a task: an install ends by adding the job types it turned on, never by replacing one a job is running on. A module judges each of its job types and subjects against this card first and skips what cannot run here (a `skipped` event, and rows in the task's `unmet`), then turns on the job type that serves each entry (`enable <type>` steps), so one module leaves the server ready to serve what it asked for. An install whose env is already built builds nothing and takes the same `enable <type>` steps, so it is the request a `job_type_disabled` refusal names whether or not the env is on disk.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -710,6 +711,8 @@ Admit one operator task (pull, install, module, engine, engine-restart, repair o
 | `single` | boolean or null | no | — |  |
 | `confirm` | boolean or null | no | — |  |
 | `speed` | boolean or null | no | — |  |
+| `consent` | boolean or null | no | — |  |
+| `margin` | number or null | no | — |  |
 
 *Answers:* `202`, `409` ErrorEnvelope, `422` HTTPValidationError
 
@@ -1609,6 +1612,14 @@ Release a lease. When it was the last one on its model and nothing else holds th
 | `hold_id` | path | yes | string |  |
 
 *Answers:* `200`, `422` HTTPValidationError
+
+### `GET /v1/measurements`
+
+This machine's measured table (CRU-27): one row per model and form on this backend, ranked by what Crucible computes each needs at its served context, with its `status`: `fits` (measured here), `does not fit` (a guard stopped it), `fits (inferred)` (its computed need is at most the measured total of the largest model that fit; `inferred_from` names it) or `untested`. A measured row carries its memory, largest context, speeds and recall, and the engine build, driver, OS and weights revision it ran under, with `stale` and `stale_reason` when one of those has changed. `climb` says where a climb would start, about how many loads and minutes it takes, and the sentence to ask the person before starting it (POST /v1/tasks {"type": "measure-climb", "consent": true}); `last_climb` is the last one's steps and upper bound.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
 
 ### `POST /v1/rerank`
 
@@ -3641,6 +3652,8 @@ A queue session: one client's claim on the server for a run of requests. Not a T
 | `single` | boolean or null | no | — |  |
 | `confirm` | boolean or null | no | — |  |
 | `speed` | boolean or null | no | — |  |
+| `consent` | boolean or null | no | — |  |
+| `margin` | number or null | no | — |  |
 
 ### `TerminalStates`
 

@@ -155,6 +155,8 @@ class TaskStore:
         self.refuse_if_busy()
         if request["type"] == "measure":
             self._gate_measure(request)
+        if request["type"] == "measure-climb":
+            self._gate_measure_climb()
 
         now = utcnow()
         task = Task(
@@ -268,6 +270,7 @@ class TaskStore:
             "module": self._run_module,
             "repair": self._run_repair,
             "measure": self._run_measure,
+            "measure-climb": self._run_measure_climb,
         }
 
     async def _run(self, task: Task) -> None:
@@ -356,6 +359,132 @@ class TaskStore:
             if tool is not None:
                 build = f"llama.cpp {tool.version}; {build}"
         return build
+
+    def _gate_measure_climb(self) -> None:
+        if self._measure_machine is None:
+            raise ApiError(
+                503, "measure_unavailable", "this server was started without a way to read "
+                "its machine, so it cannot measure a model"
+            )
+        measure.refuse_unless_idle(self._measure_machine())
+
+    def _climb_candidates(self) -> list[Any]:
+        from .. import measureclimb, weights
+
+        return measureclimb.candidates(
+            self._backend.kind,
+            lambda manifest, spec: weights.installed(self._config, manifest, spec) is not None,
+        )
+
+    async def _run_measure_climb(self, task: Task) -> None:
+        """Measure this machine (CRU-27): the installed models, ranked by computed need,
+        climbed from the largest the arithmetic says fits (crucible/measureclimb.py). Each step
+        is one measuring run at the model's served context. A cancel ends the step in hand the
+        way a measure's cancel does (unloaded, nothing SIGKILLed) and keeps every result."""
+        from .. import VERSION, measureclimb
+        from ..client.connection import Connection
+
+        assert self._measure_machine is not None
+        kind = self._backend.kind
+        machine = self._measure_machine()
+        door = measure.HttpDoor(
+            Connection(
+                url=f"http://127.0.0.1:{self._config.port}",
+                token=self._config.token or None,
+                name=None,
+                source="loopback",
+            )
+        )
+        ordered = [c for c in self._climb_candidates() if c.installed]
+        if not ordered:
+            raise ApiError(409, "nothing_to_measure", "no model is installed for this backend")
+        free = machine.free_bytes()
+        margin = task.request.get("margin")
+        margin = measureclimb.DEFAULT_MARGIN if margin is None else float(margin)
+        start = measureclimb.start_index(ordered, free)
+        plan_loads = measureclimb.estimate(ordered, start)["loads"]
+        speed = task.request.get("speed") is not False
+        limits = {name: task.request.get(name) for name in ("cap_bytes", "free_floor")}
+        done = 0
+
+        def measure_one(candidate: Any) -> Any:
+            nonlocal done
+            done += 1
+            label = candidate.model + (f" ({candidate.form})" if candidate.form else "")
+            self._from_thread(task, "step", {
+                "name": f"measure {label} at {candidate.context:,} tokens",
+                "index": min(done, plan_loads), "total": plan_loads,
+            })
+            if task.cancel_requested:
+                raise measure.Cancelled("the climb was cancelled")
+            manifest = manifests.load_manifest(candidate.model)
+            spec = manifest.spec(kind, candidate.form)
+            plan = measure.Plan(
+                manifest.id, kind, spec.form, candidate.context, candidate.need_bytes
+            )
+            measure._wait_until_idle(machine, 60.0)
+            try:
+                found = measure.run(
+                    plan, machine, door, home=self._config.home, engine=spec.engine,
+                    engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
+                    crucible_version=VERSION, weights=measure.weights_identity(spec),
+                    speed=speed, cancelled=lambda: task.cancel_requested,
+                    step=lambda text: self._from_thread(task, "step", {
+                        "name": f"{label}: {text}", "index": min(done, plan_loads),
+                        "total": plan_loads,
+                    }),
+                    **limits,
+                )
+            except measure.Cancelled:
+                raise
+            except ApiError as exc:
+                if exc.code == "measure_will_not_fit":
+                    return measureclimb.Step(
+                        candidate.model, candidate.form, candidate.context,
+                        measureclimb.REFUSED, None, exc.message,
+                    )
+                return measureclimb.Step(
+                    candidate.model, candidate.form, candidate.context, measureclimb.FAILED,
+                    None, f"{exc.code}: {exc.message}",
+                )
+            except Exception as exc:  # a run that failed is a step, the climb stops on it
+                return measureclimb.Step(
+                    candidate.model, candidate.form, candidate.context, measureclimb.FAILED,
+                    None, f"{type(exc).__name__}: {exc}",
+                )
+            if isinstance(found, measure.Limit):
+                return measureclimb.Step(
+                    candidate.model, candidate.form, candidate.context,
+                    measureclimb.DOES_NOT_FIT, found.observed_bytes, found.message,
+                )
+            return measureclimb.Step(
+                candidate.model, candidate.form, candidate.context, measureclimb.FITS,
+                found.total_bytes, None,
+            )
+
+        steps: list[Any] = []
+
+        def taking(candidate: Any) -> Any:
+            step = measure_one(candidate)
+            steps.append(step)
+            return step
+
+        stopped: str | None = None
+        try:
+            await asyncio.to_thread(
+                measureclimb.climb, ordered, start, taking, free_bytes=free, margin=margin,
+                said=lambda text: self._from_thread(task, "step", {
+                    "name": text, "index": min(done, plan_loads), "total": plan_loads,
+                }),
+            )
+        except measure.Cancelled:
+            stopped = "stopped by the person; every result before it is kept"
+        record = measureclimb.keep_climb(
+            self._config.home, kind, steps, margin=margin, free_bytes=free, stopped=stopped,
+        )
+        task.result = record
+        if stopped is not None:
+            raise TaskCancelled(f"task {task.id} was cancelled")
 
     async def _run_measure(self, task: Task) -> None:
         from ..client.connection import Connection

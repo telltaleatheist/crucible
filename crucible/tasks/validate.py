@@ -161,6 +161,19 @@ def validate_repair(config: Config, backend: Backend, request: dict[str, Any]) -
         raise ApiError(400, "invalid_request", "; ".join(problems))
 
 
+def validate_measure_climb(config: Config, backend: Backend, request: dict[str, Any]) -> None:
+    """A climb runs real loads one after another, so it starts only when the person has said
+    now is a fine time (CRU-27, Owen 2026-12-06: "a testing mode that the user consents to"):
+    `consent` must be true. Nothing in Crucible sends it on its own."""
+    if request.get("consent") is not True:
+        raise ApiError(
+            400, "consent_required",
+            "measuring this machine loads one model after another and keeps the card busy "
+            "for several minutes; it starts only with \"consent\": true, sent when the "
+            "person has said now is a fine time",
+        )
+
+
 def validate_measure(config: Config, backend: Backend, request: dict[str, Any]) -> None:
     """A measure task names a model this backend has a block for, one of its forms, and a
     context the model serves (crucible/measure.py)."""
@@ -204,6 +217,7 @@ VALIDATORS: dict[str, RequestValidator] = {
     "engine-restart": validate_engine_restart,
     "repair": validate_repair,
     "measure": validate_measure,
+    "measure-climb": validate_measure_climb,
 }
 
 

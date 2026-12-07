@@ -17,6 +17,7 @@ TASK_TYPES: tuple[str, ...] = (
     "engine-restart",
     "repair",
     "measure",
+    "measure-climb",
 )
 
 HISTORY = 50
