@@ -271,11 +271,23 @@ class App:
     def update_button(self) -> None:
         latest = self.c.update_available()
         pending = self.c.update_pending()
-        self.update_shown = (latest, pending)
+        checking = "update" in self.c.busy
+        self.update_shown = (latest, pending, checking)
         self.update_label = None
-        if latest is None:
-            return
         p, s = self.palette, self.style
+        if latest is None:
+            # Crucible runs all the time, so the person asks (Owen, 2026-12-07): a quiet
+            # "Check for updates" that turns into the pulsing button when one is found.
+            text = "Checking for updates…" if checking else "Check for updates"
+            quiet = tk.Label(self.sidebar, text=text, font=s.font("nav"), anchor="w",
+                             cursor="arrow" if checking else "hand2", fg=p.muted, bg=p.sidebar,
+                             padx=s.px(12), pady=s.px(7))
+            quiet.pack(fill="x", side="bottom", padx=s.px(10), pady=(0, s.px(14)))
+            if not checking:
+                quiet.bind("<Button-1>", lambda _e: self.c.check_now())
+                quiet.bind("<Enter>", lambda _e: quiet.configure(fg=p.ember))
+                quiet.bind("<Leave>", lambda _e: quiet.configure(fg=p.muted))
+            return
         # CRU-45: while an update waits for the work to finish, the button says so; pressing
         # it offers to cancel.
         text = "Updating after this job" if pending else f"Update to {latest}"
@@ -349,7 +361,7 @@ class App:
     def poll(self) -> None:
         if self.c.check_updated():
             self.show()  # the person pressed Update now: the window says it is done (CRU-46)
-        if (self.c.update_available(), self.c.update_pending()) != getattr(
+        if (self.c.update_available(), self.c.update_pending(), "update" in self.c.busy) != getattr(
                 self, "update_shown", None):
             self.draw_sidebar()
         self.asker.answer_pending(self.root)

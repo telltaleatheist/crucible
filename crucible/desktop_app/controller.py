@@ -432,12 +432,44 @@ class Controller:
         releases change in plain words; the server takes its updating hold, starts the
         installer detached and restarts. A busy server (CRU-45) offers to update when the
         work finishes, never stopping it; pressed while one waits, it offers to cancel."""
-        found = self.doc("update") or {}
         latest = self.update_available()
         if latest is None:
             return
         if self.update_pending():
             self.cancel_pending_update(latest)
+            return
+        # Asked from the worker, never from the click: self.ask waits for the window's own
+        # thread to answer, so asking on that thread hung the window ("not responding").
+        self.act("update", self._offer_update)
+
+    def check_now(self) -> None:
+        """"Check for updates": Crucible runs all the time, so the person asks rather than
+        waiting for a restart. A newer release goes straight to the Update now question;
+        otherwise the window says this is the newest."""
+        def work() -> None:
+            found = self.api.send("POST", "/v1/update/check")
+            if isinstance(found, Mapping):
+                with self.lock:
+                    self.docs["update"] = found
+                    self.fetched["update"] = self.clock()
+                    self.stale.discard("update")
+            if self.update_available() is not None:
+                self._offer_update()
+                return
+            current = found.get("current") if isinstance(found, Mapping) else None
+            problem = found.get("error") if isinstance(found, Mapping) else None
+            self.ask(screens.Question(
+                title="Couldn't check for updates" if problem else "Crucible is up to date",
+                lines=(str(problem),) if problem else (
+                    (f"{current} is the newest release.",) if current else ()),
+                yes="OK", no=""))
+        self.act("update", work)
+
+    def _offer_update(self) -> None:
+        """The Update now question and what follows; runs on a worker thread."""
+        found = self.doc("update") or {}
+        latest = self.update_available()
+        if latest is None:
             return
         changes: list[str] = []
         for note in found.get("notes") or []:
@@ -454,38 +486,34 @@ class Controller:
                 where) if x),
         )
 
-        # Asked from the worker, never from the click: self.ask waits for the window's own
-        # thread to answer, so asking on that thread hung the window ("not responding").
-        def work() -> None:
-            if not self.ask(question):
+        if not self.ask(question):
+            return
+        if self.app_home is not None:
+            updatenotes.note_asked(self.app_home, latest, changes)
+        try:
+            self.api.send("POST", "/v1/update/install")
+        except ApiError as exc:
+            if exc.code != "server_working":
+                self.ask(screens.Question(
+                    title=f"Crucible can't update to {latest} right now",
+                    lines=(update_refusal_words(exc),), yes="OK", no=""))
+                raise
+            if not self.ask(screens.Question(
+                title=f"Crucible is busy with {busy_words(exc.message)}",
+                lines=("Update when it finishes?",),
+                yes="Update when done", no="Not now",
+                after=("The work goes on to the end; nothing is stopped. Crucible takes no "
+                       "new work meanwhile, so apps wait, then it updates and restarts.",),
+            )):
                 return
-            if self.app_home is not None:
-                updatenotes.note_asked(self.app_home, latest, changes)
-            try:
-                self.api.send("POST", "/v1/update/install")
-            except ApiError as exc:
-                if exc.code != "server_working":
-                    self.ask(screens.Question(
-                        title=f"Crucible can't update to {latest} right now",
-                        lines=(update_refusal_words(exc),), yes="OK", no=""))
-                    raise
-                if not self.ask(screens.Question(
-                    title=f"Crucible is busy with {busy_words(exc.message)}",
-                    lines=("Update when it finishes?",),
-                    yes="Update when done", no="Not now",
-                    after=("The work goes on to the end; nothing is stopped. Crucible takes no "
-                           "new work meanwhile, so apps wait, then it updates and restarts.",),
-                )):
-                    return
-                self.api.send("POST", "/v1/update/install", {"when": "idle"})
-                self.notices["update"] = (
-                    f"Updating to {latest} after the current work finishes."
-                )
-                return
+            self.api.send("POST", "/v1/update/install", {"when": "idle"})
             self.notices["update"] = (
-                f"Updating to {latest}. Crucible restarts when the install is done."
+                f"Updating to {latest} after the current work finishes."
             )
-        self.act("update", work)
+            return
+        self.notices["update"] = (
+            f"Updating to {latest}. Crucible restarts when the install is done."
+        )
 
     def check_updated(self) -> bool:
         """When the server's version is first read, and whenever it changes (CRU-46): if the

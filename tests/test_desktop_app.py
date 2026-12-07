@@ -1098,3 +1098,28 @@ def test_a_waiting_update_shows_and_can_be_cancelled() -> None:
     assert asked[0].yes == "Cancel the update" and asked[0].no == "Keep waiting"
     assert ("DELETE", "/v1/update/install", None) in api.sent
     assert ("POST", "/v1/update/install", None) not in api.sent
+
+
+def test_check_for_updates_says_up_to_date_when_nothing_is_newer() -> None:
+    api = FakeApi()
+    api.answers[("POST", "/v1/update/check")] = {"current": "3.5.5", "latest": "3.5.5",
+                                                 "available": False, "error": None}
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or True, run=lambda w: w(),
+                   stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
+    c.check_now()
+    assert [q.title for q in asked] == ["Crucible is up to date"]
+    assert "3.5.5" in asked[0].lines[0] and asked[0].no == ""
+    assert ("POST", "/v1/update/install", None) not in api.sent
+
+
+def test_check_for_updates_goes_straight_to_the_update_question_when_one_is_found() -> None:
+    api = FakeApi()
+    api.answers[("POST", "/v1/update/check")] = {"current": "3.5.5", "latest": "3.5.6",
+                                                 "available": True, "notes": []}
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or False, run=lambda w: w(),
+                   stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
+    c.check_now()
+    assert [q.title for q in asked] == ["Update Crucible to 3.5.6?"]
+    assert c.update_available() == "3.5.6"

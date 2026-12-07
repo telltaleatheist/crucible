@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **"Check for updates" is always in the left-hand menu.** Crucible runs all the time, so you ask instead of waiting for a restart. A newer release goes straight to the Update now question; otherwise it says this is the newest. When an update is found, the button turns into the pulsing "Update to X".
+
 - **updatekit reads the catalog as app-updater does, and downloads like it (CRU-43).**
   - **Catalog:** a home may say its `kind` (`github`, `gitea` or `static`), and an app may list its own `homes` in order. A static home is a `releases.json` on any web server, and its download addresses may be relative to it. The checker notes an unknown kind or home and never refuses a catalog over them.
   - **Downloads:** they go through a `.part` file. Only 30 s of silence ends an attempt; the whole body has no time limit. A retry resumes with `Range`, but only when the 206 starts exactly where the file stopped. 5xx, 429 and broken connections are retried within a budget.
