@@ -401,7 +401,13 @@ class TaskStore:
                 source="loopback",
             )
         )
-        ordered = [c for c in self._climb_candidates() if c.climbable]
+        # With "download what's needed" ticked (CRU-31), a model not here is climbed too: it
+        # is pulled when the climb reaches it, never before.
+        download = task.request.get("download") is True
+        ordered = [c for c in self._climb_candidates() if c.climbable_with(download)]
+        only = task.request.get("only")
+        if only:
+            ordered = [c for c in ordered if c.model in only]
         if not ordered:
             raise ApiError(409, "nothing_to_measure", "no model is installed for this backend")
         free = machine.free_bytes()
@@ -425,6 +431,9 @@ class TaskStore:
                 raise measure.Cancelled("the climb was cancelled")
             manifest = manifests.load_manifest(candidate.model)
             spec = manifest.spec(kind, candidate.form)
+            if not candidate.installed:
+                self._pull_for_climb(task, manifest, spec, label, candidate.download_bytes,
+                                     min(done, plan_loads), plan_loads)
             plan = measure.Plan(
                 manifest.id, kind, spec.form, candidate.context, candidate.need_bytes
             )
@@ -525,6 +534,32 @@ class TaskStore:
             )
         except measure.Cancelled:
             raise TaskCancelled(f"task {task.id} was cancelled") from None
+
+    def _pull_for_climb(self, task: Task, manifest: Any, spec: Any, label: str,
+                        size: int | None, index: int, total: int) -> None:
+        """Pull a model the climb reached that is not here (CRU-31): its weights only, into
+        Crucible's own model store, with progress; a cancel ends it as a cancelled climb."""
+        from .. import weights
+
+        about = "" if not size else f", about {size / 1e9:.1f} GB"
+        self._from_thread(task, "step", {"name": f"download {label}{about}",
+                                         "index": index, "total": total})
+        throttle = runner.Throttle(runner.PROGRESS_INTERVAL_SECONDS)
+
+        def on_progress(done: int, whole: int | None, name: str) -> None:
+            if task.cancel_requested:
+                raise PullCancelled(f"task {task.id} was cancelled")
+            if throttle.due():
+                self._from_thread(task, "progress",
+                                  {"bytes_done": done, "bytes_total": whole, "file": name})
+
+        try:
+            weights.pull(self._config, manifest, spec, force=False,
+                         on_line=lambda line: print(f"crucible: task {task.id}: {line}",
+                                                    file=sys.stderr),
+                         on_progress=on_progress)
+        except PullCancelled:
+            raise measure.Cancelled("the climb was cancelled while downloading") from None
 
     async def _run_kind_climb(self, task: Task) -> None:
         """Climb one kind of model (CRU-32): its installed voices, image or audio models,

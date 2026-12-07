@@ -38,6 +38,7 @@
     routeDraft: {},
     voices: null,
     measurements: null,
+    climbDownload: false,
     update: null,
     updateChecking: false,
     updateStarting: false,
@@ -719,12 +720,19 @@
   // CRU-27. Owen, 2026-12-06: "there should be a testing mode that the user consents to and
   // says basically 'yes, now is a fine time to test'". The climb starts only from the button,
   // after the person has read what it takes and said yes; nothing here starts it by itself.
+  // CRU-31: with "download what's needed" ticked, models not here are climbed too, pulled when
+  // the climb reaches them; the consent says how much and how long. Off by default.
+  function chosenClimb(view) {
+    return state.climbDownload && view.climb_with_downloads ? view.climb_with_downloads : view.climb;
+  }
+
   async function measureMachine() {
     var view = state.measurements;
-    if (view === null || !view.climb.start) {
+    if (view === null || !chosenClimb(view).start) {
       return;
     }
-    if (!window.confirm(view.climb.consent + '\n\nMeasure this machine now?')) {
+    var climb = chosenClimb(view);
+    if (!window.confirm(climb.consent + '\n\nMeasure this machine now?')) {
       return;
     }
     var margin = Number(state.climbMargin);
@@ -732,6 +740,7 @@
       {
         type: 'measure-climb',
         consent: true,
+        download: climb.download === true,
         margin: isFinite(margin) && margin >= 0 && margin < 100 ? margin / 100 : 0.1
       },
       'measurements'
@@ -902,15 +911,25 @@
       class: 'button primary',
       type: 'button',
       id: 'measure-machine',
-      disabled: climbing || state.running !== null || !view.climb.start,
+      disabled: climbing || state.running !== null || !chosenClimb(view).start,
       onclick: measureMachine
     }, ['Measure this machine']);
+    var fetch = el('input', {
+      id: 'climb-download',
+      type: 'checkbox',
+      checked: state.climbDownload ? 'checked' : null,
+      onchange: function (event) {
+        state.climbDownload = event.target.checked;
+        render();
+      }
+    });
     var tools = el('div', { class: 'measure-tools' }, [
       start,
       el('label', { class: 'field inline' }, [
         el('span', { class: 'field-label', text: 'Room to spare, %' }),
         margin
-      ])
+      ]),
+      el('label', { class: 'field inline' }, [fetch, ' download what\'s needed'])
     ]);
     if (climbing) {
       tools.appendChild(el('button', {
@@ -927,11 +946,14 @@
         class: 'note',
         text:
           view.card + ' gives a model ' + gibText(view.available_bytes) + '. ' +
-          (view.climb.start
-            ? 'A climb starts at ' + view.climb.start.model +
-              (view.climb.start.form ? ' (' + view.climb.start.form + ')' : '') +
-              ', about ' + view.climb.loads + ' loads and ' + view.climb.minutes +
-              ' minutes, and asks first.'
+          (chosenClimb(view).start
+            ? 'A climb starts at ' + chosenClimb(view).start.model +
+              (chosenClimb(view).start.form ? ' (' + chosenClimb(view).start.form + ')' : '') +
+              ', about ' + chosenClimb(view).loads + ' loads and ' + chosenClimb(view).minutes +
+              ' minutes' + (chosenClimb(view).downloads && chosenClimb(view).downloads.models
+                ? ', downloading up to ' + chosenClimb(view).downloads.models + ' model(s), about ' +
+                  (chosenClimb(view).downloads.bytes / 1e9).toFixed(0) + ' GB'
+                : '') + ', and asks first.'
             : 'No model is installed for this backend, so there is nothing to measure.')
       })
     );

@@ -109,7 +109,9 @@ def table_lines(view: dict[str, Any]) -> list[str]:
 def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
     view = call(connection, "GET", "/v1/measurements")
     kind = args.kind if args.kind not in (None, "llm") else None
-    climb = view["climb"] if kind is None else view["kind_climbs"][kind]
+    climb = view["kind_climbs"][kind] if kind is not None else (
+        view.get("climb_with_downloads") or view["climb"] if args.download else view["climb"]
+    )
     print(f"{view['card']}: {gib_text(view['available_bytes'], 2)} for a model.")
     lines = table_lines(view) if kind is None else other_lines(view, kind)
     for line in lines:
@@ -128,6 +130,8 @@ def _measure_climb(connection: Connection, args: argparse.Namespace) -> int:
             print("not measured")
             return EXIT_OK
     body: dict[str, Any] = {"type": "measure-climb", "consent": True}
+    if args.download and kind is None:
+        body["download"] = True
     if kind is not None:
         body["kind"] = kind
     if args.margin is not None:
@@ -367,6 +371,10 @@ def add_parser(subparsers: Any) -> None:
                              "spare, down while each does not, until the upper bound; "
                              "everything smaller is then marked fits (inferred). It asks "
                              "first")
+    parser.add_argument("--download", action="store_true",
+                        help="with --climb: also climb models this machine does not have, "
+                             "pulling each into the model store when the climb reaches it "
+                             "(the question first says how much)")
     parser.add_argument("--yes", action="store_true",
                         help="with --climb: do not ask, now is a fine time")
     parser.add_argument("--margin", type=float, default=None,

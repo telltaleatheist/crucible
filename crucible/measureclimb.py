@@ -60,10 +60,17 @@ class Candidate:
     # It answers a chat, which a measuring run serves; an embedding or reranking model does
     # not, so the climb passes it by (CRU-28 measures those).
     chats: bool = True
+    # About what pulling it downloads (its weights' size), for the consent's "about N GB"
+    # (CRU-31); None where the manifest does not say.
+    download_bytes: int | None = None
 
     @property
     def climbable(self) -> bool:
         return self.installed and self.chats
+
+    def climbable_with(self, download: bool) -> bool:
+        """It can be climbed: it answers a chat, and it is here or may be pulled (CRU-31)."""
+        return self.chats and (self.installed or download)
 
 
 @dataclass(frozen=True)
@@ -111,6 +118,10 @@ def candidates(
                 installed=installed(manifest, spec),
                 params_b=manifest.params_b, bits=spec.bits,
                 chats=manifest.embed is None and manifest.rerank is None,
+                download_bytes=(
+                    spec.memory.weights_bytes if spec.memory is not None
+                    else int(spec.memory_bytes_estimate) or None
+                ),
             ))
     return sorted(
         found, key=lambda c: (c.need_bytes, c.params_b, c.bits or 0, c.model, c.form or "")
@@ -286,6 +297,24 @@ def table(
                 row["basis"] = "inferred"
                 row["inferred_from"] = {"model": best["model"], "form": best["form"]}
     return rows
+
+
+# What a download is reckoned at for the consent's "about N minutes" (CRU-31): a home
+# connection's steady rate from Hugging Face. Said as an assumption, never as a promise.
+DOWNLOAD_BYTES_PER_S = 40 * 1000 * 1000
+
+
+def downloads(ordered: list[Candidate], start: int) -> dict[str, int]:
+    """What a climb with downloads may pull: the models not here from its start up, and the
+    one below in case it steps down (the same span `estimate` counts), their size and about
+    how long that takes."""
+    if not ordered:
+        return {"models": 0, "bytes": 0, "minutes": 0}
+    span = ordered[max(0, start - 1):]
+    missing = [c for c in span if not c.installed]
+    total = sum(c.download_bytes or 0 for c in missing)
+    return {"models": len(missing), "bytes": total,
+            "minutes": -(-total // DOWNLOAD_BYTES_PER_S // 60) if total else 0}
 
 
 def estimate(ordered: list[Candidate], start: int) -> dict[str, int]:

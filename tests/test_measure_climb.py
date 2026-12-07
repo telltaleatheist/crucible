@@ -187,3 +187,39 @@ def test_a_load_the_card_refused_in_the_last_climb_shows_as_computed_not_to_fit(
     row = measureclimb.table(tmp_path, ORDERED, "cuda-linux", last)[4]
     assert row["status"] == measureclimb.REFUSED and row["basis"] == "computed"
     assert row["limit"]["message"] == "context_over_limit"
+
+
+# ---- "download what's needed" (CRU-31) ------------------------------------------------------
+
+
+def test_a_climb_takes_models_not_here_only_when_downloads_are_ticked() -> None:
+    here = Candidate("a", None, 16384, 4 * GIB, True, 1.0, 4)
+    away = Candidate("b", None, 16384, 8 * GIB, False, 1.0, 4, download_bytes=5 * 10**9)
+    vectors = Candidate("e", None, 16384, 2 * GIB, False, 1.0, 4, chats=False)
+    assert [c.model for c in (here, away, vectors) if c.climbable_with(False)] == ["a"]
+    assert [c.model for c in (here, away, vectors) if c.climbable_with(True)] == ["a", "b"]
+
+
+def test_the_downloads_a_climb_may_make_are_counted_with_their_size_and_time() -> None:
+    ordered = [Candidate("a", None, 16384, 4 * GIB, True, 1.0, 4),
+               Candidate("b", None, 16384, 8 * GIB, False, 1.0, 4, download_bytes=6 * 10**9),
+               Candidate("c", None, 16384, 12 * GIB, False, 1.0, 4, download_bytes=12 * 10**9)]
+    found = measureclimb.downloads(ordered, 2)
+    assert found["models"] == 2 and found["bytes"] == 18 * 10**9
+    assert found["minutes"] == 18 * 10**9 // measureclimb.DOWNLOAD_BYTES_PER_S // 60 + 1
+    assert measureclimb.downloads([], 0) == {"models": 0, "bytes": 0, "minutes": 0}
+
+
+def test_the_table_offers_a_climb_with_downloads_beside_the_plain_one(
+    make_client: Any, auth: dict[str, str],
+) -> None:
+    with make_client(enable_llm=True) as client:
+        view = client.get("/v1/measurements", headers=auth).json()
+        assert view["climb"]["download"] is False and view["climb"]["downloads"]["models"] == 0
+        with_downloads = view["climb_with_downloads"]
+        assert with_downloads["download"] is True
+        if with_downloads["downloads"]["models"]:
+            assert "download" in with_downloads["consent"]
+        refused = client.post("/v1/tasks", headers=auth,
+                              json={"type": "measure-climb", "download": True})
+        assert refused.status_code in (400, 422)

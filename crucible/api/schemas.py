@@ -122,6 +122,9 @@ class TaskCreate(BaseModel):
     confirm: bool | None = None
     speed: bool | None = None
     consent: bool | None = None
+    download: bool | None = None
+    # A climb over just these model ids (CRU-31: measuring one model it may download).
+    only: list[str] | None = None
     margin: float | None = Field(default=None, ge=0, lt=1)
 
     FIELDS: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -136,7 +139,9 @@ class TaskCreate(BaseModel):
             "confirm",
             "speed", "kind",
         ),
-        "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor", "kind"),
+        "measure-climb": (
+            "consent", "margin", "speed", "cap_bytes", "free_floor", "kind", "download", "only",
+        ),
     }
     REQUIRED: ClassVar[dict[str, tuple[str, ...]]] = {
         "pull": ("kind", "id"),

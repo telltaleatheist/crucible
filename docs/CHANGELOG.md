@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Measuring this machine can download the models it needs (CRU-31).** The Measurements panel has a "download what's needed" tick box, and `crucible measure --climb` has `--download`; both are off by default. With it, the climb also takes models this machine does not have, and pulls each into Crucible's model store when it reaches it. The question asked first says how many models it may download, about how many GB, and roughly how long at 40 MB/s. Without it the climb is unchanged. The task's `only` narrows a climb to the model ids it names.
+
 ## 3.0.0 — 2026-12-07
 
 - **Crucible is 3.0.0, and from here its version is computed from its commits (CRU-44).** It is `<major>.<features>.<fixes>`, the scheme BookForge, Content Studio and Briefcase use. A commit whose subject starts `feat:` raises the middle number and zeroes the last; any other commit raises the last. The major moves only when Owen says so. `./scripts/ship.sh` with no argument cuts the computed version, and `python scripts/bump.py --from-commits` prints it. Owen, 2026-12-07: "i dont change the numbers by hand. they should be updated automatically based on whether its a feature or a bug fix".

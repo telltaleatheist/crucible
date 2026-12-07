@@ -23,7 +23,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
         up while each fits with `margin` to spare and down while each does not, one
         measuring run each at the model's served context (GET /v1/measurements shows the
         table, the inferred fits and the sentence to ask first); it is refused
-        `400 consent_required` without `consent`, and a cancel keeps every result. One task at a time (`409 task_busy` names the one
+        `400 consent_required` without `consent`, and a cancel keeps every result. With
+        `download` true it also climbs models this machine does not have, pulling each into
+        the model store when it reaches it; `only` (model ids) narrows the climb to those. One task at a time (`409 task_busy` names the one
         running). A `measure` task (`model`, optional `form` and `context`) loads the model
         through Crucible's own doors, serves one chat while it samples the card and the
         model's host memory twice a second, unloads it, and keeps what it took in the task's

@@ -19,7 +19,6 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
     others = other_subjects(ctx.config, ctx.backend)
     host = manifests.host_fit(kind)
     budget = host.available_bytes if host is not None else ctx.backend.gpu.vram_bytes
-    start = measureclimb.start_index(installed, budget) if installed else 0
     return {
         "backend": kind,
         "card": ctx.backend.gpu.name,
@@ -27,22 +26,12 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
         "rows": measureclimb.table(
             ctx.config.home, ordered, kind, measureclimb.last_climb(ctx.config.home)
         ),
-        "climb": {
-            "start": None if not installed else {
-                "model": installed[start].model, "form": installed[start].form,
-            },
-            **measureclimb.estimate(installed, start),
-            "margin": measureclimb.DEFAULT_MARGIN,
-            "consent": (
-                "Measuring this machine loads one model after another"
-                + ("" if not installed else
-                   f", about {measureclimb.estimate(installed, start)['loads']} of them")
-                + f": your {ctx.backend.gpu.name} will be busy for about "
-                f"{measureclimb.estimate(installed, start)['minutes']} minutes. It starts "
-                "once nothing else is loaded; apps' requests that arrive meanwhile wait "
-                "their turn. Stop ends the model being measured and keeps every result."
-            ),
-        },
+        "climb": _climb_view(ctx, installed, budget, download=False),
+        # The same climb with "download what's needed" ticked (CRU-31): models not here are
+        # climbed too, pulled when it reaches them.
+        "climb_with_downloads": _climb_view(
+            ctx, [c for c in ordered if c.climbable_with(True)], budget, download=True
+        ),
         "last_climb": measureclimb.last_climb(ctx.config.home),
         "other_rows": measurejobs.table(ctx.config.home, others, kind),
         "kind_climbs": {
@@ -76,6 +65,38 @@ def _kind_climb(ctx: AppContext, kind: str, others: list[tuple[str, str, bool]],
             "model being measured and keeps every result."
         ),
         "last": measureclimb.last_climb(ctx.config.home, kind),
+    }
+
+
+def _climb_view(ctx: AppContext, ordered: list[Any], budget: int, *,
+                download: bool) -> dict[str, Any]:
+    """Where a climb over `ordered` would start, about how long it takes, what it may download,
+    and the sentence to ask the person before it starts."""
+    start = measureclimb.start_index(ordered, budget) if ordered else 0
+    estimate = measureclimb.estimate(ordered, start)
+    pulls = measureclimb.downloads(ordered, start) if download else {
+        "models": 0, "bytes": 0, "minutes": 0}
+    fetching = "" if not pulls["models"] else (
+        f" It may first download {pulls['models']} model(s) it does not have, about "
+        f"{pulls['bytes'] / 1e9:.0f} GB, roughly {pulls['minutes']} more minutes at "
+        f"{measureclimb.DOWNLOAD_BYTES_PER_S // 1_000_000} MB/s, into Crucible's model store."
+    )
+    return {
+        "start": None if not ordered else {
+            "model": ordered[start].model, "form": ordered[start].form,
+        },
+        **estimate,
+        "downloads": pulls,
+        "download": download,
+        "margin": measureclimb.DEFAULT_MARGIN,
+        "consent": (
+            "Measuring this machine loads one model after another"
+            + ("" if not ordered else f", about {estimate['loads']} of them")
+            + f": your {ctx.backend.gpu.name} will be busy for about "
+            f"{estimate['minutes']} minutes.{fetching} It starts once nothing else is loaded; "
+            "apps' requests that arrive meanwhile wait their turn. Stop ends the model being "
+            "measured and keeps every result."
+        ),
     }
 
 
