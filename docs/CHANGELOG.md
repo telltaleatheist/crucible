@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.2.1 — 2026-12-07
+
 - **Update now appears as soon as you open Crucible.** The window asks for a newer release when it opens and each time it is shown again, instead of waiting for the server's 6-hour check. It never checks on a timer of its own.
 - **One command releases Crucible:** `./scripts/release-update.sh` cuts the release, installs it on this machine, promotes it, and checks that it is the latest; every other machine then offers it with Update now.
 
