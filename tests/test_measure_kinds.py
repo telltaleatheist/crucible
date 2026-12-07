@@ -274,3 +274,14 @@ def test_the_shipped_voices_and_images_state_a_need() -> None:
     assert measurejobs.need_bytes("image", "dreamshaper-xl-lightning", "cuda-linux")
     # a voice is sized against this machine's config, which a test home does not have
     assert measurejobs.need_bytes("audio", "yue2-3b", "cuda-linux")
+
+
+def test_a_model_stating_the_same_need_as_one_that_fit_is_inferred(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(measurejobs, "need_bytes", lambda kind, model, backend: 19 * GIB)
+    measurejobs.keep(tmp_path, {"kind": "tts", "model": "sigma", "backend": "cuda-linux",
+                                "total_bytes": 18 * GIB, "date": "2026-12-07"})
+    rows = measurejobs.table(tmp_path, [("tts", "sigma", True), ("tts", "mistborn", True)],
+                             "cuda-linux")
+    assert rows[1]["status"] == "fits (inferred)"

@@ -470,12 +470,16 @@ def table(home: Path, subjects: Iterable[tuple[str, str, bool]], backend: str) -
         fits = [row for row in rows if row["kind"] == kind and row["status"] == "fits"]
         if not fits:
             continue
-        best = max(fits, key=lambda row: row["measured"]["total_bytes"])
+        best = max(fits, key=lambda row: (row["need_bytes"] or 0, row["measured"]["total_bytes"]))
+        # Ranked by stated need, so "larger" is the stated need: a model that states no more
+        # than one that fit is inferred, as is one under what that model really took. Seven
+        # Higgs voices state the same 17.7 GiB; sigma took 17.3 (owens-pc, 2026-12-07).
+        threshold = max(best["need_bytes"] or 0, best["measured"]["total_bytes"])
         for row in rows:
             if (
                 row["kind"] == kind and row["status"] == "untested"
                 and row["need_bytes"] is not None
-                and row["need_bytes"] <= best["measured"]["total_bytes"]
+                and row["need_bytes"] <= threshold
             ):
                 row["status"] = "fits (inferred)"
                 row["inferred_from"] = {"model": best["model"]}
