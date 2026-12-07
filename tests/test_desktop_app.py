@@ -988,3 +988,25 @@ def test_a_server_that_cannot_check_still_shows_what_it_knows() -> None:
     c = controller(api)
     c.refresh_now("home")
     assert c.update_available() is None
+
+
+def test_update_now_asks_from_the_worker_never_from_the_click() -> None:
+    """The click runs on the window's thread, and Asker waits for that same thread to answer:
+    asking there hung the window (Owen, 2026-12-07: "(not responding)")."""
+    api = FakeApi()
+    api.docs["/v1/update"] = {"current": "3.1.0", "latest": "3.2.1", "available": True, "notes": []}
+    pending: list = []
+    asked: list[str] = []
+
+    def ask(question: str) -> bool:
+        asked.append(question)
+        return True
+    c = Controller(api, FakeHost(), ask, run=pending.append, stream=lambda work: None,
+                   wall=lambda: NOW, choose=refuse_choice)
+    c.docs["update"] = api.docs["/v1/update"]
+    c.update_now()
+    assert asked == [], "update_now asked on the clicking thread"
+    for work in pending:
+        work()
+    assert len(asked) == 1 and "3.2.1" in asked[0]
+    assert ("POST", "/v1/update/install", None) in api.sent

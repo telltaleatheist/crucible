@@ -394,11 +394,14 @@ class Controller:
             f"Crucible {note.get('version')}\n{str(note.get('notes') or '')[:600]}"
             for note in found.get("notes") or []
         )
-        if not self.ask(f"Update Crucible to {latest} now? It installs the release and "
-                        f"restarts; anything an app sends meanwhile waits.\n\n{notes}"):
-            return
+        question = (f"Update Crucible to {latest} now? It installs the release and "
+                    f"restarts; anything an app sends meanwhile waits.\n\n{notes}")
 
+        # Asked from the worker, never from the click: self.ask waits for the window's own
+        # thread to answer, so asking on that thread hung the window ("not responding").
         def work() -> None:
+            if not self.ask(question):
+                return
             self.api.send("POST", "/v1/update/install")
             self.notices["update"] = (
                 f"Updating to {latest}. Crucible restarts when the install is done."

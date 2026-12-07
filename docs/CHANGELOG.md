@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Update now no longer freezes the window.** Clicking it hung the Crucible window ("not responding") before its question appeared; the question now comes up and the update starts on Yes.
+
 ## 3.3.0 — 2026-12-07
 
 - **Measuring now covers transcribers, embedding models and rerank models, and voice, music and image rows go stale when their engine changes (CRU-33).**
