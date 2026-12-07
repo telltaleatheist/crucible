@@ -14,11 +14,14 @@ param(
   [Parameter(Mandatory = $true)][string]$Installer,
   [Parameter(Mandatory = $true)][string]$Release,
   [Parameter(Mandatory = $true)][string]$Log,
-  [int]$Port = 7100
+  [int]$Port = 7100,
+  # Tests only: no window, and the lock in this folder instead of Crucible's own.
+  [switch]$NoWindow,
+  [string]$LockDir = ''
 )
 
 $ErrorActionPreference = 'Continue'
-$home_ = Join-Path $env:LOCALAPPDATA 'Crucible'
+$home_ = if ($LockDir) { $LockDir } else { Join-Path $env:LOCALAPPDATA 'Crucible' }
 New-Item -ItemType Directory -Force -Path $home_ | Out-Null
 $lock = Join-Path $home_ 'update-lock.json'
 $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -42,15 +45,16 @@ function Version-Answering {
 function Reason {
   $lines = @()
   foreach ($file in @("$Log.err", $Log)) {
-    if (Test-Path $file) { $lines += Get-Content -Path $file -Tail 6 -ErrorAction SilentlyContinue }
+    if (Test-Path $file) { $lines += Get-Content -Path $file -Tail 10 -ErrorAction SilentlyContinue }
   }
-  $said = ($lines | Where-Object { $_ -match '\S' } | Select-Object -Last 4) -join "`n"
+  $said = ($lines | Where-Object { $_ -match '\S' } | Select-Object -Last 8) -join "`n"
   if (-not $said) { $said = "The installer stopped with code $($install.ExitCode)." }
   return $said
 }
 
 $shown = $false
 try {
+  if ($NoWindow) { throw 'no window asked for' }
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
   [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -126,4 +130,22 @@ try {
 # Without a window (no desktop session, a Forms failure), the install still runs to its end.
 if (-not $install.HasExited) { $install.WaitForExit() }
 Remove-Item -Path $lock -Force -ErrorAction SilentlyContinue
+
+# A failed install says so in the update log beside $Log (CRU-47), the file the server and its
+# window read; "finished" is written by the new version when it starts, never from here.
+if ($install.ExitCode -ne 0) {
+  try {
+    $entry = [ordered]@{
+      at        = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz') -replace ':(\d\d)$', '$1'
+      event     = 'failed'
+      release   = "v$Release"
+      exit_code = $install.ExitCode
+      why       = "the installer exited $($install.ExitCode)"
+      output    = (Reason)
+    }
+    $line = ($entry | ConvertTo-Json -Compress) + "`n"
+    $updateLog = Join-Path (Split-Path -Parent $Log) 'update-log.jsonl'
+    [System.IO.File]::AppendAllText($updateLog, $line, (New-Object System.Text.UTF8Encoding $false))
+  } catch {}
+}
 exit $install.ExitCode

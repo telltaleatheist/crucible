@@ -155,6 +155,7 @@ class SelfUpdate:
         on a timer". `CRUCIBLE_UPDATE_CHECK=off` turns the start's check off."""
         # Downloads of an earlier update are never needed again (CRU-43).
         updatekit.Updater(self.state_dir).clear_downloads()
+        record_finished(self.state_dir, self.version)
         if os.environ.get(OFF_ENV, "").lower() == "off":
             return
 
@@ -240,6 +241,26 @@ def _tail(path: Path) -> str:
     except OSError:
         return ""
     return "\n".join(lines[-TAIL_LINES:])
+
+
+def record_finished(state_dir: Path, current: str = VERSION) -> bool:
+    """Write "finished" to the update log once the release it started is the version that
+    runs (CRU-47). On a PC the install runs outside updatekit's runner, so nothing else
+    ends the log: it stopped at "started" (owens-pc, 2026-12-07, 3.8.0 to 3.8.2). Written by
+    the server that starts on the new version, once; True when it wrote it."""
+    entries = updatekit.install.read_log(state_dir)
+    if not entries:
+        return False
+    last = entries[-1]
+    release = str(last.get("release") or "")
+    if last.get("event") not in ("starting", "started") or release.lstrip("v") != current:
+        return False
+    try:
+        updatekit.install.append_log(state_dir, "finished", release=release,
+                                     by=f"crucible {current} at its start")
+    except OSError:
+        return False
+    return True
 
 
 def install_status(state_dir: Path, current: str = VERSION) -> dict[str, Any] | None:

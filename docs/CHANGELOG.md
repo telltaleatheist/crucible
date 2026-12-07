@@ -7,6 +7,10 @@ notes.
 
 ## Unreleased
 
+- **On a PC the update log now says how an update ended (CRU-47).** It used to stop at `started`.
+  - The new version writes `finished` once, when it first starts.
+  - A failed install writes `failed`, with the installer's exit code and the end of its output.
+
 ## 3.8.3 — 2026-12-07
 
 - **Check for updates and Update are real buttons**, rounded and as wide as the left-hand menu, with their words wrapped to fit. On the Mac the words no longer spill out of the menu.
