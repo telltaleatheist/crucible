@@ -57,12 +57,13 @@ usage() {
   cat <<'USAGE'
 One command from "the code is finished" to "the release is cut".
 
-  ./scripts/ship.sh patch              0.6.7 -> 0.6.8, and cut it
-  ./scripts/ship.sh minor
-  ./scripts/ship.sh 0.7.0
-  ./scripts/ship.sh patch --dry-run    everything except creating anything
+  ./scripts/ship.sh                    cut the version git history computes (CRU-44):
+                                       <major>.<features>.<fixes>; "feat:" commits
+                                       raise the middle number, any other the last
+  ./scripts/ship.sh --dry-run          everything except creating anything
   ./scripts/ship.sh --no-bump          cut the version the tree already names
-  ./scripts/ship.sh patch --deploy     and put it on the machines afterwards
+  ./scripts/ship.sh --deploy           and put it on the machines afterwards
+  ./scripts/ship.sh patch|minor|x.y.z  an override, only when the computed one is wrong
 
 Steps: clean tree, bump, commit and push, the cut, the machines (--deploy),
 the promote command (printed, not run), and a table of where the time went.
@@ -83,7 +84,11 @@ done
 if [ "$no_bump" = "1" ]; then
   [ -z "$level" ] || fail "--no-bump and a version ($level) are two different instructions"
 else
-  [ -n "$level" ] || fail "say what to bump: major, minor, patch, an explicit x.y.z, or --no-bump"
+  if [ -z "$level" ]; then
+    level="$(python scripts/bump.py --from-commits)" \
+      || fail "the version could not be computed from git history (bump.py said why, above)"
+    echo "ship: git history computes $level"
+  fi
 fi
 
 trap 'where_it_went "$?"' EXIT
@@ -111,7 +116,12 @@ else
   step "the changelog"
   python scripts/changelog.py check || fail "docs/CHANGELOG.md says nothing about this release (above)"
   step "the version bump"
-  python scripts/bump.py "$level"
+  if [ "$level" = "$(python scripts/bump.py --check 2>/dev/null)" ]; then
+    # The commit that set N.0.0 is the base: the tree already names the version to cut.
+    echo "ship: the tree already names $level"
+  else
+    python scripts/bump.py "$level"
+  fi
   version="$(python scripts/bump.py --check)" \
     || fail "the bump left the version places disagreeing (bump.py said why, above); 'git checkout .' undoes it"
   python scripts/changelog.py cut "$version"

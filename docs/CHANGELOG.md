@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Crucible is 3.0.0, and from here its version is computed from its commits (CRU-44).** It is `<major>.<features>.<fixes>`, the scheme BookForge, Content Studio and Briefcase use. A commit whose subject starts `feat:` raises the middle number and zeroes the last; any other commit raises the last. The major moves only when Owen says so. `./scripts/ship.sh` with no argument cuts the computed version, and `python scripts/bump.py --from-commits` prints it. Owen, 2026-12-07: "i dont change the numbers by hand. they should be updated automatically based on whether its a feature or a bug fix".
+
 ## 2.0.80 — 2026-12-07
 
 - **A voice that has never served on this machine is weighed at what its engine really took serving (CRU-35).** On owens-pc every Higgs voice declares 19e9 at its serving width of 12. sigma took 22.4e9 serving a batch there. A measuring run, which renders one chunk at a time, took 17.4 GiB. So a voice that had never served was weighed 3.4 GB light on a 24 GB card. Now every voice of an engine is sized by the most any of them took serving here (the card, or a Mac's one pool), or by a measuring run's figure if that is larger. It is never sized below the config's figure. `/v1/voices`, the fit and the measuring climb all read it.

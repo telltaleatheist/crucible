@@ -334,7 +334,7 @@ def main() -> None:
         validate_assets(metadata['assets'], VERSION)
     except ValueError as exc:
         parser.error(f'{exc}. This candidate cannot be promoted; cut the next one with '
-                     f'./scripts/ship.sh patch')
+                     f'./scripts/ship.sh')
     print(f'{args.tag}: every asset release.sh uploaded is published, is v{VERSION},')
     print('and the wheel matches the digest published beside it.')
 

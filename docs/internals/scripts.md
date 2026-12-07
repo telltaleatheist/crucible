@@ -117,6 +117,20 @@ metadata cannot prove that, so nothing automates it (`ship.sh` only prints the c
 Order: clean and pushed tree; `bump.py`; commit and push; `release.sh`; optionally `deploy.sh`
 (`--deploy`); print the promote command; print a timing table.
 
+- **The version comes from the commits (CRU-44).** Owen, 2026-12-07: "i dont change the
+  numbers by hand. they should be updated automatically based on whether its a feature or a bug
+  fix. the first number, the app version, can be changed when i tell you we should iterate". It
+  is `<major>.<features>.<fixes>`, the scheme BookForge, Content Studio and Briefcase use.
+  - The base is the newest commit that set pyproject's version to N.0.0 (3.0.0, 2026-12-07).
+  - Each later commit whose subject starts `feat:` or `feat(area):` raises the middle number and
+    zeroes the last. Any other commit raises the last. ship.sh's own `Cut X.Y.Z` commits are not
+    counted.
+  - `./scripts/ship.sh` with no argument cuts that version; `python scripts/bump.py --from-commits`
+    prints it. `patch`, `minor` or an explicit x.y.z remain as an override.
+  - **So a feature's commit subject starts `feat:`.** A fix, a doc or a test starts any other way.
+  - The major moves only when Owen says so: one commit sets every version place to N.0.0
+    (`python scripts/bump.py N.0.0`, committed on its own, not as `Cut`).
+
 - **No test step, and no flag to add one.** Owen, 2026-09-18: *"Normal
   deploy does not need 25 minutes worth of tests. We should run one or two focused tests on
   the area of code we changed before we reach the deploy stage. By the time we reach deploy,

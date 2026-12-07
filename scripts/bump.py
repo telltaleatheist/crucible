@@ -80,6 +80,67 @@ def next_version(current: str, wanted: str) -> str:
     return wanted
 
 
+# ---- versions from commits (CRU-44) ---------------------------------------------------------
+#
+# Owen, 2026-12-07: "i dont change the numbers by hand. they should be updated automatically
+# based on whether its a feature or a bug fix. the first number, the app version, can be
+# changed when i tell you we should iterate", and "we can adopt the scheme and move crucible to
+# 3.0.0". The scheme BookForge, Content Studio and Briefcase use (app-updater's app-version):
+# <major>.<features>.<fixes>. The base is the newest commit that set pyproject's version to
+# N.0.0. Every commit after it whose subject starts "feat:" or "feat(area):" raises the
+# middle number and zeroes the last; any other commit raises the last. The release commits
+# ship.sh makes ("Cut X.Y.Z") are not changes and are not counted.
+
+FEATURE = re.compile(r"^feat(\([^)]*\))?!?:")
+RELEASE_COMMIT = re.compile(r"^Cut \d+\.\d+\.\d+$")
+PYPROJECT_VERSION = re.compile(r'^version = "(\d+\.\d+\.\d+)"$', re.MULTILINE)
+
+
+def _git(*args: str) -> str:
+    return subprocess.check_output(["git", *args], cwd=REPO, text=True)
+
+
+def _pyproject_version_at(commit: str) -> str | None:
+    try:
+        text = _git("show", f"{commit}:pyproject.toml")
+    except subprocess.CalledProcessError:
+        return None
+    found = PYPROJECT_VERSION.search(text)
+    return None if found is None else found.group(1)
+
+
+def base_commit() -> tuple[str, int]:
+    """The newest commit that set pyproject's version to N.0.0, and N."""
+    for commit in _git("log", "--format=%H", "--", "pyproject.toml").split():
+        version = _pyproject_version_at(commit)
+        if version is None or not version.endswith(".0.0"):
+            continue
+        if _pyproject_version_at(f"{commit}^") != version:
+            return commit, int(version.split(".")[0])
+    fail("no commit sets pyproject's version to N.0.0; the scheme starts from one "
+         "(python scripts/bump.py 3.0.0, committed on its own)")
+    raise AssertionError
+
+
+def version_from(major: int, subjects: list[str]) -> str:
+    """<major>.<features>.<fixes> from the subjects after the base, oldest first."""
+    features = fixes = 0
+    for subject in subjects:
+        if RELEASE_COMMIT.match(subject):
+            continue
+        if FEATURE.match(subject):
+            features, fixes = features + 1, 0
+        else:
+            fixes += 1
+    return f"{major}.{features}.{fixes}"
+
+
+def computed_version() -> str:
+    base, major = base_commit()
+    subjects = _git("log", "--reverse", "--no-merges", "--format=%s", f"{base}..HEAD").splitlines()
+    return version_from(major, subjects)
+
+
 def write_places(version: str) -> None:
     for relative, pattern, _ in PLACES:
         path = REPO / relative
@@ -104,6 +165,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true",
                         help="print the version all seven places agree on, or name each place "
                              "and exit 1 if they do not; change nothing")
+    parser.add_argument("--from-commits", action="store_true",
+                        help="print the version git history computes (feat: raises the middle "
+                             "number, anything else the last, from the newest N.0.0 commit); "
+                             "change nothing")
     parser.add_argument("--align", action="store_true",
                         help=f"set every place to the version {CANONICAL} names")
     args = parser.parse_args()
@@ -113,6 +178,9 @@ def main() -> int:
                      "python scripts/bump.py --check, or python scripts/bump.py --align")
     if args.check:
         print(read_current())
+        return 0
+    if args.from_commits:
+        print(computed_version())
         return 0
     if args.align:
         version = next(iter(read_places().values()))
