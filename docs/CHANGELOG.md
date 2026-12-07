@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- `crucible measure --hard-cap-bytes N` (`hard_cap_bytes` on the task) sets the kernel's hard cap on the engine by itself. It is for testing the cap (CRU-26): with the watchdog's cap set high, the cgroup's own out-of-memory kill is what stops the engine.
+
 - A Mac's llama-server is named in embedding and rerank fingerprints by its Metal build (`llama-server-b13002-metal`). Before, it was named by the Windows release (CRU-29). No stored vector changes: a Mac embeds and reranks on mlx-lm, and the PC and Windows names are unchanged.
 
 ## 2.0.69 — 2026-12-07

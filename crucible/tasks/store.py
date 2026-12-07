@@ -600,7 +600,8 @@ class TaskStore:
         )
         stages = 0
         limits = {
-            name: task.request.get(name) for name in ("cap_bytes", "free_floor")
+            name: task.request.get(name)
+            for name in ("cap_bytes", "free_floor", "hard_cap_bytes")
         }
         single = bool(task.request.get("single"))
         loads = 1 if single else (3 if task.request.get("confirm") else 2)

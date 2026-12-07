@@ -1141,6 +1141,7 @@ def run(
     speed: bool = False,
     speed_only_if_pool: bool = False,
     speed_budget_s: float = SPEED_BUDGET_S,
+    hard_cap_bytes: int | None = None,
 ) -> "Measurement | Limit":
     """Measure `plan` on `machine` through `door`: a Measurement, or a Limit when a guard
     ended the run (a result too; both are kept). Raises ApiError (a refusal), Cancelled, or
@@ -1181,7 +1182,9 @@ def run(
         keep_run=False,
     )
     guard = Guard(machine, guards, say, guard_interval_s)
-    hard_cap = _hard_cap(machine, guards)
+    # `hard_cap_bytes` sets the kernel's cap by itself, for testing it (CRU-26): with the
+    # watchdog's cap set high, the cgroup's own out-of-memory kill is what stops the engine.
+    hard_cap = hard_cap_bytes if hard_cap_bytes is not None else _hard_cap(machine, guards)
     loaded = False
     engine_kv: tuple[int, int] | None = None
     reply: dict[str, Any] = {}

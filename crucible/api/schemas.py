@@ -117,6 +117,7 @@ class TaskCreate(BaseModel):
     context: int | None = Field(default=None, strict=True, ge=1)
     cap_bytes: int | None = Field(default=None, strict=True, ge=1)
     free_floor: float | None = Field(default=None, gt=0, lt=1)
+    hard_cap_bytes: int | None = Field(default=None, strict=True, ge=1)
     single: bool | None = None
     confirm: bool | None = None
     speed: bool | None = None
@@ -131,7 +132,8 @@ class TaskCreate(BaseModel):
         "engine-restart": (),
         "repair": ("scope",),
         "measure": (
-            "model", "form", "context", "cap_bytes", "free_floor", "single", "confirm",
+            "model", "form", "context", "cap_bytes", "free_floor", "hard_cap_bytes", "single",
+            "confirm",
             "speed", "kind",
         ),
         "measure-climb": ("consent", "margin", "speed", "cap_bytes", "free_floor", "kind"),

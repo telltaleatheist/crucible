@@ -189,7 +189,7 @@ def test_the_snippet_names_the_figure_and_its_provenance(tmp_path: Path) -> None
 def test_a_measure_task_names_a_model_and_takes_no_other_task_s_fields() -> None:
     assert TaskCreate(type="measure", model="qwen3.5-9b").request() == {
         "type": "measure", "model": "qwen3.5-9b", "form": None, "context": None,
-        "cap_bytes": None, "free_floor": None, "single": None, "confirm": None, "speed": None,
+        "cap_bytes": None, "free_floor": None, "hard_cap_bytes": None, "single": None, "confirm": None, "speed": None,
         "kind": None,
     }
     with pytest.raises(ValueError):

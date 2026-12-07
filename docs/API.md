@@ -710,6 +710,7 @@ Admit one operator task (pull, install, module, engine, engine-restart, repair, 
 | `context` | integer or null | no | — |  |
 | `cap_bytes` | integer or null | no | — |  |
 | `free_floor` | number or null | no | — |  |
+| `hard_cap_bytes` | integer or null | no | — |  |
 | `single` | boolean or null | no | — |  |
 | `confirm` | boolean or null | no | — |  |
 | `speed` | boolean or null | no | — |  |
@@ -3653,6 +3654,7 @@ A queue session: one client's claim on the server for a run of requests. Not a T
 | `context` | integer or null | no | — |  |
 | `cap_bytes` | integer or null | no | — |  |
 | `free_floor` | number or null | no | — |  |
+| `hard_cap_bytes` | integer or null | no | — |  |
 | `single` | boolean or null | no | — |  |
 | `confirm` | boolean or null | no | — |  |
 | `speed` | boolean or null | no | — |  |

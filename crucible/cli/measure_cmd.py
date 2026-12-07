@@ -288,6 +288,8 @@ def _measure_one(
         body["cap_bytes"] = args.cap_bytes
     if args.free_floor is not None:
         body["free_floor"] = args.free_floor
+    if args.hard_cap_bytes is not None:
+        body["hard_cap_bytes"] = args.hard_cap_bytes
     accepted = call(connection, "POST", "/v1/tasks", json_body=body)
     task_id = accepted["task_id"]
     for event in follow(connection, f"/v1/tasks/{task_id}/events"):
@@ -393,6 +395,10 @@ def add_parser(subparsers: Any) -> None:
                         help="end the engine if it holds more host memory than this "
                              "(default: what is free less a margin). Mostly for testing "
                              "the guard: a low value stops the run on purpose")
+    parser.add_argument("--hard-cap-bytes", type=int, default=None,
+                        help="the kernel's hard cap on the engine (a cgroup's memory.max on "
+                             "Linux, a Job Object on Windows) by itself, for testing it "
+                             "(default: 1 GiB above the watchdog's cap)")
     parser.add_argument("--free-floor", type=float, default=None,
                         help="end the engine if free memory falls under this fraction of "
                              "the total (default 0.15 on a Mac, 0.08 elsewhere); a high "
