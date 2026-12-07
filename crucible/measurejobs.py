@@ -72,6 +72,8 @@ class Point:
 
     asked: float
     params: dict[str, Any]
+    # How the size is said in a step ("10 s", "one section"); the axis unit where empty.
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -121,8 +123,9 @@ def _image_megapixels(done: dict[str, Any], events: Any, point: Point) -> float:
 def _audio_points(model: str) -> list[Point]:
     if model.startswith("yue"):
         return [
-            Point(1.0, {"tags": SONG_TAGS, "lyrics": VERSE, "seed": 3}),
-            Point(2.0, {"tags": SONG_TAGS, "lyrics": VERSE + CHORUS, "seed": 3}),
+            Point(1.0, {"tags": SONG_TAGS, "lyrics": VERSE, "seed": 3}, "one section"),
+            Point(2.0, {"tags": SONG_TAGS, "lyrics": VERSE + CHORUS, "seed": 3},
+                  "two sections"),
         ]
     prompt = (
         "TrackType: Music, VocalType: Instrumental. Warm lo-fi hip hop, dusty Rhodes, soft "
@@ -238,7 +241,7 @@ def _point_run(
             guard,
         )
         measure._raise_if(cancelled)
-        step(f"{spec.kind} job at {point.asked:g} {spec.unit}")
+        step(f"{spec.kind} job at {point.label or f'{point.asked:g} {spec.unit}'}")
         ran = measure._bounded(
             lambda: door.job({"type": spec.kind, "model": model, "params": point.params}),
             guard, deadline_s=JOB_DEADLINE_S,
