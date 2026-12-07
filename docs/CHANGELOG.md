@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.8.5 — 2026-12-07
+
 - **On a PC the "Updating Crucible" window now shows.** Windows hid it because its helper starts hidden; it now appears on top without taking the keyboard.
 - **After an update on a PC, Crucible's window opens again by itself** if it was open, and says "Crucible is updated to X". Before, it stayed closed until it was started by hand.
 - **The left-hand menu's button reads "Check for updates" or "Update now"**, on one line, centred, in the menu's own font. The version and what's new are in the question it opens.
