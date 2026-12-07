@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.76 — 2026-12-07
+
 - **updatekit: one update library for Owen's Python apps (CRU-40).** Owen, 2026-12-07: "just write an update library that can be shared between python apps".
   - It lives in `updatekit/`, self-contained and standard library only, with no Crucible imports.
   - It reads the apps catalog, `catalog/apps.json`, to be published at `https://owenmorgan.com/apps/catalog.json`. BookForge's updater reads the same file. It finds the newest full release carrying this platform's file and `SHA256SUMS`, downloads the file, and refuses it unless it matches `SHA256SUMS`.
