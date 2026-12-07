@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.63 — 2026-12-07
+
 - **A measuring run's engine starts under a hard memory cap (CRU-26).** Owen, 2026-12-06: "installing wsl requires admin access anyway, right? if the user cant install wsl because they dont have admin access then theyll have to use it on windows and well have to find a more careful way about doing it".
   - **Linux and WSL:** the service unit now says `Delegate=yes`, so the service's own cgroup belongs to the user it runs as. The WSL setup and every upgrade write the unit with root, and nothing needs root afterwards. A measuring run starts its engine in its own child cgroup with `memory.max` and no swap. The first such run moves the server into a `server` leaf, as cgroup v2 requires, so its cgroup then reads `/system.slice/crucible.service/server`.
   - **Windows (llama-windows, no admin needed):** the engine goes into a Job Object with a job memory limit. The system refuses an allocation past it, so the engine fails instead of being killed.
