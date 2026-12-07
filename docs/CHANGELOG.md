@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.67 — 2026-12-07
+
 - Fixed: a voice measured on a machine at more than its voices state now reaches `GET /v1/voices` and the fit check for every voice of its engine, packaged and pinned alike. On 2.0.66 the measured size was added in a way that the pinned voices' own check refused (a measured basis carries no estimate note), so those voices dropped out of `/v1/voices`. The packaged ones never saw the measured size at all.
 
 ## 2.0.66 — 2026-12-07
