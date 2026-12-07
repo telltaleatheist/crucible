@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Check for updates and Update are real buttons**, rounded and as wide as the left-hand menu, with their words wrapped to fit. On the Mac the words no longer spill out of the menu.
+
 ## 3.8.2 — 2026-12-07
 
 - **The apps catalog lists Foundry**, so Foundry's own Update now button can find its releases. The catalog is the shared list at owenmorgan.com that Crucible, BookForge, Briefcase, Content Studio and Foundry all read.

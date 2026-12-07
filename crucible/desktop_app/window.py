@@ -17,7 +17,7 @@ from .host import LocalHost
 from .instance import FOCUS, QUIT, Instance
 from .launchers import assets_dir
 from .page import Page
-from .widgets import PillButton, ScrollArea, Style
+from .widgets import PillButton, ScrollArea, SideButton, Style
 
 POLL_MS = 120
 # The Update now button recolours every PULSE_MS while it shows, and checks every
@@ -275,28 +275,25 @@ class App:
         self.update_shown = (latest, pending, checking)
         self.update_label = None
         p, s = self.palette, self.style
+        # A real button the sidebar's width, its words wrapped to fit (Owen, 2026-12-07: it
+        # "looks like text", and on the Mac the words spilled out of the sidebar).
+        width = s.px(SIDEBAR_WIDTH) - 2 * s.px(12)
         if latest is None:
-            # Crucible runs all the time, so the person asks (Owen, 2026-12-07): a quiet
-            # "Check for updates" that turns into the pulsing button when one is found.
+            # Crucible runs all the time, so the person asks: "Check for updates", which turns
+            # into the pulsing Update button when one is found.
             text = "Checking for updates…" if checking else "Check for updates"
-            quiet = tk.Label(self.sidebar, text=text, font=s.font("nav"), anchor="w",
-                             cursor="arrow" if checking else "hand2", fg=p.muted, bg=p.sidebar,
-                             padx=s.px(12), pady=s.px(7))
-            quiet.pack(fill="x", side="bottom", padx=s.px(10), pady=(0, s.px(14)))
-            if not checking:
-                quiet.bind("<Button-1>", lambda _e: self.c.check_now())
-                quiet.bind("<Enter>", lambda _e: quiet.configure(fg=p.ember))
-                quiet.bind("<Leave>", lambda _e: quiet.configure(fg=p.muted))
+            button = SideButton(self.sidebar, s, text, None if checking else self.c.check_now,
+                                fill=p.secondary, ink=p.muted if checking else p.secondary_text,
+                                width=width, bg=p.sidebar)
+            button.pack(side="bottom", pady=(0, s.px(14)))
             return
         # CRU-45: while an update waits for the work to finish, the button says so; pressing
         # it offers to cancel.
         text = "Updating after this job" if pending else f"Update to {latest}"
-        label = tk.Label(self.sidebar, text=text, font=s.font("nav"),
-                         anchor="w", cursor="hand2", fg="#ffffff", bg=p.ember,
-                         padx=s.px(12), pady=s.px(7))
-        label.pack(fill="x", side="bottom", padx=s.px(10), pady=(0, s.px(14)))
-        label.bind("<Button-1>", lambda _e: self.c.update_now())
-        self.update_label = label
+        button = SideButton(self.sidebar, s, text, self.c.update_now, fill=p.ember,
+                            ink="#ffffff", width=width, bg=p.sidebar)
+        button.pack(side="bottom", pady=(0, s.px(14)))
+        self.update_label = button
         self.pulse()
 
     def pulse(self) -> None:
@@ -309,7 +306,7 @@ class App:
             self.root.after(PULSE_IDLE_MS, self.pulse)
             return
         level = theme.pulse_level(int(time.monotonic() * 1000))
-        label.configure(bg=theme.pulse_colour(self.palette.ember, level))
+        label.set_fill(theme.pulse_colour(self.palette.ember, level))
         self.root.after(PULSE_MS, self.pulse)
 
     def nav_item(self, key: str, title: str) -> None:

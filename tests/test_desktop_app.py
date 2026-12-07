@@ -1123,3 +1123,27 @@ def test_check_for_updates_goes_straight_to_the_update_question_when_one_is_foun
     c.check_now()
     assert [q.title for q in asked] == ["Update Crucible to 3.5.6?"]
     assert c.update_available() == "3.5.6"
+
+
+def test_the_sidebar_button_wraps_its_words_inside_the_sidebar() -> None:
+    """Owen, 2026-12-07: on the Mac the update words spilled out of the sidebar."""
+    tkinter = pytest.importorskip("tkinter")
+    from crucible.desktop_app import theme
+    from crucible.desktop_app.widgets import SideButton, Style
+
+    try:
+        root = tkinter.Tk()
+    except tkinter.TclError as exc:
+        pytest.skip(f"no display: {exc}")
+    try:
+        root.withdraw()
+        style = Style(root, theme.LIGHT)
+        one = SideButton(root, style, "Check", None, fill="#eeeeee", ink="#111111", width=120, bg="#ffffff")
+        long = SideButton(root, style, "Checking for updates and then some more words", None,
+                          fill="#eeeeee", ink="#111111", width=120, bg="#ffffff")
+        assert int(one["width"]) == int(long["width"]) == 120
+        assert int(long["height"]) > int(one["height"])
+        long.set_fill("#d66a30")
+        assert long.itemcget(long.shape, "fill") == "#d66a30"
+    finally:
+        root.destroy()
