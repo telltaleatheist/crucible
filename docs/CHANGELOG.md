@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.5.3 — 2026-12-07
+
 - **The Mac window scrolls with the trackpad again.** Two-finger scrolling did nothing, because the Mac sends it as a different kind of event from a mouse wheel. Wheel scrolling on both machines now moves the same distance per notch.
 
 ## 3.5.2 — 2026-12-07
