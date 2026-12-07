@@ -1,6 +1,6 @@
 {
   "catalog": 1,
-  "revision": 5,
+  "revision": 6,
   "homes": [
     {
       "key": "gh",
@@ -41,7 +41,6 @@
       "repo": "briefcase",
       "tag_prefix": "v",
       "files": {
-        "windows": "Briefcase-Setup-v{version}.exe",
         "mac-arm64": "Briefcase-v{version}-mac-arm64.dmg"
       }
     },
