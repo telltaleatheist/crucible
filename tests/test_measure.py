@@ -1117,3 +1117,31 @@ def test_a_load_refused_at_the_door_is_an_api_error_by_name(
     assert caught.value.code == "context_over_limit" and caught.value.status_code == 400
     assert "ask for less" in caught.value.message
     assert "context_over_limit" in measure.DOES_NOT_FIT_CODES
+
+
+# ---- a cap that throttles and never kills (CRU-41) -------------------------------------------
+
+
+def test_an_engine_held_above_its_cap_is_stopped_after_a_few_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeMachine()
+    over = [0]
+    machine = measure.Machine(**{**fake.machine().__dict__, "over_cap": lambda: over[0],
+                                 "engine_bytes": lambda pids: 0,
+                                 "host_memory": lambda: (12 * GIB, 16 * GIB),
+                                 "swap_used": lambda: 0, "pressure": lambda: None})
+    guard = measure.Guard(machine, measure.Guards(cap_bytes=3 * GIB, free_floor=0.08),
+                          lambda text: None, 0.01)
+    clock = [100.0]
+    monkeypatch.setattr(measure.time, "monotonic", lambda: clock[0])
+    assert guard.check() is None
+    over[0] = 48 * 1024 * 1024
+    assert guard.check() is None
+    clock[0] += 2.0
+    assert guard.check() is None
+    clock[0] += 1.5
+    stop = guard.check()
+    assert stop is not None and stop.guard == "memory cap" and "throttling" in stop.detail
+    over[0] = 0
+    assert guard.check() is None

@@ -241,6 +241,33 @@ def linux_cap(name: str, limit_bytes: int, root: Path = CGROUP_ROOT,
     return LinuxCap(directory, int(limit_bytes))
 
 
+# Above `memory.high` by more than this, an engine's cgroup is held there by the kernel, not
+# passing through while cache is reclaimed (which brings it back under at once).
+OVER_HIGH_NOISE_BYTES = 16 * 1024 * 1024
+
+
+def over_cap(root: Path = CGROUP_ROOT, own: str | None = None) -> int | None:
+    """How far the most-over engine cgroup sits above its `memory.high` (0 when none is
+    over), or None where there is no capped engine to read. An engine only stays above it
+    when reclaiming its cache cannot bring it back under, which is when the kernel throttles
+    it (CRU-41)."""
+    service = service_cgroup(root, own)
+    if service is None:
+        return None
+    worst = None
+    for directory in service.glob(f"{ENGINE_PREFIX}*"):
+        try:
+            high = (directory / "memory.high").read_text(encoding="ascii").strip()
+            if high == "max":
+                continue
+            current = int((directory / "memory.current").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            continue
+        over = max(0, current - int(high) - OVER_HIGH_NOISE_BYTES)
+        worst = over if worst is None else max(worst, over)
+    return worst
+
+
 def relax(root: Path = CGROUP_ROOT, own: str | None = None) -> list[Path]:
     """Lift the throttle on every engine cgroup under the service (`memory.high` to max), so
     an engine the watchdog is stopping is not slowed in its own shutdown (CRU-41). Returns

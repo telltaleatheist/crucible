@@ -110,3 +110,17 @@ def test_a_tripped_guard_lifts_every_engine_s_throttle(tmp_path: Path) -> None:
     lifted = memorycap.relax(tmp_path, "/system.slice/crucible.service")
     assert lifted == [service / "engine-vllm"]
     assert (service / "engine-vllm" / "memory.high").read_text() == "max"
+
+
+def test_an_engine_held_above_its_cap_reads_as_over_and_cache_does_not(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    cap = memorycap.linux_cap("vllm", 3 * GIB, tmp_path, "/system.slice/crucible.service")
+    assert cap is not None
+    own = "/system.slice/crucible.service"
+    (cap.directory / "memory.current").write_text(str(3 * GIB + 4 * 1024 * 1024))
+    assert memorycap.over_cap(tmp_path, own) == 0  # inside the noise: cache coming back
+    (cap.directory / "memory.current").write_text(str(3 * GIB + 64 * 1024 * 1024))
+    assert memorycap.over_cap(tmp_path, own) == 48 * 1024 * 1024
+    memorycap.relax(tmp_path, own)
+    assert memorycap.over_cap(tmp_path, own) is None
+    del service

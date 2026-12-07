@@ -52,6 +52,10 @@ from .memorybudget import GIB, MIB, gib_text
 
 MEASUREMENTS_NAME = "measurements.json"
 
+# An engine held at its memory cap this long, the throttle count rising every round, is
+# stopped as over its cap (CRU-41): a throttled engine may never pass the watchdog's own read.
+THROTTLE_TRIP_S = 3.0
+
 # How often the card and the model's host memory are read while a measuring run is resident
 # (footprints.SAMPLE_S is 5 s for every ordinary residency).
 SAMPLE_S = 0.5
@@ -184,6 +188,9 @@ class Machine:
     # How many chats the resident model's engine admits at once (engines.chat_admission), or
     # None for no limit: the speed steps send no more than this together.
     chat_width: Callable[[], int | None] = lambda: None
+    # How far a capped engine sits above its cap, which is when the kernel throttles it
+    # (memorycap.over_cap); None where there is no cap to read.
+    over_cap: Callable[[], int | None] = memorycap.over_cap
     # The OS and GPU driver this machine runs (system_identity), recorded with each run.
     system: Callable[[], dict[str, Any]] = lambda: {}
 
@@ -1005,6 +1012,8 @@ class Guard:
         self._say = say
         self._interval = interval
         self._swap_before: int | None = None
+        # Since when the engine's cgroup has sat above its cap (CRU-41).
+        self._throttled_since: float | None = None
         self._stop = threading.Event()
         self._complained: set[str] = set()
         self.tripped: Stop | None = None
@@ -1074,7 +1083,31 @@ class Guard:
             level = None
         if level is not None and level >= PRESSURE_CRITICAL:
             return Stop("memory pressure", None, None, "the system reports critical pressure")
-        return None
+        return self._throttle_check()
+
+    def _throttle_check(self) -> Stop | None:
+        """The engine held above its cap (`memory.high`), the kernel throttling it, every
+        round for THROTTLE_TRIP_S. owens-pc, 2026-12-07: vLLM sat throttled at a 3 GiB cap for
+        two and a half minutes while its own count (Pss) stayed under the watchdog's cap, so
+        no other guard tripped (CRU-41). Cache being reclaimed never keeps it above."""
+        try:
+            over = self._machine.over_cap()
+        except Exception as exc:  # an unreadable reading is no reading, never a trip
+            self._complain("the engine's memory cap", exc)
+            return None
+        now = time.monotonic()
+        if not over:
+            self._throttled_since = None
+            return None
+        if self._throttled_since is None:
+            self._throttled_since = now
+        if now - self._throttled_since < THROTTLE_TRIP_S:
+            return None
+        return Stop(
+            "memory cap", over, self._guards.cap_bytes,
+            f"the kernel has held the engine above its memory cap for "
+            f"{now - self._throttled_since:.0f} s, throttling it",
+        )
 
     def _loop(self) -> None:
         while not self._stop.wait(self._interval):

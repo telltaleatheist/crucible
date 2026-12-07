@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- The measuring watchdog stops an engine that the kernel has held above its memory cap for 3 s. On owens-pc, vLLM sat throttled at a 3 GiB cap for two and a half minutes while its own count stayed under the watchdog's cap. Cache being reclaimed never keeps an engine above its cap, so a large model's load is not stopped for it.
+
 ## 2.0.73 — 2026-12-07
 
 - **A measuring run's memory cap slows an engine instead of killing it (CRU-41).** Owen, 2026-12-07: "i want to find a way to measure without that risk ultimately". The risk is a SIGKILL of a process holding CUDA under WSL.
