@@ -790,6 +790,7 @@ What this server is doing and how far along, in one read with no job id. A displ
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
 | `accelerator` | object or null | no | — |  |
+| `orphans` | array of object or null | no | — |  |
 
 ## Events
 
@@ -2774,6 +2775,7 @@ Every request and answer schema the routes above refer to, for a reader followin
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
 | `accelerator` | object or null | no | — |  |
+| `orphans` | array of object or null | no | — |  |
 
 ### `ActivityCatalog`
 

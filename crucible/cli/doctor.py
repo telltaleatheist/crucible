@@ -911,8 +911,19 @@ def check_server(host: Host) -> Section:
     if ping.get("crucible") is not True or ping.get("name") != name:
         return Section("server", {"server": {"answering": False}})
     facts = {"answering": True, "pid": ping.get("pid"), "supervised": ping.get("supervised")}
+    findings: list[Finding] = []
+    if isinstance(ping.get("pid"), int):
+        from .. import orphans
+
+        left = orphans.find(ping["pid"])
+        facts["orphans"] = left
+        if left:
+            findings.append(Finding.run(
+                "orphan_engine", orphans.words(left),
+                "kill " + " ".join(str(entry["pid"]) for entry in left),
+            ))
     if ping.get("supervised") is not False:
-        return Section("server", {"server": facts})
+        return Section("server", {"server": facts}, tuple(findings))
     return Section(
         "server",
         {"server": facts},
@@ -923,7 +934,7 @@ def check_server(host: Host) -> Section:
             "upgrade cannot stop the server through it. `crucible local stop` ends it "
             "with SIGTERM when nothing is loaded on it; then `crucible local start`",
             "crucible local stop",
-        ),),
+        ), *findings),
     )
 
 

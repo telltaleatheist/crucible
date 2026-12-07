@@ -83,6 +83,45 @@ def logs_dir(home: Path) -> Path:
     return directory
 
 
+# After an engine's orphaned processes end (CRU-42), how long to wait for the card to show
+# their memory free, read every CARD_RELEASE_POLL_S; settled is two reads in a row within
+# CARD_RELEASE_NOISE_BYTES.
+CARD_RELEASE_WAIT_S = 30.0
+CARD_RELEASE_POLL_S = 0.5
+CARD_RELEASE_NOISE_BYTES = 64 * 1024 * 1024
+
+
+def wait_for_card_release(
+    used: "Callable[[], int] | None" = None,
+    *, wait_s: float = CARD_RELEASE_WAIT_S, poll_s: float = CARD_RELEASE_POLL_S,
+) -> int | None:
+    """Wait until the card's used memory stops falling, after the processes that held it
+    have ended: the driver frees a dead process's memory a moment after it goes. Returns the
+    used bytes it settled at, or None where the card cannot be read (no nvidia-smi)."""
+    from ..accelerator import ProbeError, probe_vram
+
+    def read() -> int:
+        free, total = probe_vram()
+        return total - free
+
+    reader = used or read
+    try:
+        last = reader()
+    except (ProbeError, OSError):
+        return None
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        time.sleep(poll_s)
+        try:
+            now = reader()
+        except (ProbeError, OSError):
+            return None
+        if abs(now - last) <= CARD_RELEASE_NOISE_BYTES:
+            return now
+        last = now
+    return last
+
+
 class SubprocessEngine:
     name = "subprocess"
 
@@ -492,13 +531,18 @@ class SubprocessEngine:
         if process is None:
             return
         try:
-            procgroup.stop_gracefully(
+            orphans = procgroup.stop_gracefully(
                 process, self.name, self.sigterm_wait_seconds, self._log_path
             )
         except procgroup.ProcessGroupError as exc:
             self.detach()
             self._close_log()
             raise EngineError(str(exc)) from exc
+        if orphans:
+            self._log_line(
+                f"=== {self.name}'s leader had gone; the rest of its group was stopped"
+            )
+            wait_for_card_release()
         self.detach()
         self._close_log()
         self._process = None

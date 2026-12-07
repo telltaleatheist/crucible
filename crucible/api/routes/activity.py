@@ -222,7 +222,11 @@ def activity_body(ctx: AppContext) -> dict[str, Any]:
     running = store.running
     queued = store.queued(calls=True)
     queue_session = ctx.sessions.current()
+    from ... import orphans
+
+    left = orphans.find()
     return {
+        **({"orphans": left} if left else {}),
         "server": _server_section(ctx),
         "resident": _resident_section(ctx),
         "stopping": (

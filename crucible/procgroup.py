@@ -7,7 +7,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 
 from .errors import CrucibleError
 
@@ -160,25 +161,99 @@ def _reap_when_it_exits(process: "subprocess.Popen[Any]") -> None:
     threading.Thread(target=process.wait, name=f"reap-{process.pid}", daemon=True).start()
 
 
+def group_members(pgid: int, proc: Path = Path("/proc")) -> list[int]:
+    """The live processes in process group `pgid` (Linux /proc; [] elsewhere or unreadable).
+    A zombie is not counted: it holds nothing."""
+    found: list[int] = []
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        # pid (comm) state ppid pgrp ...: comm may hold spaces and parentheses.
+        fields = stat[stat.rfind(")") + 2:].split()
+        if len(fields) >= 3 and fields[0] != "Z" and int(fields[2]) == pgid:
+            found.append(int(entry.name))
+    return found
+
+
+def finish_group(
+    pgid: int, what: str, timeout_seconds: float, log_path: "os.PathLike[str] | str",
+    *, members: "Callable[[int], list[int]]" = group_members,
+    signal_group: "Callable[[int, int], None] | None" = None,
+    clock: "Callable[[], float]" = time.monotonic,
+    sleep: "Callable[[float], None]" = time.sleep,
+) -> bool:
+    """SIGTERM what is left of an engine's process group after its leader has gone, resent
+    every RESEND_SECONDS, and wait until none is left (CRU-42). Never SIGKILL.
+
+    owens-pc, 2026-12-07: a cgroup OOM kill took vLLM's API server (the leader) and left
+    VLLM::EngineCore orphaned, holding 10.5 GB of the card, unseen; the stop had found the
+    leader dead and signalled nothing."""
+    if platform_kind() != "posix" or not members(pgid):
+        return False
+    if signal_group is None:
+        signal_group = os.killpg  # POSIX only: resolved here, never at import on Windows
+    deadline = clock() + timeout_seconds
+    sent_at: float | None = None
+    while members(pgid):
+        now = clock()
+        if sent_at is None or now - sent_at >= RESEND_SECONDS:
+            try:
+                signal_group(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                return True
+            except OSError as exc:
+                raise ProcessGroupError(
+                    f"could not signal what is left of {what}'s group {pgid}: {exc}. "
+                    f"Its log is {log_path}"
+                ) from exc
+            sent_at = now
+        if now >= deadline:
+            left = members(pgid)
+            raise ProcessGroupError(
+                f"{what}'s leader has gone but {left} of its group {pgid} did not exit "
+                f"within {timeout_seconds:.0f}s of SIGTERM. Crucible does not SIGKILL a "
+                f"process that may hold CUDA. Stop them with `kill {' '.join(map(str, left))}` "
+                f"(never -9). Its log is {log_path}"
+            )
+        sleep(0.25)
+    return True
+
+
 def stop_gracefully(
     process: "subprocess.Popen[Any]",
     what: str,
     timeout_seconds: float,
     log_path: "os.PathLike[str] | str",
-) -> None:
-    if process.poll() is not None:
-        return
+) -> bool:
+    """Stop `process` and its group with SIGTERM. True when the leader had already gone and
+    members of its group were left to end (CRU-42): the caller may then wait for what they
+    held to come back."""
     win32 = platform_kind() == WIN32
+    if process.poll() is not None:
+        # The leader is gone; the rest of its group may not be (CRU-42). The group id is
+        # the leader's pid: it was started in a session of its own (own_group).
+        return False if win32 else finish_group(process.pid, what, timeout_seconds, log_path)
     try:
         if not ask_to_stop(process):
             if win32:
                 terminate_tree(process, what)
-            return
+                return False
+            return finish_group(process.pid, what, timeout_seconds, log_path)
         if _waited_out(process, timeout_seconds):
-            return
+            if not win32:
+                finish_group(process.pid, what, timeout_seconds, log_path)
+            return False
         if win32:
             terminate_tree(process, what)
-            return
+            return False
     except ProcessGroupError as exc:
         raise ProcessGroupError(
             f"could not stop {what} (pid {process.pid}): {exc}. Its log is {log_path}"
@@ -203,6 +278,8 @@ __all__ = [
     "WIN32",
     "ask_groups_to_stop",
     "ask_to_stop",
+    "finish_group",
+    "group_members",
     "own_group",
     "platform_kind",
     "stop_budget_seconds",

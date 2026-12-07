@@ -472,6 +472,9 @@ class Activity(_Open):
     running: list[ActivityJob]
     queued: list[ActivityJob]
     accelerator: dict[str, Any] | None = None
+    # Processes this server started that no longer belong to it (CRU-42): an engine whose
+    # leader died left them running, and they may hold the card. Present only when there are.
+    orphans: list[dict[str, Any]] | None = None
 
 
 class TerminalStates(_Open):

@@ -7,6 +7,10 @@ notes.
 
 ## Unreleased
 
+- **An engine whose main process dies no longer leaves the rest of it holding the card (CRU-42).** On owens-pc, a memory-cap kill took vLLM's API server and left its EngineCore running with 10.5 GB of the card while Crucible showed nothing loaded.
+  - Stopping an engine or a worker whose main process has already gone now sends SIGTERM to the rest of its process group, resending until they end (never SIGKILL). It then waits for the card's memory to show free.
+  - Processes the service started that no longer lead back to the server appear in `GET /v1/activity` as `orphans`. `crucible doctor` reports them as `orphan_engine`, naming the `kill` to run.
+
 ## 2.0.70 — 2026-12-07
 
 - `crucible measure --hard-cap-bytes N` (`hard_cap_bytes` on the task) sets the kernel's hard cap on the engine by itself. It is for testing the cap (CRU-26): with the watchdog's cap set high, the cgroup's own out-of-memory kill is what stops the engine.
