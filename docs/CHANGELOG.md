@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.3.0 — 2026-12-07
+
 - **Measuring now covers transcribers, embedding models and rerank models, and voice, music and image rows go stale when their engine changes (CRU-33).**
   - A transcriber (`kind` `asr`) gets a 20-second clip of speech and then a fixed minute. Both clips ship with Crucible. The speed figure is the real-time factor, and it includes the worker starting the model.
   - An embedding or rerank model is loaded and given a batch of 16 passages, then 64, through `/v1/embed` or `/v1/rerank`. The speed figure is items per second.

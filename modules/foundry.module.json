@@ -1,6 +1,6 @@
 {
   "name": "foundry",
-  "version": "3.2.1+4b4ff2141d13",
+  "version": "3.3.0+4b4ff2141d13",
   "job_types": [
     {
       "type": "llm",
