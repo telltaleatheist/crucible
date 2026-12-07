@@ -21,11 +21,27 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$home_ = if ($LockDir) { $LockDir } else { Join-Path $env:LOCALAPPDATA 'Crucible' }
+# The server passes the release as its tag ("v3.8.3"); people read, and the server answers
+# with, the bare version.
+$Version = $Release.TrimStart('v')
+
+# Whether Crucible's window was open: the install closes it (`local shutdown`), and it is
+# opened again once the new version answers (owens-pc, 2026-12-07: after 3.8.3 Owen had to
+# start it from Task Manager to see that it had updated).
+function App-Running {
+  try {
+    $found = Get-CimInstance Win32_Process -Filter "Name like 'python%'" -ErrorAction Stop |
+      Where-Object { $_.CommandLine -match 'crucible\.cli"?\s+app(\s|$)' }
+    return [bool]$found
+  } catch { return $false }
+}
+$appWasOpen = (-not $NoWindow) -and (App-Running)
+
+$home_ =if ($LockDir) { $LockDir } else { Join-Path $env:LOCALAPPDATA 'Crucible' }
 New-Item -ItemType Directory -Force -Path $home_ | Out-Null
 $lock = Join-Path $home_ 'update-lock.json'
 $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-@{ release = $Release; started = $started; pid = $PID } | ConvertTo-Json -Compress |
+@{ release = $Version; started = $started; pid = $PID } | ConvertTo-Json -Compress |
   Set-Content -Path $lock -Encoding utf8
 
 # The install itself, hidden, its output to the update's own log.
@@ -57,6 +73,11 @@ try {
   if ($NoWindow) { throw 'no window asked for' }
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
+  # This process is started hidden (so no console shows), and Windows applies that to the
+  # first window it shows: the form below stayed invisible (owens-pc, 3.8.3). Showing it
+  # again by hand, without taking focus, is honoured.
+  Add-Type -Namespace CrucibleUpdate -Name Win -MemberDefinition `
+    '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
   [System.Windows.Forms.Application]::EnableVisualStyles()
   $dark = $true
   try {
@@ -71,11 +92,14 @@ try {
   $form.MaximizeBox = $false
   $form.MinimizeBox = $true
   $form.StartPosition = 'CenterScreen'
+  $form.TopMost = $true  # seen over other windows without taking the keyboard
+  $form.ShowInTaskbar = $true
+  $form.Add_Shown({ [void][CrucibleUpdate.Win]::ShowWindow($form.Handle, 4) })  # SW_SHOWNOACTIVATE
   $form.ClientSize = New-Object System.Drawing.Size(420, 130)
   $form.BackColor = $bg
   $form.ForeColor = $fg
   $label = New-Object System.Windows.Forms.Label
-  $label.Text = "Updating Crucible to $Release.`nIt reopens by itself."
+  $label.Text = "Updating Crucible to $Version.`nIt reopens by itself."
   $label.Font = New-Object System.Drawing.Font('Segoe UI', 11)
   $label.AutoSize = $false
   $label.SetBounds(20, 16, 380, 50)
@@ -100,21 +124,21 @@ try {
       if ($install.ExitCode -eq 0) {
         $state.phase = 'waiting'
         $state.until = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 180
-        $label.Text = "Crucible $Release is installed.`nStarting it..."
+        $label.Text = "Crucible $Version is installed.`nStarting it..."
       } else {
         $state.phase = 'failed'
         $timer.Stop()
         $bar.Visible = $false
         $form.ClientSize = New-Object System.Drawing.Size(420, 220)
         $label.SetBounds(20, 16, 380, 160)
-        $label.Text = "Crucible could not update to $Release.`n`n$(Reason)"
+        $label.Text = "Crucible could not update to $Version.`n`n$(Reason)"
         $button.SetBounds(320, 184, 80, 26)
         $button.Visible = $true
       }
     }
     if ($state.phase -eq 'waiting') {
       $now = Version-Answering
-      if ($now -eq $Release -or [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt $state.until) {
+      if ($now -eq $Version -or [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -gt $state.until) {
         $timer.Stop()
         $form.Close()
       }
@@ -131,6 +155,19 @@ try {
 if (-not $install.HasExited) { $install.WaitForExit() }
 Remove-Item -Path $lock -Force -ErrorAction SilentlyContinue
 
+# The window the install closed opens again on the new version, which then says
+# "Crucible is updated to X" (updatenotes).
+if ($appWasOpen -and $install.ExitCode -eq 0) {
+  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 180
+  while ((Version-Answering) -ne $Version -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -lt $deadline) {
+    Start-Sleep -Seconds 2
+  }
+  $pythonw = Join-Path $env:LOCALAPPDATA 'Crucible\host\pythonw.exe'
+  if ((Test-Path $pythonw) -and -not (App-Running)) {
+    Start-Process -WindowStyle Normal -FilePath $pythonw -ArgumentList '-m', 'crucible.cli', 'app'
+  }
+}
+
 # A failed install says so in the update log beside $Log (CRU-47), the file the server and its
 # window read; "finished" is written by the new version when it starts, never from here.
 if ($install.ExitCode -ne 0) {
@@ -138,7 +175,7 @@ if ($install.ExitCode -ne 0) {
     $entry = [ordered]@{
       at        = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz') -replace ':(\d\d)$', '$1'
       event     = 'failed'
-      release   = "v$Release"
+      release   = "v$Version"
       exit_code = $install.ExitCode
       why       = "the installer exited $($install.ExitCode)"
       output    = (Reason)

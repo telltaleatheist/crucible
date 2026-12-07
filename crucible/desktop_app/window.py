@@ -281,7 +281,9 @@ class App:
         if latest is None:
             # Crucible runs all the time, so the person asks: "Check for updates", which turns
             # into the pulsing Update button when one is found.
-            text = "Checking for updates…" if checking else "Check for updates"
+            # One line, the same words and size whatever the version (Owen, 2026-12-07):
+            # the version and what's new are in the question the button opens.
+            text = "Checking…" if checking else "Check for updates"
             button = SideButton(self.sidebar, s, text, None if checking else self.c.check_now,
                                 fill=p.secondary, ink=p.muted if checking else p.secondary_text,
                                 width=width, bg=p.sidebar)
@@ -289,7 +291,7 @@ class App:
             return
         # CRU-45: while an update waits for the work to finish, the button says so; pressing
         # it offers to cancel.
-        text = "Updating after this job" if pending else f"Update to {latest}"
+        text = "Update queued" if pending else "Update now"
         button = SideButton(self.sidebar, s, text, self.c.update_now, fill=p.ember,
                             ink="#ffffff", width=width, bg=p.sidebar)
         button.pack(side="bottom", pady=(0, s.px(14)))

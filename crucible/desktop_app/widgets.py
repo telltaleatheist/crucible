@@ -81,23 +81,21 @@ class PillButton(tk.Canvas):
 
 
 class SideButton(tk.Canvas):
-    """A rounded button that fills the sidebar's width, its words centred and wrapped to fit
-    (the Mac's larger font spilled a plain label out of the sidebar). `set_fill` recolours
-    it, for the Update button's pulse."""
+    """A rounded button that fills the sidebar's width, its words on one line, centred, in
+    the sidebar's own font (Owen, 2026-12-07: wrapped words sat off centre). `set_fill`
+    recolours it, for the Update button's pulse."""
 
     def __init__(self, parent: tk.Misc, style: Style, text: str, command: Callable[[], None] | None,
                  fill: str, ink: str, width: int, bg: str) -> None:
-        pad_x, pad_y = style.px(12), style.px(9)
+        pad_y = style.px(9)
         font = tkfont.Font(font=style.font("nav"))
-        lines = wrap_words(text, font, width - 2 * pad_x)
-        height = len(lines) * font.metrics("linespace") + 2 * pad_y
+        height = font.metrics("linespace") + 2 * pad_y
         super().__init__(parent, width=width, height=height, highlightthickness=0, bd=0, bg=bg,
                          cursor="hand2" if command is not None else "arrow")
         self.fill = fill
         self.shape = self.create_polygon(rounded_points(1, 1, width - 1, height - 1, style.px(10)),
                                          smooth=True, fill=fill, outline=fill)
-        self.create_text(width / 2, height / 2, text="\n".join(lines), fill=ink,
-                         font=style.font("nav"), justify="center")
+        self.create_text(width // 2, height // 2, text=text, fill=ink, font=style.font("nav"), anchor="center")
         if command is not None:
             self.bind("<Button-1>", lambda _e: command())
             hover = blend(fill, ink, 0.12)
@@ -107,16 +105,6 @@ class SideButton(tk.Canvas):
     def set_fill(self, colour: str) -> None:
         self.fill = colour
         self.itemconfigure(self.shape, fill=colour, outline=colour)
-
-
-def wrap_words(text: str, font: tkfont.Font, width: int) -> list[str]:
-    lines: list[str] = []
-    for word in text.split():
-        if lines and font.measure(lines[-1] + " " + word) <= width:
-            lines[-1] += " " + word
-        else:
-            lines.append(word)
-    return lines or [""]
 
 
 class ProgressBar(tk.Canvas):

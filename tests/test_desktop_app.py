@@ -1125,11 +1125,15 @@ def test_check_for_updates_goes_straight_to_the_update_question_when_one_is_foun
     assert c.update_available() == "3.5.6"
 
 
-def test_the_sidebar_button_wraps_its_words_inside_the_sidebar() -> None:
-    """Owen, 2026-12-07: on the Mac the update words spilled out of the sidebar."""
+def test_the_sidebar_buttons_words_fit_one_line_centred() -> None:
+    """Owen, 2026-12-07: the update words spilled out of the Mac's sidebar, then wrapped off
+    centre; each label is one line, centred, the same size, inside the button."""
     tkinter = pytest.importorskip("tkinter")
+    import tkinter.font as tkfont
+
     from crucible.desktop_app import theme
     from crucible.desktop_app.widgets import SideButton, Style
+    from crucible.desktop_app.window import SIDEBAR_WIDTH
 
     try:
         root = tkinter.Tk()
@@ -1138,12 +1142,19 @@ def test_the_sidebar_button_wraps_its_words_inside_the_sidebar() -> None:
     try:
         root.withdraw()
         style = Style(root, theme.LIGHT)
-        one = SideButton(root, style, "Check", None, fill="#eeeeee", ink="#111111", width=120, bg="#ffffff")
-        long = SideButton(root, style, "Checking for updates and then some more words", None,
-                          fill="#eeeeee", ink="#111111", width=120, bg="#ffffff")
-        assert int(one["width"]) == int(long["width"]) == 120
-        assert int(long["height"]) > int(one["height"])
-        long.set_fill("#d66a30")
-        assert long.itemcget(long.shape, "fill") == "#d66a30"
+        width = style.px(SIDEBAR_WIDTH) - 2 * style.px(12)
+        font = tkfont.Font(font=style.font("nav"))
+        heights = set()
+        for words in ("Check for updates", "Checking…", "Update now", "Update queued"):
+            assert font.measure(words) <= width - 2 * style.px(10), words
+            button = SideButton(root, style, words, None, fill="#eeeeee", ink="#111111",
+                                width=width, bg="#ffffff")
+            text = button.find_withtag("all")[-1]
+            assert button.itemcget(text, "text") == words
+            assert button.coords(text) == [width // 2, int(button["height"]) // 2]
+            heights.add(int(button["height"]))
+        assert len(heights) == 1
+        button.set_fill("#d66a30")
+        assert button.itemcget(button.shape, "fill") == "#d66a30"
     finally:
         root.destroy()
