@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.65 — 2026-12-07
+
 - Within voices, images and music, a model whose manifest states no more memory than one that was measured to fit is now inferred to fit. Before, the seven Higgs voices, which all state 17.7 GiB, were compared with the 17.3 GiB that sigma really took, so none was inferred.
 
 ## 2.0.64 — 2026-12-07
