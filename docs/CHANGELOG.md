@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.58 — 2026-12-07
+
 - **Measure this machine: a Measurements panel in Crucible's page, and `crucible measure --climb` (CRU-27).** Owen, 2026-12-06: "there should be a testing mode that the user consents to and says basically 'yes, now is a fine time to test'", and "anything under the biggest model we measure is guaranteed to fit". The panel shows each model and form on this backend with what it is computed to need and its status: fits (measured here), does not fit (a guard stopped it), fits (inferred), or untested. A fits (inferred) model needs no more than the largest measured fit took, and the row names that model. Measured rows also show memory, largest context, speeds, recall and the cache read from disk, with the date, engine build, driver and weights. "Measure this machine" first says how long the card will be busy and asks. Then it measures the installed models one at a time at their served context. It starts with the largest that Crucible's arithmetic says fits and goes up while each fits with room to spare (the margin, 10 % by default), or down while each does not fit. Stop ends the model in hand and keeps every result. `POST /v1/tasks {"type": "measure-climb", "consent": true}` does the same and is refused without `consent`; `GET /v1/measurements` returns the table. Each measurement now also records the OS and GPU driver. A new driver or a changed weights revision marks it stale, as a new engine build does, and the panel offers to measure it again.
 
 ## 2.0.57 — 2026-12-07
