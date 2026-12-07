@@ -152,7 +152,8 @@ def test_the_desktop_offers_the_update_and_asks_before_sending(tmp_path: Path) -
     controller = Controller(Api(), None, lambda question: asked.append(question) or True,
                             run=lambda work: work(), choose=lambda *a: None)
     controller.docs["update"] = {"available": True, "latest": "2.0.78", "checkout": False,
-                                 "notes": [{"version": "2.0.78", "notes": "Faster loads."}]}
+                                 "notes": [{"version": "2.0.78", "notes":
+                                            "## What changed\n\n- **Faster loads.** More.\n"}]}
     assert controller.update_available() == "2.0.78"
     controller.update_now()
     question: Any = asked[0]  # a themed screens.Question since fa96ebed

@@ -151,6 +151,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `GET /v1/update` | Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). |
 | `POST /v1/update/check` | Check for a newer Crucible now (the operator page's "Check for updates") and answer as GET /v1/update does. |
 | `POST /v1/update/install` | Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. |
+| `DELETE /v1/update/install` | Cancel the update waiting for the work to finish (CRU-45): the hold ends and the server takes work again, as it was. |
 | `POST /v1/uploads` | Store one file (multipart field `file`) for a later job. |
 | `GET /v1/voices` | Every voice this build has a manifest for, and where it stands here. |
 | `POST /v1/voices/updates` | Look up, on the Hub, the tag every voice here follows, and say which ones a pull would move. |
@@ -1729,11 +1730,19 @@ Check for a newer Crucible now (the operator page's "Check for updates") and ans
 
 ### `POST /v1/update/install`
 
-Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. The updating hold is taken first, so nothing is admitted while it starts; a working server lets it go and refuses `409 server_working`, naming the work. The release's own installer is downloaded, checked against the release's SHA256SUMS, and started detached: on a PC the Windows install, which also updates WSL; on a Mac install.sh. Both restart Crucible through its service. Answers `202`; GET /v1/update's `install` follows it (`starting`, `started`, `finished`, `failed` with why), and the server that comes back says its new `current`. Refused `409 no_update` when no newer release is known, `409 update_refused` when the download does not check out.
+Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. The updating hold is taken first, so nothing is admitted while it starts; a working server lets it go and refuses `409 server_working`, naming the work. The release's own installer is downloaded, checked against the release's SHA256SUMS, and started detached: on a PC the Windows install, which also updates WSL; on a Mac install.sh. Both restart Crucible through its service. Answers `202`; GET /v1/update's `install` follows it (`starting`, `started`, `finished`, `failed` with why), and the server that comes back says its new `current`. Refused `409 no_update` when no newer release is known, `409 update_refused` when the download does not check out. With `{"when": "idle"}` a working server does not refuse (CRU-45): it records the update as pending and answers `202` with `pending` (GET /v1/update shows it, with what it is waiting for). The hold stands from that moment, so no new work is admitted (`503 server_updating`, retryable); the work already admitted finishes as it would have, and when nothing is working the install starts by itself. Nothing is ever stopped or cancelled for it. `DELETE /v1/update/install` cancels a pending update, and the server takes work again.
 
 *Door:* token + `X-Crucible-Api: 1`
 
 *Answers:* `202`
+
+### `DELETE /v1/update/install`
+
+Cancel the update waiting for the work to finish (CRU-45): the hold ends and the server takes work again, as it was. `cancelled` is false when none was waiting.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
 
 ## Job types
 
