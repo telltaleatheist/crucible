@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.8.3 — 2026-12-07
+
 - **Check for updates and Update are real buttons**, rounded and as wide as the left-hand menu, with their words wrapped to fit. On the Mac the words no longer spill out of the menu.
 
 ## 3.8.2 — 2026-12-07
