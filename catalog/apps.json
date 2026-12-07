@@ -1,6 +1,6 @@
 {
   "catalog": 1,
-  "revision": 4,
+  "revision": 5,
   "homes": [
     {
       "key": "gh",
@@ -51,7 +51,6 @@
       "repo": "contentstudio-releases",
       "tag_prefix": "v",
       "files": {
-        "windows": "ContentStudio-Setup-v{version}.exe",
         "mac-arm64": "ContentStudio-v{version}-mac-arm64.dmg"
       }
     }
