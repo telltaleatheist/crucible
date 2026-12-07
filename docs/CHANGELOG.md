@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-07
+
 - **Crucible is 3.0.0, and from here its version is computed from its commits (CRU-44).** It is `<major>.<features>.<fixes>`, the scheme BookForge, Content Studio and Briefcase use. A commit whose subject starts `feat:` raises the middle number and zeroes the last; any other commit raises the last. The major moves only when Owen says so. `./scripts/ship.sh` with no argument cuts the computed version, and `python scripts/bump.py --from-commits` prints it. Owen, 2026-12-07: "i dont change the numbers by hand. they should be updated automatically based on whether its a feature or a bug fix".
 
 ## 2.0.80 — 2026-12-07
