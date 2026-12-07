@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.71 — 2026-12-07
+
 - **An engine whose main process dies no longer leaves the rest of it holding the card (CRU-42).** On owens-pc, a memory-cap kill took vLLM's API server and left its EngineCore running with 10.5 GB of the card while Crucible showed nothing loaded.
   - Stopping an engine or a worker whose main process has already gone now sends SIGTERM to the rest of its process group, resending until they end (never SIGKILL). It then waits for the card's memory to show free.
   - Processes the service started that no longer lead back to the server appear in `GET /v1/activity` as `orphans`. `crucible doctor` reports them as `orphan_engine`, naming the `kill` to run.
