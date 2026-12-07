@@ -148,7 +148,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/tts/stream/{session_id}` | One op: `say`, `cancel`, `cancel_all` or `close`. |
 | `DELETE /v1/tts/stream/{session_id}` | The same as `{"op": "close"}`, for a client that only has verbs. |
 | `GET /v1/tts/stream/{session_id}/events` | The session's SSE stream, audio included. |
-| `GET /v1/update` | Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). |
+| `GET /v1/update` | Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update), and `skipped` (the newest release passed over, and why). |
 | `POST /v1/update/check` | Check for a newer Crucible now (the operator page's "Check for updates") and answer as GET /v1/update does. |
 | `POST /v1/update/install` | Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. |
 | `DELETE /v1/update/install` | Cancel the update waiting for the work to finish (CRU-45): the hold ends and the server takes work again, as it was. |
@@ -1714,7 +1714,7 @@ Let go of an update hold (a deploy whose install failed): work is admitted again
 
 ### `GET /v1/update`
 
-Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). Checked at start and every six hours, from the apps catalog (docs/catalog.md); nothing that names the machine is sent. Nothing installs by itself.
+Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update), and `skipped` (the newest release passed over, and why). Checked at start and whenever asked (POST /v1/update/check), never on a timer, from the apps catalog (docs/catalog.md); nothing that names the machine is sent. Nothing installs by itself.
 
 *Door:* token + `X-Crucible-Api: 1`
 

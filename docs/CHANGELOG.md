@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.8.0 — 2026-12-07
+
 - **"Check for updates" is always in the left-hand menu.** Crucible runs all the time, so you ask instead of waiting for a restart. A newer release goes straight to the Update now question; otherwise it says this is the newest. When an update is found, the button turns into the pulsing "Update to X".
 
 - **updatekit reads the catalog as app-updater does, and downloads like it (CRU-43).**
