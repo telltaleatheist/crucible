@@ -24,8 +24,10 @@ refusing work forever.
 """
 from __future__ import annotations
 
+import hmac
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -41,6 +43,42 @@ MAX_HOLD_S = 1800
 # What a refused client is told to wait before asking again: a restart takes tens of
 # seconds, so a client polling faster only adds refusals.
 RETRY_AFTER_S = 15
+
+
+# A running operator task's own steps (CRU-45). A measure task loads and runs its model
+# through this server's own doors, after it was admitted; while an update waits for that task
+# to finish, its next step must not be refused, or the task the update is waiting for fails.
+# Only the task's steps get through: each running task holds a secret the task store issued
+# (Task.door_key), its connection sends it in TASK_KEY_HEADER, and it is honoured only while
+# that task is the one running. Coming from 127.0.0.1 is no pass: every local app does.
+TASK_KEY_HEADER = "X-Crucible-Task-Key"
+_TASK_STEP: ContextVar[bool] = ContextVar("crucible_task_step", default=False)
+
+
+class TaskSteps:
+    """ASGI middleware: a request carrying the running task's key is that task's own step."""
+
+    def __init__(self, app: Any, *, running_key: Any) -> None:
+        self.app = app
+        self.running_key = running_key
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            sent = next((value.decode("latin-1") for name, value in scope.get("headers", [])
+                         if name.decode("latin-1").lower() == TASK_KEY_HEADER.lower()), None)
+            key = self.running_key() if sent else None
+            if sent and key and hmac.compare_digest(sent, key):
+                token = _TASK_STEP.set(True)
+                try:
+                    await self.app(scope, receive, send)
+                finally:
+                    _TASK_STEP.reset(token)
+                return
+        await self.app(scope, receive, send)
+
+
+def is_task_step() -> bool:
+    return _TASK_STEP.get()
 
 
 # Why the server is about to restart, in the words a refused client is told.
@@ -121,9 +159,10 @@ class UpdateHold:
         return holding
 
     def refuse_if_holding(self, what: str) -> None:
-        """Refuse `what` (a job, a chat completion, ...) while a deploy holds the server."""
+        """Refuse `what` (a job, a chat completion, ...) while a deploy holds the server. A
+        running task's own step is not refused (TaskSteps): the update waits for that task."""
         holding = self.current()
-        if holding is None:
+        if holding is None or is_task_step():
             return
         for_release = "" if holding.release is None else f" to {holding.release}"
         raise ApiError(
@@ -146,5 +185,7 @@ __all__ = [
     "MAX_HOLD_S",
     "RETRY_AFTER_S",
     "SERVER_UPDATING",
+    "TASK_KEY_HEADER",
+    "TaskSteps",
     "UpdateHold",
 ]

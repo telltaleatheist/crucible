@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A measurement that is running when Update when done is chosen now finishes (CRU-45).** A task's own later steps (loading the model, running its job) came back through Crucible's doors and were refused under the waiting update's hold, so the task failed. Each running task now holds a secret that its own steps send back, and only those steps pass the hold. Another app on the same machine still waits with `503 server_updating`.
+
 ## 3.5.3 — 2026-12-07
 
 - **The Mac window scrolls with the trackpad again.** Two-finger scrolling did nothing, because the Mac sends it as a different kind of event from a mouse wheel. Wheel scrolling on both machines now moves the same distance per notch.

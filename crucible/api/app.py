@@ -52,7 +52,7 @@ from ..settle import Settlement
 from ..tasks import TaskStore
 from ..tasks.states import TERMINAL_STATES as TASK_TERMINAL_STATES
 from ..ttsstream import StreamManager
-from ..updating import UpdateHold
+from ..updating import TaskSteps, UpdateHold
 from ..voicecatalog import seed_unresolved
 from .context import AppContext, Routers, Services
 from .cors import AllowListedOrigins
@@ -646,6 +646,13 @@ def create_app(config: Config, backend: Backend) -> FastAPI:
     # the file as just re-read.
     app.add_middleware(AllowListedOrigins, config=config)
     app.add_middleware(BeforeEveryRequest, step=ConfigFollower(config, keeper))
+    # A running task's own steps pass an update's hold; nothing else does (CRU-45).
+    app.add_middleware(
+        TaskSteps,
+        running_key=lambda: (
+            None if getattr(app.state, "tasks", None) is None else app.state.tasks.running_key()
+        ),
+    )
     _services(config, backend, residency, keeper).publish(app)
     Path(config.jobs_dir).mkdir(parents=True, exist_ok=True)
     Path(config.uploads_dir).mkdir(parents=True, exist_ok=True)

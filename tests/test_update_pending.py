@@ -123,3 +123,55 @@ def test_the_route_waits_on_a_working_server_and_a_delete_cancels(
         assert installs == []
         bad = client.post("/v1/update/install", headers=auth, json={"when": "later"})
         assert bad.status_code == 400
+
+
+def test_only_the_running_task_s_own_steps_pass_a_waiting_update(
+    make_client: Any, auth: dict[str, str], monkeypatch: Any,
+) -> None:
+    """A measure's later steps reach the server like any app, from 127.0.0.1; only the
+    running task's key lets them through the hold, never the address."""
+    from crucible.updating import TASK_KEY_HEADER
+
+    with make_client() as client:
+        tasks = client.app.state.tasks
+        key = ["k" * 32]
+        monkeypatch.setattr(tasks, "running_key", lambda: key[0])
+        client.app.state.updating.begin(seconds=60, release="9.9.9", by="test") \
+            if hasattr(client.app.state, "updating") else None
+        hold = _hold_of(client)
+        hold.begin(seconds=60, release="9.9.9", by="test")
+        body = {"type": "echo", "params": {"message": "hi"}}
+
+        def code(headers: dict[str, str]) -> str | None:
+            answer = client.post("/v1/jobs", headers={**auth, **headers}, json=body)
+            return None if answer.status_code < 400 else answer.json()["error"]["code"]
+
+        assert code({}) == "server_updating"  # a plain local client waits
+        assert code({TASK_KEY_HEADER: "x" * 32}) == "server_updating"  # a wrong key
+        assert code({TASK_KEY_HEADER: key[0]}) != "server_updating"  # the task's own step
+        key[0] = None  # the task ended: its key no longer opens anything
+        assert code({TASK_KEY_HEADER: "k" * 32}) == "server_updating"
+
+
+def _hold_of(client: Any) -> Any:
+    return client.app.state.tasks.updating  # the one hold every owner of work shares
+
+
+def test_a_task_s_connection_carries_its_key() -> None:
+    from crucible.client import transport
+    from crucible.client.connection import Connection
+
+    sent: dict[str, Any] = {}
+
+    def fake_open_url(origin: str, method: str, path: str, **kwargs: Any) -> None:
+        sent.update(kwargs["extra_headers"] or {})
+
+    connection = Connection(url="http://127.0.0.1:1", token=None, name=None, source="loopback",
+                            headers=(("X-Crucible-Task-Key", "abc"),))
+    original = transport.open_url
+    transport.open_url = fake_open_url  # type: ignore[assignment]
+    try:
+        transport.open_connection(connection, "GET", "/v1/ping", extra_headers={"A": "1"})
+    finally:
+        transport.open_url = original  # type: ignore[assignment]
+    assert sent == {"X-Crucible-Task-Key": "abc", "A": "1"}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import sys
 import uuid
 from dataclasses import dataclass
@@ -165,6 +166,7 @@ class TaskStore:
             request=request,
             created=now,
             started=now,
+            door_key=secrets.token_hex(16),
         )
         self._tasks[task.id] = task
         self._order.append(task.id)
@@ -175,6 +177,24 @@ class TaskStore:
             self._run(task), name=f"crucible-task-{task.id}"
         )
         return task
+
+    def running_key(self) -> str | None:
+        """The running task's door key (updating.TaskSteps); None when none runs."""
+        running = self.running
+        return None if running is None or running.finished is not None else running.door_key
+
+    def _own_door(self, task: Task) -> Any:
+        """The connection a task's own steps take to this server, carrying its key (CRU-45)."""
+        from ..client.connection import Connection
+        from ..updating import TASK_KEY_HEADER
+
+        return Connection(
+            url=f"http://127.0.0.1:{self._config.port}",
+            token=self._config.token or None,
+            name=None,
+            source="loopback",
+            headers=((TASK_KEY_HEADER, task.door_key),),
+        )
 
     def _prune(self) -> None:
         while len(self._order) > HISTORY:
@@ -385,7 +405,6 @@ class TaskStore:
         is one measuring run at the model's served context. A cancel ends the step in hand the
         way a measure's cancel does (unloaded, nothing SIGKILLed) and keeps every result."""
         from .. import VERSION, measureclimb
-        from ..client.connection import Connection
 
         assert self._measure_machine is not None
         if task.request.get("kind") not in (None, "llm"):
@@ -394,12 +413,7 @@ class TaskStore:
         kind = self._backend.kind
         machine = self._measure_machine()
         door = measure.HttpDoor(
-            Connection(
-                url=f"http://127.0.0.1:{self._config.port}",
-                token=self._config.token or None,
-                name=None,
-                source="loopback",
-            )
+            self._own_door(task)
         )
         # With "download what's needed" ticked (CRU-31), a model not here is climbed too: it
         # is pulled when the climb reaches it, never before.
@@ -505,17 +519,11 @@ class TaskStore:
         """A voice, music or image model (CRU-28, crucible/measurejobs.py): its load job and
         one representative job at each of two sizes, the guards on throughout."""
         from .. import VERSION, measurejobs
-        from ..client.connection import Connection
 
         assert self._measure_machine is not None
         machine = self._measure_machine()
         door = measurejobs.JobDoor(
-            Connection(
-                url=f"http://127.0.0.1:{self._config.port}",
-                token=self._config.token or None,
-                name=None,
-                source="loopback",
-            )
+            self._own_door(task)
         )
         stages = 0
 
@@ -566,19 +574,13 @@ class TaskStore:
         ranked by what their manifests say they need, each measured at its two sizes."""
         from .. import VERSION, measureclimb, measurejobs
         from ..api.routes.measurements import other_subjects
-        from ..client.connection import Connection
 
         assert self._measure_machine is not None
         kind = task.request["kind"]
         backend = self._backend.kind
         machine = self._measure_machine()
         door = measurejobs.JobDoor(
-            Connection(
-                url=f"http://127.0.0.1:{self._config.port}",
-                token=self._config.token or None,
-                name=None,
-                source="loopback",
-            )
+            self._own_door(task)
         )
         ordered = measurejobs.candidates(
             kind, other_subjects(self._config, self._backend), backend
@@ -616,7 +618,6 @@ class TaskStore:
             raise TaskCancelled(f"task {task.id} was cancelled")
 
     async def _run_measure(self, task: Task) -> None:
-        from ..client.connection import Connection
 
         if task.request.get("kind") not in (None, "llm"):
             await self._run_measure_kind(task)
@@ -626,12 +627,7 @@ class TaskStore:
         machine = self._measure_machine()
         plan, spec = self._measure_plan(task.request)
         door = measure.HttpDoor(
-            Connection(
-                url=f"http://127.0.0.1:{self._config.port}",
-                token=self._config.token or None,
-                name=None,
-                source="loopback",
-            )
+            self._own_door(task)
         )
         stages = 0
         limits = {

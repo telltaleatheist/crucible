@@ -54,6 +54,9 @@ class Task:
     reason: str | None = None
     describe: Callable[["Task"], str | None] | None = None
     process: subprocess.Popen[str] | None = None
+    # The secret this task's own steps send back to this server (CRU-45, updating.TaskSteps);
+    # never shown, honoured only while the task runs.
+    door_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {

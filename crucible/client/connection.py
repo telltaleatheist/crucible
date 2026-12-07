@@ -28,6 +28,8 @@ class Connection:
     token: str | None
     name: str | None
     source: str
+    # Headers every request on this connection sends (a running task's key, CRU-45).
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def server_slug(name: str) -> str:

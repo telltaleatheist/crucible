@@ -66,6 +66,9 @@ def open_connection(
     extra_headers: dict[str, str] | None = None,
     timeout: float | None = REQUEST_TIMEOUT_SECONDS,
 ) -> Any:
+    headers = dict(getattr(connection, "headers", ()) or ())
+    if extra_headers is not None:
+        headers.update(extra_headers)
     return open_url(
         connection.url,
         method,
@@ -73,7 +76,7 @@ def open_connection(
         token=connection.token,
         body=body,
         content_type=content_type,
-        extra_headers=extra_headers,
+        extra_headers=headers or None,
         timeout=timeout,
     )
 
