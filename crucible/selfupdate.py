@@ -1,0 +1,159 @@
+"""Crucible's own updates, on updatekit (CRU-37, CRU-38).
+
+Owen, 2026-12-07: "make it so we can push a release to github, pull up the crucible ui on mac
+and windows, see an update now button, hit it, and itll update crucible on pc and wsl if im on
+pc or on mac if im on mac". This module says whether a newer release is out (the check) and,
+when a person clicks, starts it (CRU-38). Nothing installs by itself.
+
+The check reads the apps catalog (updatekit; `[update] catalogs` in config.toml, else the
+built-in list) and asks its homes for Crucible's newest full release carrying this machine's
+installer and SHA256SUMS. It sends nothing that names the machine. It runs at start, every few
+hours, and on demand; a failed check is retried quietly and says why. A server running from a
+git checkout says so and offers no update. On a PC the server runs in WSL, but the machine is
+updated by the Windows host's install (install.ps1), which also updates WSL: so the file asked
+for there is the Windows one.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import updatekit
+
+from . import VERSION
+
+APP_KEY = "crucible"
+DEFAULT_CATALOGS = (
+    "https://owenmorgan.com/apps/catalog.json",
+    "https://raw.githubusercontent.com/telltaleatheist/crucible/main/catalog/apps.json",
+)
+CHECK_EVERY_S = 6 * 3600
+RETRY_S = 15 * 60
+STATE_DIR = "update"
+OFF_ENV = "CRUCIBLE_UPDATE_CHECK"  # "off": no check at all (a machine with no network)
+
+
+def from_checkout(package: Path | None = None) -> bool:
+    """Whether this Crucible runs from a git checkout (a developer's), which updates by git."""
+    here = (package or Path(__file__)).resolve().parent
+    return (here.parent / ".git").exists()
+
+
+def in_wsl() -> bool:
+    try:
+        return "microsoft" in Path("/proc/sys/kernel/osrelease").read_text().lower()
+    except OSError:
+        return False
+
+
+def platform_key() -> tuple[str, str]:
+    """The installer this machine updates with: on a PC's WSL guest, the Windows host's."""
+    if in_wsl():
+        return "windows", "x64"
+    return updatekit.this_platform()
+
+
+def catalogs(home: Path) -> tuple[str, ...]:
+    """config.toml `[update] catalogs`, else the built-in list."""
+    try:
+        document = tomllib.loads((Path(home) / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return DEFAULT_CATALOGS
+    listed = (document.get("update") or {}).get("catalogs")
+    if isinstance(listed, list) and listed and all(isinstance(url, str) for url in listed):
+        return tuple(listed)
+    return DEFAULT_CATALOGS
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class SelfUpdate:
+    """What the newest Crucible release is, kept fresh in the background."""
+
+    def __init__(
+        self, home: Path, *, version: str = VERSION,
+        checkout: bool | None = None, sources: tuple[str, ...] | None = None,
+        fetch: Callable[..., Any] = updatekit.fetch, check: Callable[..., Any] = updatekit.check,
+        platform: tuple[str, str] | None = None,
+    ) -> None:
+        self.home = Path(home)
+        self.version = version
+        self.checkout = from_checkout() if checkout is None else checkout
+        self._sources = sources
+        self._fetch = fetch
+        self._check = check
+        self._platform = platform
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.found: Any = None
+        self.state: dict[str, Any] = {
+            "current": version, "latest": None, "available": False, "notes": [],
+            "checked_at": None, "error": None, "checkout": self.checkout, "source": None,
+        }
+
+    @property
+    def state_dir(self) -> Path:
+        return self.home / STATE_DIR
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self.state)
+
+    def check_now(self) -> dict[str, Any]:
+        """Ask now. A failure leaves the last answer and says why in `error`."""
+        if self.checkout:
+            with self._lock:
+                self.state.update(
+                    checked_at=_now(), available=False,
+                    error="this server runs from a git checkout; it updates by git, not here",
+                )
+            return self.snapshot()
+        try:
+            catalog, source = self._fetch(
+                self._sources or catalogs(self.home), self.state_dir / "catalog.json"
+            )
+            found = self._check(catalog, APP_KEY, self.version,
+                                platform_key=self._platform or platform_key())
+        except Exception as exc:  # a failed check is said and retried, never raised
+            with self._lock:
+                self.state.update(checked_at=_now(), error=f"{type(exc).__name__}: {exc}")
+            return self.snapshot()
+        with self._lock:
+            self.found = found
+            newest = found.newest
+            self.state.update(
+                checked_at=_now(), source=source,
+                latest=None if newest is None else newest.version,
+                available=bool(found.available),
+                notes=[{"version": release.version, "notes": release.notes, "page": release.page}
+                       for release in found.newer],
+                error=None if found.kind != "failed" else found.words,
+            )
+        return self.snapshot()
+
+    def start(self) -> None:
+        """Check at start, then every CHECK_EVERY_S (RETRY_S after a failure), off the
+        server's loop. `CRUCIBLE_UPDATE_CHECK=off` turns it off."""
+        if os.environ.get(OFF_ENV, "").lower() == "off":
+            return
+
+        def loop() -> None:
+            while not self._stop.is_set():
+                state = self.check_now()
+                wait = RETRY_S if state.get("error") and not self.checkout else CHECK_EVERY_S
+                if self._stop.wait(wait):
+                    return
+
+        threading.Thread(target=loop, name="crucible-update-check", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+__all__ = ["SelfUpdate", "catalogs", "from_checkout", "platform_key"]

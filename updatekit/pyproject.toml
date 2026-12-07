@@ -9,5 +9,8 @@ description = "One update library for Owen's Python apps: a catalog of release h
 requires-python = ">=3.10"
 dependencies = []
 
+# This folder is the package itself, so that the crucible wheel carries it as `updatekit` too
+# (crucible's pyproject includes it); built on its own, it is mapped in from here.
 [tool.setuptools]
+package-dir = {"updatekit" = "."}
 packages = ["updatekit"]

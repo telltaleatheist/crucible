@@ -38,6 +38,8 @@
     routeDraft: {},
     voices: null,
     measurements: null,
+    update: null,
+    updateChecking: false,
     climbMargin: 10,
     voiceEdit: null,
     voiceAdd: { id: '', repo: '', revision: '' },
@@ -559,6 +561,60 @@
     markStale('queue');
     markStale('activity');
     renderQueue();
+  }
+
+  async function loadUpdate() {
+    try {
+      state.update = await call('/v1/update');
+    } catch (refusal) {
+      state.update = null;
+    }
+  }
+
+  // CRU-37: whether a newer Crucible is out. Nothing installs by itself; CRU-38's button does.
+  async function checkForUpdates() {
+    state.updateChecking = true;
+    render();
+    try {
+      state.update = await call('/v1/update/check', { method: 'POST' });
+    } catch (refusal) {
+      setRefusal('setup', refusal);
+    }
+    state.updateChecking = false;
+    render();
+  }
+
+  function updateLine() {
+    var found = state.update;
+    if (!found) {
+      return null;
+    }
+    var check = el('button', {
+      class: 'button quiet',
+      type: 'button',
+      id: 'update-check',
+      disabled: state.updateChecking,
+      onclick: checkForUpdates
+    }, [state.updateChecking ? 'Checking…' : 'Check for updates']);
+    var words;
+    if (found.checkout) {
+      words = 'runs from a git checkout: it updates by git';
+    } else if (found.available) {
+      words = 'Crucible ' + found.latest + ' is out (this is ' + found.current + ')';
+    } else if (found.error && !found.latest) {
+      words = 'could not check: ' + found.error;
+    } else if (found.checked_at) {
+      words = 'up to date';
+    } else {
+      words = 'not checked yet';
+    }
+    var line = el('span', null, [
+      el('span', { class: found.available ? 'num' : '', text: words }),
+      found.checked_at ? el('span', { class: 'stamp', text: ' · checked ' + clockText(found.checked_at) }) : null,
+      ' ',
+      check
+    ]);
+    return ['Updates', line];
   }
 
   async function loadMeasurements() {
@@ -1158,7 +1214,8 @@
     settings: function () { return loadSettings(); },
     slow: function () {
       return Promise.all([
-        loadInfo(), loadCapability(), loadCatalog(), loadVoices(), loadMeasurements()
+        loadInfo(), loadCapability(), loadCatalog(), loadVoices(), loadMeasurements(),
+        loadUpdate()
       ]);
     },
     measurements: function () { return loadMeasurements(); }
@@ -1320,6 +1377,11 @@
           mono(setup.backend)
         ])
       ]);
+    }
+
+    var update = updateLine();
+    if (update) {
+      pairs.push(update);
     }
 
     if (setup && setup.backend === 'llama-windows') {
@@ -4526,6 +4588,7 @@
       loadVoices(),
       loadCatalog(),
       loadMeasurements(),
+      loadUpdate(),
       loadPairingRequests()
     ]);
     await loadTasks();

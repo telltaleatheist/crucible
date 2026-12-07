@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import updatekit  # noqa: E402
 from updatekit import catalog as cat  # noqa: E402
@@ -255,7 +255,7 @@ def test_the_detached_runner_outlives_its_caller_and_logs(tmp_path: Path) -> Non
 def test_the_checker_runs_from_the_command_line() -> None:
     done = subprocess.run(
         [sys.executable, "-m", "updatekit", "catalog", "check", str(REPO_CATALOG)],
-        cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True,
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
     )
     assert done.returncode == 0, done.stderr
     assert "crucible, bookforge" in done.stdout

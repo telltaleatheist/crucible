@@ -148,6 +148,8 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/tts/stream/{session_id}` | One op: `say`, `cancel`, `cancel_all` or `close`. |
 | `DELETE /v1/tts/stream/{session_id}` | The same as `{"op": "close"}`, for a client that only has verbs. |
 | `GET /v1/tts/stream/{session_id}/events` | The session's SSE stream, audio included. |
+| `GET /v1/update` | Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). |
+| `POST /v1/update/check` | Check for a newer Crucible now (the operator page's "Check for updates") and answer as GET /v1/update does. |
 | `POST /v1/uploads` | Store one file (multipart field `file`) for a later job. |
 | `GET /v1/voices` | Every voice this build has a manifest for, and where it stands here. |
 | `POST /v1/voices/updates` | Look up, on the Hub, the tag every voice here follows, and say which ones a pull would move. |
@@ -1701,6 +1703,22 @@ Stop admitting work so a deploy can restart this server, if nothing is working. 
 ### `DELETE /v1/server/updating`
 
 Let go of an update hold (a deploy whose install failed): work is admitted again.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
+
+### `GET /v1/update`
+
+Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). Checked at start and every six hours, from the apps catalog (docs/catalog.md); nothing that names the machine is sent. Nothing installs by itself.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
+
+### `POST /v1/update/check`
+
+Check for a newer Crucible now (the operator page's "Check for updates") and answer as GET /v1/update does.
 
 *Door:* token + `X-Crucible-Api: 1`
 

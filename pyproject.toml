@@ -34,7 +34,8 @@ crucible-app = "crucible.desktop_app:main"
 Homepage = "https://github.com/telltaleatheist/crucible"
 
 [tool.setuptools.packages.find]
-include = ["crucible*"]
+# updatekit (CRU-40) rides in Crucible's wheel until it moves to a repo of its own.
+include = ["crucible*", "updatekit"]
 
 [tool.setuptools.package-data]
 crucible = [

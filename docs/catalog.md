@@ -42,6 +42,6 @@ python -m updatekit catalog check catalog/apps.json --online   # and each app's 
 python catalog/publish.py                                      # check, bump revision, commit, push, copy
 ```
 
-(Run the checker with `PYTHONPATH=updatekit` from the repo, or with updatekit installed.)
+(Run the checker from the repo root, where `updatekit/` is importable, or with Crucible installed: its wheel carries updatekit.)
 `publish.py` refuses a catalog with any problem. It copies only `apps/catalog.json` into
 owenmorgan.com's web root on triton, then reads it back.

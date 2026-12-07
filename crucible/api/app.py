@@ -84,6 +84,7 @@ from .routes import (
     settings,
     tasks,
     tts_stream,
+    update,
     voices,
 )
 from .routes import catalog as catalog_routes
@@ -115,6 +116,7 @@ ROUTE_MODULES = (
     resumable,
     tasks,
     measurements,
+    update,
     updating_routes,
     docs_routes,
     openai,
@@ -433,6 +435,10 @@ def _attach_queue_pump(app: FastAPI, ctx: AppContext) -> None:
     app.state.store.when_idle(pump.wake)
     app.state.line.when_changed(pump.wake)
     app.state.queue_pump = pump
+    # Whether a newer Crucible is out (CRU-37); checked in the background from start.
+    from .. import selfupdate
+
+    app.state.selfupdate = selfupdate.SelfUpdate(app.state.config.home)
 
 
 def _proxy_client() -> httpx.AsyncClient:
@@ -511,6 +517,7 @@ def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
         file_cache.start()
         store.start()
         app.state.queue_pump.start()
+        app.state.selfupdate.start()
         if app.state.config.enable_tts:
             _look_up_unresolved_voice_tags(app.state.config.home)
         app.state.http = _proxy_client()
@@ -525,6 +532,7 @@ def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
             yield
         finally:
             lease_sweep.cancel()
+            app.state.selfupdate.stop()
             file_cache.stop()
             watch.stop()
             events.stop("the server is shutting down")

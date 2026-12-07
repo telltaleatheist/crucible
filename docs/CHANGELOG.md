@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Crucible says when a newer release is out (CRU-37).** It checks the apps catalog at start, every six hours, and on demand: the Status panel's "Check for updates", or `POST /v1/update/check`. It sends nothing that names the machine. `GET /v1/update` (`crucible api update`) gives `current`, `latest`, `available`, each newer release's notes, `checked_at` and `error`. A failed check is retried quietly and says why. A server running from a git checkout says so and offers nothing. On a PC the Windows installer is what is checked for, since the Windows install also updates WSL. The catalog addresses can be set in config.toml under `[update] catalogs`. updatekit now rides in Crucible's wheel.
+
 ## 2.0.76 — 2026-12-07
 
 - **updatekit: one update library for Owen's Python apps (CRU-40).** Owen, 2026-12-07: "just write an update library that can be shared between python apps".
