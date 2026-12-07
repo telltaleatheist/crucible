@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **Update now waits for the work to finish instead of refusing (CRU-45).** On a busy server the window asks "Crucible is busy with <the work>. Update when it finishes?", with the buttons Update when done and Not now.
+  - Choosing Update when done sends `POST /v1/update/install` with `{"when": "idle"}`. Crucible then takes no new work (apps wait under the updating hold), lets the work already running finish, and starts the install by itself.
+  - Nothing is stopped or cancelled.
+  - The sidebar button reads "Updating after this job". Pressing it offers to cancel, which is `DELETE /v1/update/install`.
+  - `GET /v1/update` shows `pending`. The update log records `waiting` and `waited`.
+  - Owen, 2026-12-07: "we dont want it to force quit to update and kill jobs. maybe we can queue the update to start after the last job finishes?"
+
 - **The Update now question is Crucible's own dialog**, in its light or dark theme: what's new in a few plain bullet points, that Crucible restarts by itself, and on a PC that Windows and WSL update together. No install commands or markdown. If Crucible is busy with a job, it says so instead of doing nothing.
 
 ## 3.3.2 — 2026-12-07

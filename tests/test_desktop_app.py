@@ -1053,9 +1053,48 @@ def test_a_refused_update_is_shown_to_the_person_not_hidden() -> None:
     api.answers[("POST", "/v1/update/install")] = ApiError(
         "server_working", "this server is working: task abc (measure)", 409)
     asked: list = []
-    c = Controller(api, FakeHost(), lambda q: asked.append(q) or True, run=lambda w: w(),
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        if len(asked) == 2:  # the server takes the waiting update
+            api.answers.pop(("POST", "/v1/update/install"))
+        return True
+    c = Controller(api, FakeHost(), ask, run=lambda w: w(),
                    stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
     c.docs["update"] = {"current": "3.3.1", "latest": "3.3.2", "available": True, "notes": []}
     c.update_now()
     assert len(asked) == 2
-    assert "busy with a job" in asked[1].lines[0] and asked[1].no == ""
+    # CRU-45: a busy server is offered "Update when done", never stopped.
+    assert asked[1].title == "Crucible is busy with measuring a model"
+    assert (asked[1].yes, asked[1].no) == ("Update when done", "Not now")
+    assert ("POST", "/v1/update/install", {"when": "idle"}) in api.sent
+    assert "after the current work" in c.notices["update"]
+
+
+def test_a_busy_update_declined_sends_nothing_more() -> None:
+    api = FakeApi()
+    api.answers[("POST", "/v1/update/install")] = ApiError(
+        "server_working", "this server is working: job 1f (tts) 40% done for bookforge", 409)
+    answers = iter([True, False])
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or next(answers),
+                   run=lambda w: w(), stream=lambda work: None, wall=lambda: NOW,
+                   choose=refuse_choice)
+    c.docs["update"] = {"current": "3.3.1", "latest": "3.3.2", "available": True, "notes": []}
+    c.update_now()
+    assert asked[1].title == "Crucible is busy with reading text aloud"
+    assert ("POST", "/v1/update/install", {"when": "idle"}) not in api.sent
+
+
+def test_a_waiting_update_shows_and_can_be_cancelled() -> None:
+    api = FakeApi()
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or True, run=lambda w: w(),
+                   stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
+    c.docs["update"] = {"current": "3.3.1", "latest": "3.3.2", "available": True, "notes": [],
+                        "pending": {"release": "3.3.2", "words": "updates to 3.3.2 when ..."}}
+    assert c.update_pending() is True
+    c.update_now()
+    assert asked[0].yes == "Cancel the update" and asked[0].no == "Keep waiting"
+    assert ("DELETE", "/v1/update/install", None) in api.sent
+    assert ("POST", "/v1/update/install", None) not in api.sent
