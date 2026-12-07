@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.1.0 — 2026-12-07
+
 - **Measuring this machine can download the models it needs (CRU-31).** The Measurements panel has a "download what's needed" tick box, and `crucible measure --climb` has `--download`; both are off by default. With it, the climb also takes models this machine does not have, and pulls each into Crucible's model store when it reaches it. The question asked first says how many models it may download, about how many GB, and roughly how long at 40 MB/s. Without it the climb is unchanged. The task's `only` narrows a climb to the model ids it names.
 
 ## 3.0.0 — 2026-12-07
