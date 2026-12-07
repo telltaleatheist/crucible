@@ -372,6 +372,11 @@ deploy_one() {
     case "$stray" in
       stray*)
         say_stray "$machine" "$stray"
+        # A guest already at this release is not reinstalled (the host's upgrade_guest),
+        # so nothing ran inside it to end the stray (owens-pc, 2026-12-07, a --force of the
+        # same release).
+        echo "deploy:   If $machine already ran $want, nothing was installed inside it to end the"
+        echo "deploy:   stray: run \`crucible local stop\` then \`crucible local start\` there."
         echo "the install finished but a server outside the service still answers" \
           | tee "$work/$machine.why"
         echo "update hold: $("on_$machine" "$(release_probe)")"

@@ -105,7 +105,7 @@ def root_prefix(environ: Mapping[str, str] | None = None) -> list[str]:
 
 def supervision(
     home: Path | None = None, *, cgroup_file: Path = Path("/proc/self/cgroup"),
-    platform: str | None = None,
+    environ: "dict[str, str] | None" = None, platform: str | None = None,
 ) -> bool | None:
     """Whether this process is the one its service runs (CRU-30): True under the service,
     False when a service is installed on this machine but this process is not it (a server
@@ -117,10 +117,15 @@ def supervision(
     the service, and two releases went unpromoted for an hour."""
     home = home if home is not None else user_home()
     platform = platform if platform is not None else sys.platform
-    if platform in ("darwin", "win32"):
-        # Not said on a Mac until launchd's own mark on a job it started (XPC_SERVICE_NAME)
-        # has been checked there: a wrong False would have an upgrade stop the server the
-        # service runs. Windows hosts run no service.
+    if platform == "darwin":
+        # launchd marks a job it started with its label: owens-mac-studio, 2026-12-07, the
+        # agent's server (pid 53200) has XPC_SERVICE_NAME=com.crucible.serve.
+        if not plist_path(home).is_file():
+            return None
+        names = os.environ if environ is None else environ
+        return names.get("XPC_SERVICE_NAME") == LAUNCHD_LABEL
+    if platform == "win32":
+        # A Windows host runs no service.
         return None
     if installed_scope(home) is None:
         return None

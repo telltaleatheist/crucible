@@ -38,8 +38,19 @@ def test_no_service_installed_or_another_system_is_no_answer(
     monkeypatch.setattr(service, "installed_scope", lambda home: None)
     assert service.supervision(tmp_path, cgroup_file=_cgroup(tmp_path, "/init.scope"),
                                platform="linux") is None
-    assert service.supervision(tmp_path, platform="darwin") is None
+    assert service.supervision(tmp_path, platform="darwin") is None  # no agent installed
     assert service.supervision(tmp_path, platform="win32") is None
+
+
+def test_a_mac_server_is_the_agent_s_when_launchd_marked_it(tmp_path: Path) -> None:
+    plist = service.plist_path(tmp_path)
+    plist.parent.mkdir(parents=True)
+    plist.write_text("<plist/>")
+    launchd = {"XPC_SERVICE_NAME": "com.crucible.serve"}
+    by_hand = {"XPC_SERVICE_NAME": "0"}
+    assert service.supervision(tmp_path, environ=launchd, platform="darwin") is True
+    assert service.supervision(tmp_path, environ=by_hand, platform="darwin") is False
+    assert service.supervision(tmp_path, environ={}, platform="darwin") is False
 
 
 class Server:

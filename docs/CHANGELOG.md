@@ -7,6 +7,9 @@ notes.
 
 ## Unreleased
 
+- A Mac now says whether its server is the one launchd runs: launchd marks its agent's server with `XPC_SERVICE_NAME=com.crucible.serve`. So `crucible doctor` and an upgrade find a server started outside the agent on a Mac too.
+- When a deploy finds a server outside its service on a machine that already runs the release, it now says what to run: `crucible local stop`, then `crucible local start`. Nothing is installed inside a machine that is already current, so nothing there could end the stray.
+
 ## 2.0.68 — 2026-12-07
 
 - **A Crucible server started outside its service no longer blocks upgrades silently (CRU-30).** Found on owens-pc, 2026-12-06: a `crucible serve` started by hand held port 7100, the service exited on start, and every upgrade failed to stop the server through the service. Two releases waited an hour.
