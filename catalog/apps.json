@@ -1,6 +1,6 @@
 {
   "catalog": 1,
-  "revision": 6,
+  "revision": 7,
   "homes": [
     {
       "key": "gh",
@@ -51,6 +51,16 @@
       "tag_prefix": "v",
       "files": {
         "mac-arm64": "ContentStudio-v{version}-mac-arm64.dmg"
+      }
+    },
+    {
+      "key": "foundry",
+      "name": "Foundry",
+      "repo": "foundry-releases",
+      "tag_prefix": "v",
+      "files": {
+        "windows": "Foundry-Setup-v{version}.exe",
+        "mac-arm64": "Foundry-v{version}-mac-arm64.dmg"
       }
     }
   ]
