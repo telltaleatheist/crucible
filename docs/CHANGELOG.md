@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.73 — 2026-12-07
+
 - **A measuring run's memory cap slows an engine instead of killing it (CRU-41).** Owen, 2026-12-07: "i want to find a way to measure without that risk ultimately". The risk is a SIGKILL of a process holding CUDA under WSL.
   - On Linux the cap is now the engine cgroup's `memory.high` at the watchdog's cap. Past it the kernel reclaims cache, then throttles the engine, and never kills it. `memory.max` is unset and swap is 0.
   - When the watchdog sees the engine over its cap, it lifts the throttle and sends SIGTERM, so the engine shuts itself down unhindered. Every stop stays SIGTERM, never SIGKILL.
