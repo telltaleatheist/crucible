@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.77 — 2026-12-07
+
 - **"Update now" (CRU-38).** Owen, 2026-12-07: "push a release to github, pull up the crucible ui on mac and windows, see an update now button, hit it, and itll update crucible on pc and wsl if im on pc or on mac if im on mac".
   - When a newer release is out, the desktop app's left sidebar shows "Update to X.Y.Z", pulsing in Crucible's ember at the MW3 launcher's 2 s pace. The operator page's Status panel shows the same button, with a steady colour for reduced motion.
   - A click shows the releases' notes and asks. Then `POST /v1/update/install` takes the updating hold, or refuses and names what is working.

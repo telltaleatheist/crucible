@@ -1,6 +1,6 @@
 {
   "name": "bookforge",
-  "version": "2.0.76+f60a6b0613e7",
+  "version": "2.0.77+f60a6b0613e7",
   "job_types": [
     {
       "type": "llm",
