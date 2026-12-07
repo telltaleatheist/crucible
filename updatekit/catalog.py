@@ -14,6 +14,15 @@ agreed with BookForge's TypeScript updater (Crucible CRU-40):
 Nothing here names an app: an app is one entry. `tag_prefix` defaults to "v"; a file is looked
 up as "<os>-<arch>" first, then "<os>"; a file name may hold {tag} (the whole tag) and {version}
 (its X.Y.Z).
+
+CRU-43 (the shape app-updater v0.3.0 reads too):
+- a home may say its `kind` (github, gitea or static). It is read and kept, never required, and
+  never a reason to reject a catalog: every kind answers a GitHub-shaped release list. A
+  static home is a `releases.json` on any web server, and its download addresses may be
+  relative to the list.
+- an app may list `homes`, the keys of the homes it is released to, in the order to ask them.
+  Without it the app is asked of every home, in the homes' own order. A key that names no
+  home is skipped (the checker says so).
 """
 from __future__ import annotations
 
@@ -30,7 +39,9 @@ CATALOG_VERSION = 1
 OSES = ("windows", "mac", "linux")
 ARCHES = ("x64", "arm64")
 DEFAULT_TAG_PREFIX = "v"
-COUNT = 30
+# Ten is enough: the newest usable release is almost always the first (app-updater's per_page).
+COUNT = 10
+HOME_KINDS = ("github", "gitea", "static")
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _FILE_PLACEHOLDERS = {"tag", "version"}
 _HOME_PLACEHOLDERS = {"repo", "count"}
@@ -48,6 +59,7 @@ class Home:
     key: str
     releases: str
     order: int = 0
+    kind: str | None = None
 
     def address(self, repo: str, count: int = COUNT) -> str:
         return self.releases.replace("{repo}", repo).replace("{count}", str(count))
@@ -61,6 +73,7 @@ class App:
     files: dict[str, str]
     tag_prefix: str = DEFAULT_TAG_PREFIX
     extra: dict[str, Any] = field(default_factory=dict)
+    homes: tuple[str, ...] = ()
 
     def file_pattern(self, os_name: str, arch: str) -> str | None:
         """This platform's file: "<os>-<arch>" first, then "<os>"; None when the app ships
@@ -81,6 +94,13 @@ class Catalog:
             raise CatalogError(f"the catalog has no app {key!r}; it lists {sorted(self.apps)}")
         return found
 
+    def homes_of(self, app: App) -> tuple[Home, ...]:
+        """The homes to ask for `app`'s releases, in order: its own `homes` list, else all."""
+        if not app.homes:
+            return self.homes
+        by_key = {home.key: home for home in self.homes}
+        return tuple(by_key[key] for key in app.homes if key in by_key)
+
 
 def this_platform(system: str | None = None, machine: str | None = None) -> tuple[str, str]:
     """(os, arch) as the catalog names them: windows|mac|linux, x64|arm64."""
@@ -93,6 +113,41 @@ def this_platform(system: str | None = None, machine: str | None = None) -> tupl
 
 def fill(pattern: str, tag: str, version: str) -> str:
     return pattern.replace("{tag}", tag).replace("{version}", version)
+
+
+def notes(document: Any) -> list[str]:
+    """What the checker says about a catalog without refusing it (CRU-43): a home kind it does
+    not know, an app home that names no home. Readers never reject a catalog over these."""
+    found: list[str] = []
+    if not isinstance(document, dict):
+        return found
+    keys = set()
+    for home in document.get("homes") or []:
+        if not isinstance(home, dict):
+            continue
+        keys.add(home.get("key"))
+        kind = home.get("kind")
+        if kind is not None and kind not in HOME_KINDS:
+            found.append(f"home {home.get('key')!r}: kind {kind!r} is not one of "
+                         f"{list(HOME_KINDS)}; it is read as a GitHub-shaped list")
+    for entry in document.get("apps") or []:
+        if not isinstance(entry, dict):
+            continue
+        listed = entry.get("homes")
+        if listed is None:
+            continue
+        if not isinstance(listed, list) or not all(isinstance(key, str) for key in listed):
+            found.append(f"app {entry.get('key')!r}: homes must be a list of home keys; "
+                         "it is asked of every home")
+            continue
+        for key in listed:
+            if key not in keys:
+                found.append(f"app {entry.get('key')!r}: homes names {key!r}, which is no "
+                             "home; it is skipped")
+        if listed and not any(key in keys for key in listed):
+            found.append(f"app {entry.get('key')!r}: none of its homes exist, so it has no "
+                         "releases to ask for")
+    return found
 
 
 def problems(document: Any) -> list[str]:
@@ -194,16 +249,21 @@ def read(document: Any) -> Catalog:
     if wrong:
         raise CatalogError("the catalog is not usable: " + "; ".join(wrong))
     homes = sorted(
-        (Home(h["key"], h["releases"], int(h.get("order", 0))) for h in document["homes"]),
+        (Home(h["key"], h["releases"], int(h.get("order", 0)),
+              h["kind"] if isinstance(h.get("kind"), str) else None)
+         for h in document["homes"]),
         key=lambda home: home.order,
     )
     apps = {}
     for entry in document["apps"]:
-        known = {"key", "name", "repo", "files", "tag_prefix"}
+        known = {"key", "name", "repo", "files", "tag_prefix", "homes"}
+        listed = entry.get("homes")
         apps[entry["key"]] = App(
             key=entry["key"], name=entry["name"], repo=entry["repo"], files=dict(entry["files"]),
             tag_prefix=entry.get("tag_prefix", DEFAULT_TAG_PREFIX),
             extra={k: v for k, v in entry.items() if k not in known},
+            homes=tuple(key for key in listed if isinstance(key, str))
+            if isinstance(listed, list) else (),
         )
     return Catalog(
         revision=document["revision"], homes=tuple(homes), apps=apps,

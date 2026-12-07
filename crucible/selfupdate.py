@@ -31,8 +31,6 @@ DEFAULT_CATALOGS = (
     "https://owenmorgan.com/apps/catalog.json",
     "https://raw.githubusercontent.com/telltaleatheist/crucible/main/catalog/apps.json",
 )
-CHECK_EVERY_S = 6 * 3600
-RETRY_S = 15 * 60
 STATE_DIR = "update"
 # How long "Update now" holds the server against new work while the install starts; the
 # restart ends it, a failure ends it at once (GET /v1/update).
@@ -98,7 +96,7 @@ class SelfUpdate:
         self.state: dict[str, Any] = {
             "current": version, "latest": None, "available": False, "notes": [],
             "checked_at": None, "error": None, "checkout": self.checkout, "source": None,
-            "said": None,
+            "said": None, "skipped": None,
         }
 
     @property
@@ -124,8 +122,12 @@ class SelfUpdate:
             catalog, source = self._fetch(
                 self._sources or catalogs(self.home), self.state_dir / "catalog.json"
             )
+            # The release lists are kept with their ETags, so an unchanged list is a 304
+            # (CRU-43); a test's own check takes no cache.
+            extra = ({"cache_dir": self.state_dir / "lists"}
+                     if self._check is updatekit.check else {})
             found = self._check(catalog, APP_KEY, self.version,
-                                platform_key=self._platform or platform_key())
+                                platform_key=self._platform or platform_key(), **extra)
         except Exception as exc:  # a failed check is said and retried, never raised
             with self._lock:
                 self.state.update(checked_at=_now(), error=f"{type(exc).__name__}: {exc}")
@@ -141,23 +143,25 @@ class SelfUpdate:
                        for release in found.newer],
                 error=None if found.kind != "failed" else found.words,
                 said=found.words,
+                skipped=getattr(found, "skipped", None),
             )
         return self.snapshot()
 
     def start(self) -> None:
-        """Check at start, then every CHECK_EVERY_S (RETRY_S after a failure), off the
-        server's loop. `CRUCIBLE_UPDATE_CHECK=off` turns it off."""
+        """Check once at start, off the server's loop, and then only when asked (POST
+        /v1/update/check: the window asks when it opens, the operator page when the person
+        presses Check). Owen's ruling (CRU-43): "check at every start and when asked, never
+        on a timer". `CRUCIBLE_UPDATE_CHECK=off` turns the start's check off."""
+        # Downloads of an earlier update are never needed again (CRU-43).
+        updatekit.Updater(self.state_dir).clear_downloads()
         if os.environ.get(OFF_ENV, "").lower() == "off":
             return
 
-        def loop() -> None:
-            while not self._stop.is_set():
-                state = self.check_now()
-                wait = RETRY_S if state.get("error") and not self.checkout else CHECK_EVERY_S
-                if self._stop.wait(wait):
-                    return
+        def once() -> None:
+            if not self._stop.is_set():
+                self.check_now()
 
-        threading.Thread(target=loop, name="crucible-update-check", daemon=True).start()
+        threading.Thread(target=once, name="crucible-update-check", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -225,9 +229,12 @@ def install_status(state_dir: Path, current: str = VERSION) -> dict[str, Any] | 
     if not entries:
         return None
     last = dict(entries[-1])
-    if last.get("event") in ("starting", "started") and str(last.get("release", "")).lstrip(
-        "v"
-    ) == current:
+    # The version running is the only proof (CRU-43): an update whose release is the version
+    # now running finished, whatever its last entry says; a "failed" entry explains a
+    # failure, and only while the old version still runs.
+    if last.get("event") in ("starting", "started", "failed") and str(
+        last.get("release", "")
+    ).lstrip("v") == current:
         last["event"] = "finished"
     installer = _tail(state_dir / INSTALL_OUTPUT) + _tail(state_dir / f"{INSTALL_OUTPUT}.err")
     if installer:

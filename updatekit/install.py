@@ -16,12 +16,27 @@ The app's own specifics come in through `Hooks`:
 
 The install runs in a process of its own (`python -m updatekit.runner`), detached from the app,
 so it survives the app's restart; it writes the update log the app reads back (`status`).
+
+CRU-43, app-updater's install lessons:
+- The file is downloaded by updatekit.download (stall timer, resume, a running hash, retries),
+  and a SHA256SUMS mismatch gets one fresh download before the refusal names both hashes.
+- `clear_downloads()` empties the downloads folder; an app calls it at every start, so a
+  finished or abandoned update leaves nothing behind.
+- `announce(release)`: a command showing the person "Updating X to V, it will reopen" (a small
+  window on Windows, osascript on a Mac). It is a courtesy: the runner starts it and goes on
+  whether or not it shows.
+- `restore(release)`: a command that starts the old copy again when the install fails, so it
+  can say why. The runner runs it after a failed command.
+- The next start trusts only the version it is running: the log's last entry explains a
+  failure, and is not proof of success.
+- Because the runner belongs to the installed copy, a change to it takes effect one release
+  later.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -30,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .catalog import http_get
+from .download import DownloadFailed, download_checked
 from .releases import Release, Source, UpdateCheck
 
 LOG_NAME = "update-log.jsonl"
@@ -48,6 +64,10 @@ class Hooks:
     installer_command: "Callable[[Release, Path], list[str]] | None" = None
     after_install: Callable[[Release], "list[str] | None"] = lambda release: None
     restart: Callable[[Release], "list[str] | None"] = lambda release: None
+    announce: Callable[[Release], "list[str] | None"] = lambda release: None
+    restore: Callable[[Release], "list[str] | None"] = lambda release: None
+    # Download progress, said about four times a second: (bytes done, bytes in all or None).
+    progress: "Callable[[int, int | None], None] | None" = None
     # Extra environment for the runner's commands (the app's home, say).
     environment: dict[str, str] = field(default_factory=dict)
 
@@ -97,6 +117,7 @@ def read_log(directory: Path) -> list[dict[str, Any]]:
 
 
 Download = Callable[[str], bytes]
+FetchFile = Callable[..., Any]
 
 
 class Updater:
@@ -104,12 +125,18 @@ class Updater:
 
     def __init__(self, state_dir: Path, hooks: Hooks | None = None, *,
                  download: Download = http_get, python: str | None = None,
-                 spawn: "Callable[[list[str], Path, dict[str, str]], Any] | None" = None) -> None:
+                 spawn: "Callable[[list[str], Path, dict[str, str]], Any] | None" = None,
+                 fetch_file: FetchFile = download_checked) -> None:
         self.state_dir = Path(state_dir)
         self.hooks = hooks or Hooks()
         self._download = download
+        self._fetch_file = fetch_file
         self._python = python or sys.executable
         self._spawn = spawn or spawn_detached
+
+    def clear_downloads(self) -> None:
+        """Empty the downloads folder (CRU-43): called at every start of the app."""
+        shutil.rmtree(self.state_dir / "downloads", ignore_errors=True)
 
     def status(self) -> dict[str, Any] | None:
         """The update log's last entry: started, finished or failed (with why); None before any."""
@@ -125,7 +152,7 @@ class Updater:
         for source in check.sources:
             try:
                 return check.newest, self._fetch_one(check.newest, source)
-            except (OSError, UpdateRefused) as exc:
+            except (OSError, UpdateRefused, DownloadFailed) as exc:
                 reasons.append(f"{source.home}: {exc}")
         raise UpdateRefused("the download did not check out: " + "; ".join(reasons))
 
@@ -134,18 +161,13 @@ class Updater:
         wanted = sums_line(sums, source.file_name)
         if wanted is None:
             raise UpdateRefused(f"SHA256SUMS of {release.tag} does not list {source.file_name}")
-        body = self._download(source.file_url)
-        got = hashlib.sha256(body).hexdigest()
-        if got != wanted:
-            raise UpdateRefused(
-                f"{source.file_name} hashes to {got}, SHA256SUMS says {wanted}: a corrupt or "
-                "partial download, so it was not run"
-            )
         folder = self.state_dir / "downloads" / release.tag
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / source.file_name
-        path.write_bytes(body)
-        return path
+        try:
+            done = self._fetch_file(source.file_url, folder / source.file_name, wanted,
+                                    on_progress=self.hooks.progress)
+        except DownloadFailed as exc:
+            raise UpdateRefused(f"{exc}; it was not run") from None
+        return Path(done.path)
 
     def install(self, check: UpdateCheck) -> dict[str, Any]:
         """Start the update a person asked for: refused when the app says it is busy, or when
@@ -168,7 +190,13 @@ class Updater:
             if later:
                 commands.append(later)
         self.hooks.before_install(release)
-        plan = {"release": release.tag, "version": release.version, "commands": commands}
+        plan: dict[str, Any] = {"release": release.tag, "version": release.version,
+                                "commands": commands}
+        announce, restore = self.hooks.announce(release), self.hooks.restore(release)
+        if announce:
+            plan["announce"] = announce
+        if restore:
+            plan["on_failure"] = restore
         self.state_dir.mkdir(parents=True, exist_ok=True)
         plan_path = self.state_dir / PLAN_NAME
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
