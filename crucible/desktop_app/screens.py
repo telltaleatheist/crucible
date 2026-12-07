@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 import urllib.parse
 from dataclasses import dataclass, field
@@ -64,6 +65,39 @@ def sentence(text: Any) -> str:
 
 def refusal_text(error: ApiError) -> str:
     return f"{error.message} ({error.code})"
+
+
+@dataclass(frozen=True)
+class Question:
+    """A question the window asks in its own themed dialog: a title, a few plain lines,
+    bullet points, and the two buttons' words. `no` empty means an OK-only notice."""
+    title: str
+    lines: tuple[str, ...] = ()
+    bullets: tuple[str, ...] = ()
+    yes: str = "Yes"
+    no: str = "No"
+    after: tuple[str, ...] = ()
+
+
+def changes_for_people(notes: str, limit: int = 6) -> list[str]:
+    """The bullet points under a release's "What changed", as plain sentences: the bold lead
+    of each, without markdown, install commands or developer sections."""
+    found: list[str] = []
+    inside = False
+    for line in notes.splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == "what changed"
+            continue
+        if not inside or not line.startswith("- "):
+            continue
+        text = line[2:].strip()
+        lead = re.match(r"\*\*(.+?)\*\*", text)
+        text = lead.group(1) if lead else text
+        text = re.sub(r"[*`]", "", text)
+        text = re.sub(r"\s*\((?:CRU|BF|FND)-\d+\)", "", text).strip()
+        if text:
+            found.append(text)
+    return found[:limit]
 
 
 @dataclass(frozen=True)

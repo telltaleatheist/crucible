@@ -1008,5 +1008,52 @@ def test_update_now_asks_from_the_worker_never_from_the_click() -> None:
     assert asked == [], "update_now asked on the clicking thread"
     for work in pending:
         work()
-    assert len(asked) == 1 and "3.2.1" in asked[0]
+    assert len(asked) == 1 and "3.2.1" in asked[0].title
     assert ("POST", "/v1/update/install", None) in api.sent
+
+
+NOTES_332 = """Server `crucible` 3.3.2, TypeScript client `@crucible/client` 3.3.2.
+
+## What changed
+
+- **ship.sh ends by naming the one next step**, `./scripts/release-update.sh --release X`, instead of the rest.
+- **Measuring covers transcribers (CRU-33).** More words here.
+
+Install the client:
+
+```
+npm install https://example/crucible-client-3.3.2.tgz
+```
+"""
+
+
+def test_the_update_question_says_what_changed_in_plain_words_only() -> None:
+    from crucible.desktop_app import screens
+    assert screens.changes_for_people(NOTES_332) == [
+        "ship.sh ends by naming the one next step", "Measuring covers transcribers."]
+    api = FakeApi()
+    update = {"current": "3.3.1", "latest": "3.3.2", "available": True,
+              "notes": [{"version": "3.3.2", "notes": NOTES_332}]}
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or False, run=lambda w: w(),
+                   stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
+    c.docs["update"] = update
+    c.update_now()
+    q = asked[0]
+    assert q.title == "Update Crucible to 3.3.2?" and (q.yes, q.no) == ("Update now", "Not now")
+    shown = " ".join((q.title, *q.lines, *q.bullets, *q.after))
+    assert "npm" not in shown and "`" not in shown and "**" not in shown and "##" not in shown
+    assert ("POST", "/v1/update/install", None) not in api.sent
+
+
+def test_a_refused_update_is_shown_to_the_person_not_hidden() -> None:
+    api = FakeApi()
+    api.answers[("POST", "/v1/update/install")] = ApiError(
+        "server_working", "this server is working: task abc (measure)", 409)
+    asked: list = []
+    c = Controller(api, FakeHost(), lambda q: asked.append(q) or True, run=lambda w: w(),
+                   stream=lambda work: None, wall=lambda: NOW, choose=refuse_choice)
+    c.docs["update"] = {"current": "3.3.1", "latest": "3.3.2", "available": True, "notes": []}
+    c.update_now()
+    assert len(asked) == 2
+    assert "busy with a job" in asked[1].lines[0] and asked[1].no == ""

@@ -7,7 +7,6 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox
 from typing import Any
 
 from .. import traylife
@@ -18,7 +17,7 @@ from .host import LocalHost
 from .instance import FOCUS, QUIT, Instance
 from .launchers import assets_dir
 from .page import Page
-from .widgets import ScrollArea, Style
+from .widgets import PillButton, ScrollArea, Style
 
 POLL_MS = 120
 # The Update now button recolours every PULSE_MS while it shows, and checks every
@@ -49,7 +48,7 @@ class Asker:
         done.wait()
         return answer
 
-    def __call__(self, question: str) -> bool:
+    def __call__(self, question: str | screens.Question) -> bool:
         return bool(self._wait("yes", question).get("yes", False))
 
     def choose(self, question: str, options: list[screens.InstallOption]) -> list[str] | None:
@@ -60,11 +59,69 @@ class Asker:
             kind, payload, answer, done = self.questions.get_nowait()
             try:
                 if kind == "yes":
-                    answer["yes"] = messagebox.askyesno("Crucible", payload, parent=root)
+                    answer["yes"] = question_dialog(root, payload)
                 else:
                     answer["picked"] = choose_dialog(root, *payload)
             finally:
                 done.set()
+
+
+def question_dialog(root: tk.Misc, question: str | screens.Question) -> bool:
+    """A modal question in Crucible's own look (not the system's message box): a bold title,
+    plain lines, bullet points, and two pill buttons. True on the yes button only."""
+    if isinstance(question, str):
+        title, _, rest = question.partition("
+
+")
+        question = screens.Question(title=title, lines=tuple(x for x in rest.split("
+
+") if x))
+    palette = theme.current()
+    style = Style(root, palette)
+    top = tk.Toplevel(root, bg=palette.bg)
+    top.title("Crucible")
+    top.transient(root)
+    top.resizable(False, False)
+    dark_title_bar(top, palette.name == "dark")
+    pad = style.px(24)
+    wrap = style.px(440)
+    tk.Label(top, text=question.title, font=style.font("section"), fg=palette.text, bg=palette.bg,
+             justify="left", wraplength=wrap).pack(anchor="w", padx=pad, pady=(pad, style.px(10)))
+    for line in question.lines:
+        tk.Label(top, text=line, font=style.font("body"), fg=palette.text, bg=palette.bg,
+                 justify="left", wraplength=wrap).pack(anchor="w", padx=pad, pady=(0, style.px(6)))
+    for bullet in question.bullets:
+        row = tk.Frame(top, bg=palette.bg)
+        row.pack(anchor="w", fill="x", padx=pad, pady=(0, style.px(4)))
+        tk.Label(row, text="•", font=style.font("body"), fg=palette.ember,
+                 bg=palette.bg).pack(side="left", anchor="n", padx=(style.px(4), style.px(8)))
+        tk.Label(row, text=bullet, font=style.font("body"), fg=palette.text, bg=palette.bg,
+                 justify="left", wraplength=wrap - style.px(24)).pack(side="left", anchor="w")
+    for line in question.after:
+        tk.Label(top, text=line, font=style.font("small"), fg=palette.muted, bg=palette.bg,
+                 justify="left", wraplength=wrap).pack(anchor="w", padx=pad, pady=(style.px(8), 0))
+    result = {"yes": False}
+
+    def yes() -> None:
+        result["yes"] = True
+        top.destroy()
+
+    buttons = tk.Frame(top, bg=palette.bg)
+    buttons.pack(fill="x", padx=pad, pady=(style.px(18), pad))
+    PillButton(buttons, style, question.yes, yes, kind="primary").pack(side="right")
+    if question.no:
+        PillButton(buttons, style, question.no, top.destroy).pack(side="right", padx=(0, style.px(8)))
+    top.bind("<Return>", lambda _e: yes())
+    top.bind("<Escape>", lambda _e: top.destroy())
+    top.protocol("WM_DELETE_WINDOW", top.destroy)
+    top.update_idletasks()
+    x = root.winfo_rootx() + max(0, (root.winfo_width() - top.winfo_reqwidth()) // 2)
+    y = root.winfo_rooty() + max(0, (root.winfo_height() - top.winfo_reqheight()) // 3)
+    top.geometry(f"+{x}+{y}")
+    top.grab_set()
+    top.focus_set()
+    root.wait_window(top)
+    return result["yes"]
 
 
 def choose_dialog(root: tk.Misc, question: str,

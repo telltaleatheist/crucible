@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from datetime import datetime
@@ -64,6 +65,15 @@ TASK_CHANGES = frozenset({"task.running", "task.done", "task.failed", "task.canc
 RECONNECT_SECONDS = (1.0, 2.0, 4.0, 8.0, 15.0)
 
 HOST_ERRORS = (CrucibleError, OSError, ValueError, RuntimeError)
+
+
+def update_refusal_words(error: ApiError) -> str:
+    """Why an update was refused, for a person: a running job in plain words, else the
+    server's own sentence."""
+    if error.code == "server_working":
+        return ("Crucible is busy with a job. It finishes the job first; press Update now "
+                "again when it is done.")
+    return error.message
 
 
 def _slow_not_gone(status: Mapping[str, Any] | Exception) -> bool:
@@ -384,25 +394,40 @@ class Controller:
         return str(found.get("latest"))
 
     def update_now(self) -> None:
-        """"Update now" (CRU-38): asks first, with the newer releases' notes; the server
-        takes its updating hold, starts the installer detached and restarts."""
+        """"Update now" (CRU-38): asks first in the window's own dialog, with what the newer
+        releases change in plain words; the server takes its updating hold, starts the
+        installer detached and restarts. A refusal (a job running) is shown, not hidden."""
         found = self.doc("update") or {}
         latest = self.update_available()
         if latest is None:
             return
-        notes = "\n\n".join(
-            f"Crucible {note.get('version')}\n{str(note.get('notes') or '')[:600]}"
-            for note in found.get("notes") or []
+        changes: list[str] = []
+        for note in found.get("notes") or []:
+            changes += screens.changes_for_people(str(note.get("notes") or ""))
+        where = ("Both parts of Crucible on this PC, Windows and WSL, are updated together."
+                 if sys.platform == "win32" else "")
+        question = screens.Question(
+            title=f"Update Crucible to {latest}?",
+            lines=("What's new:",) if changes else (),
+            bullets=tuple(changes[:6]),
+            yes="Update now", no="Not now",
+            after=tuple(x for x in (
+                "Crucible restarts by itself in about a minute. Apps using it wait meanwhile.",
+                where) if x),
         )
-        question = (f"Update Crucible to {latest} now? It installs the release and "
-                    f"restarts; anything an app sends meanwhile waits.\n\n{notes}")
 
         # Asked from the worker, never from the click: self.ask waits for the window's own
         # thread to answer, so asking on that thread hung the window ("not responding").
         def work() -> None:
             if not self.ask(question):
                 return
-            self.api.send("POST", "/v1/update/install")
+            try:
+                self.api.send("POST", "/v1/update/install")
+            except ApiError as exc:
+                self.ask(screens.Question(
+                    title=f"Crucible can't update to {latest} right now",
+                    lines=(update_refusal_words(exc),), yes="OK", no=""))
+                raise
             self.notices["update"] = (
                 f"Updating to {latest}. Crucible restarts when the install is done."
             )

@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **The Update now question is Crucible's own dialog**, in its light or dark theme: what's new in a few plain bullet points, that Crucible restarts by itself, and on a PC that Windows and WSL update together. No install commands or markdown. If Crucible is busy with a job, it says so instead of doing nothing.
+
 ## 3.3.2 — 2026-12-07
 
 - **ship.sh ends by naming the one next step**, `./scripts/release-update.sh --release X`, instead of the separate deploy, promote and app re-pin commands.
