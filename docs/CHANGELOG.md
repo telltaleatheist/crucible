@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.64 — 2026-12-07
+
 - **Voices, image models and music are climbed and inferred like chat models (CRU-32).** In the Measurements panel each kind has its own "Measure these" button, which says how long it takes and asks first; `crucible measure --climb --kind tts|image|audio` and `{"type": "measure-climb", "kind": ...}` do the same. The kind's installed models are ranked by what their manifests say they need. The climb starts at the largest that fits what is free and goes up while each fits with room to spare, or down while each does not, measuring each at its two sizes. Every model of the same kind that needs no more than the largest one that fit took is then marked fits (inferred), naming that model.
 
 ## 2.0.63 — 2026-12-07
