@@ -524,3 +524,14 @@ def test_sha256sums_must_list_every_other_asset_and_the_wheel_s_digest():
         promote_release.check_sums(names, names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: wrong)
     # a release cut before SHA256SUMS existed passes as before
     promote_release.check_sums(names[:2], names[0], WHEEL_DIGEST, '9.9.9', lambda v, n: b'')
+
+
+def test_allow_behind_waives_an_older_machine_but_one_must_run_the_release() -> None:
+    readings = {'pc': '1.2.2', 'mac': '1.2.3'}
+    problems, waived = promote_release.fleet_problems(
+        readings, ['pc', 'mac'], '1.2.3', set(), {'pc'})
+    assert problems == [] and waived == ['pc (runs 1.2.2; it updates itself)']
+    behind_everywhere = {'pc': '1.2.2', 'mac': '1.2.2'}
+    problems, _ = promote_release.fleet_problems(
+        behind_everywhere, ['pc', 'mac'], '1.2.3', set(), {'pc', 'mac'})
+    assert any('no machine runs 1.2.3' in p for p in problems)

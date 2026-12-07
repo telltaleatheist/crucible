@@ -220,12 +220,21 @@ def fleet_readings(output: str, fleet: list[str]) -> dict[str, str]:
 
 
 def fleet_problems(readings: dict[str, str], fleet: list[str], version: str,
-                   allowed: set[str]) -> tuple[list[str], list[str]]:
+                   allowed: set[str], behind: set[str] = frozenset()) -> tuple[list[str], list[str]]:
+    """What stops a promotion. A machine named in `behind` may run another release: it takes
+    this one from its own Update now button (CRU-38), which needs a promoted release newer than
+    it. At least one machine must run `version` itself, or nothing has proven it installs."""
     problems: list[str] = []
     waived: list[str] = []
+    if not any(readings.get(machine) == version for machine in fleet):
+        problems.append(f'no machine runs {version}; install it on one first with '
+                        f'./scripts/deploy.sh --release {version} --only <machine>')
     for machine in fleet:
         reading = readings.get(machine)
         if reading == version:
+            continue
+        if machine in behind and reading is not None and 'unreachable' not in reading:
+            waived.append(f'{machine} (runs {reading}; it updates itself)')
             continue
         if reading is None or 'unreachable' in reading:
             said = reading or 'deploy.sh could not ask it'
@@ -256,7 +265,7 @@ def run_deploy_read_only(only: list[str] | None,
 
 
 def check_fleet(version: str, allowed: set[str], fleet: list[str], *,
-                run=run_deploy_read_only) -> tuple[list[str], list[str]]:
+                run=run_deploy_read_only, behind: set[str] = frozenset()) -> tuple[list[str], list[str]]:
     done = run(None)
     asked = fleet
     if done.returncode != 0 and allowed:
@@ -267,7 +276,7 @@ def check_fleet(version: str, allowed: set[str], fleet: list[str], *,
         said = (done.stderr or done.stdout).strip().splitlines()
         return [f'./scripts/deploy.sh could not read the fleet: '
                 f'{said[-1] if said else f"it exited {done.returncode}"}'], []
-    return fleet_problems(fleet_readings(done.stdout, asked), fleet, version, allowed)
+    return fleet_problems(fleet_readings(done.stdout, asked), fleet, version, allowed, behind)
 
 
 def main() -> None:
@@ -280,6 +289,9 @@ def main() -> None:
     parser.add_argument('--confirmed-install-smoke', action='store_true')
     parser.add_argument('--allow-unreachable', action='append', default=[], metavar='MACHINE',
                         help='promote even though MACHINE cannot be asked what it runs')
+    parser.add_argument('--allow-behind', action='append', default=[], metavar='MACHINE',
+                        help='promote even though MACHINE runs an older release: it updates '
+                             'itself from the Update now button')
     parser.add_argument('--print-command', action='store_true',
                         help='print the command that promotes --tag, and nothing else')
     parser.add_argument('--write-asset-list', nargs='+', metavar='PATH',
@@ -308,10 +320,10 @@ def main() -> None:
         parser.error(f'--publish also needs --confirmed-install-smoke, your word that you '
                      f'installed {args.tag} and it worked: {promote_command(args.tag)}')
     fleet = fleet_of()
-    unknown = sorted(set(args.allow_unreachable) - set(fleet))
+    unknown = sorted((set(args.allow_unreachable) | set(args.allow_behind)) - set(fleet))
     if unknown:
-        parser.error(f'--allow-unreachable names {", ".join(unknown)}, which deploy.sh does not '
-                     f'know; the fleet is: {" ".join(fleet)}')
+        parser.error(f'--allow-unreachable/--allow-behind name {", ".join(unknown)}, which '
+                     f'deploy.sh does not know; the fleet is: {" ".join(fleet)}')
     metadata = json.loads(subprocess.check_output([
         'gh', 'release', 'view', args.tag, '--repo', REPO,
         '--json', 'tagName,isDraft,isPrerelease,assets',
@@ -327,11 +339,12 @@ def main() -> None:
     print('and the wheel matches the digest published beside it.')
 
     try:
-        problems, waived = check_fleet(VERSION, set(args.allow_unreachable), fleet)
+        problems, waived = check_fleet(VERSION, set(args.allow_unreachable), fleet,
+                                       behind=set(args.allow_behind))
     except ValueError as exc:
         problems, waived = [str(exc)], []
     for machine in waived:
-        print(f'{args.tag}: not checked, because --allow-unreachable: {machine}')
+        print(f'{args.tag}: not checked, waived: {machine}')
     if problems:
         listed = '\n'.join(f'  {problem}' for problem in problems)
         if args.publish:
