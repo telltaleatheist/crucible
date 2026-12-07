@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A cancelled measurement no longer leaves its voice, image or music model on the card (CRU-33).** A cancel or refusal after the model loaded, but before its job ran, now sends the kind's unload job. On owens-pc, a cancelled sigma run had left 17.5 GB resident and unclaimed.
+
 - **The Update now question is Crucible's own dialog**, in its light or dark theme: what's new in a few plain bullet points, that Crucible restarts by itself, and on a PC that Windows and WSL update together. No install commands or markdown. If Crucible is busy with a job, it says so instead of doing nothing.
 
 ## 3.3.2 — 2026-12-07

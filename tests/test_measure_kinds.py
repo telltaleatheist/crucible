@@ -502,3 +502,20 @@ def test_a_voice_row_goes_stale_when_its_engine_build_changes(
     rows = measurejobs.table(tmp_path, [("tts", "sigma", True)], "cuda-linux")
     assert rows[0]["stale"] is True
     assert "Crucible now places " + now in rows[0]["stale_reason"]
+
+
+def test_a_voice_cancelled_after_its_load_is_taken_off_the_card(tmp_path: Path) -> None:
+    door = FakeJobs(Fake())
+    loads: list[str] = []
+    original = door.job
+
+    def job(body: dict[str, Any]) -> JobRun:
+        loads.append(body["type"])
+        return original(body)
+
+    door.job = job  # type: ignore[method-assign]
+    with pytest.raises(measure.Cancelled):
+        measured(tmp_path, "tts", "sigma", door=door, fake=door.fake,
+                 cancelled=lambda: "load-voice" in loads)
+    assert loads == ["load-voice", "unload-voice"]
+    assert door.bodies[-1] == {"type": "unload-voice", "model": "sigma", "params": {}}
