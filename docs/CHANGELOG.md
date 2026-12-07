@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.8.2 — 2026-12-07
+
 - **The apps catalog lists Foundry**, so Foundry's own Update now button can find its releases. The catalog is the shared list at owenmorgan.com that Crucible, BookForge, Briefcase, Content Studio and Foundry all read.
 
 ## 3.8.0 — 2026-12-07
