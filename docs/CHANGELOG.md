@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **ship.sh ends by naming the one next step**, `./scripts/release-update.sh --release X`, instead of the separate deploy, promote and app re-pin commands.
+
 ## 3.3.1 — 2026-12-07
 
 - **Update now no longer freezes the window.** Clicking it hung the Crucible window ("not responding") before its question appeared; the question now comes up and the update starts on Yes.

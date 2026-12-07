@@ -162,13 +162,7 @@ EOF
 fi
 
 echo
-echo "ship: v$version is cut, built and downloadable."
-if [ "$do_deploy" != "1" ]; then
-  echo "ship: put it on the machines:"
-  echo "  ./scripts/deploy.sh --release $version"
-fi
-echo "ship: then promote it — this is the step that makes releases/latest serve $version,"
-echo "ship: and the flag attests that you installed it, so only you can pass it:"
-echo "  $(python scripts/promote_release.py --tag "v$version" --print-command)"
-echo "ship: and repin the apps:"
-echo "  node tools/adopt-crucible-release.mjs $version     # in bookforge, and in foundry"
+echo "ship: v$version is cut, built and downloadable, as a prerelease no updater takes yet."
+echo "ship: install it here, promote it, and let the other machines offer Update now:"
+echo "  ./scripts/release-update.sh --release $version"
+echo "ship: apps that use Crucible need nothing: they talk to whatever server runs."
