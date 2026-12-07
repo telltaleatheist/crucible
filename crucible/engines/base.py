@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import hosttools, procgroup
+from .. import hosttools, memorycap, procgroup
 from ..enginespec import flag_value
 from ..errors import EngineError, JobCancelled
 from ..logtail import led_by_first_error, tail_of_last_run
@@ -192,6 +192,8 @@ class SubprocessEngine:
         self._port: int | None = None
         self._served_name: str | None = None
         self._phase_seen: tuple[str, float] | None = None
+        # The hard memory cap a measuring run put this engine under (crucible/memorycap.py).
+        self._cap: Any = None
 
     @classmethod
     def load_args(
@@ -366,6 +368,11 @@ class SubprocessEngine:
         except procgroup.ProcessGroupError as exc:
             self._close_log()
             raise EngineError(str(exc)) from exc
+        linux_cap = None
+        try:
+            command, linux_cap = memorycap.before_spawn(self.name, command)
+        except (memorycap.CapError, OSError) as exc:
+            self._log_line(f"=== no hard memory cap: {exc}")
         try:
             self._process = subprocess.Popen(
                 command,
@@ -376,6 +383,12 @@ class SubprocessEngine:
         except OSError as exc:
             self._close_log()
             raise EngineError(f"could not spawn {command[0]}: {exc}") from exc
+        try:
+            self._cap = memorycap.after_spawn(self._process.pid, linux_cap)
+        except (memorycap.CapError, OSError) as exc:
+            self._log_line(f"=== no hard memory cap: {exc}")
+        if self._cap is not None:
+            self._log_line(f"=== hard memory cap {self._cap.limit_bytes} B")
         self._port = port
         self._served_name = served_name
         try:
@@ -491,6 +504,9 @@ class SubprocessEngine:
         self._process = None
         self._port = None
         self._served_name = None
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
 
     def log_tail(self, lines: int = LOG_TAIL_LINES) -> str:
         return tail_of_last_run(self._log_path, lines)
@@ -502,6 +518,11 @@ class SubprocessEngine:
             self._log_path,
             f"Last {LOG_TAIL_LINES} lines of {self._log_path}:\n" + self.log_tail(),
         )
+
+    def _log_line(self, text: str) -> None:
+        if self._log_handle is not None:
+            self._log_handle.write((text + "\n").encode("utf-8"))
+            self._log_handle.flush()
 
     def _close_log(self) -> None:
         if self._log_handle is not None:

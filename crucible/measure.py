@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
-from . import accelerator, enginebuild, footprints, procgroup, procmemory
+from . import accelerator, enginebuild, footprints, memorycap, procgroup, procmemory
 from .backend import CUDA_LINUX, LLAMA_WINDOWS
 from .errors import ApiError, CrucibleError
 from .memorybudget import GIB, MIB, gib_text
@@ -887,6 +887,14 @@ def prompt_text() -> str:
     return PROMPT_PARAGRAPH * PROMPT_REPEATS + "\n\n" + PROMPT_QUESTION
 
 
+def _hard_cap(machine: Machine, guards: Guards) -> int | None:
+    try:
+        total = machine.host_memory()[1]
+    except accelerator.ProbeError:
+        return None
+    return memorycap.hard_cap_for(guards.cap_bytes, total)
+
+
 def _cache_reads(machine: Machine, say: Callable[[str], None]) -> tuple[int | None, int | None]:
     """(cache, mapped) for the model's processes now; a read that fails is said and left
     out, never taken as zero."""
@@ -1173,6 +1181,7 @@ def run(
         keep_run=False,
     )
     guard = Guard(machine, guards, say, guard_interval_s)
+    hard_cap = _hard_cap(machine, guards)
     loaded = False
     engine_kv: tuple[int, int] | None = None
     reply: dict[str, Any] = {}
@@ -1186,7 +1195,10 @@ def run(
         watch.start()
         guard.start()
         loaded = True
-        _bounded(lambda: door.load(plan.model, plan.form, plan.context), guard)
+        # The engine starts under a hard cap above the watchdog's (crucible/memorycap.py):
+        # the watchdog's SIGTERM comes first, the kernel only stops what it could not.
+        with memorycap.Armed(hard_cap):
+            _bounded(lambda: door.load(plan.model, plan.form, plan.context), guard)
         _raise_if(cancelled)
         if engine == "vllm":
             engine_kv = kv_from_log(machine.engine_log())

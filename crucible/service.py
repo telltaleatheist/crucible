@@ -281,6 +281,11 @@ def systemd_unit_text(
         + "Restart=always\n"
         f"RestartSec={RESTART_SECONDS}\n"
         + "OOMPolicy=continue\n"
+        # `Delegate=yes` (CRU-26): the service's own cgroup is handed to the user it runs
+        # as, so a measuring run can start its engine under a hard memory.max without root,
+        # a user bus or linger (crucible/memorycap.py). Set here, where the WSL setup and
+        # every upgrade write the unit with root; nothing else changes until a capped run.
+        + "Delegate=yes\n"
         + (f"User={_one_line('run_as', run_as)}\n" if run_as else "")
         + "\n"
         + "[Install]\n"

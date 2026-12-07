@@ -87,6 +87,7 @@ Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 Restart=always
 RestartSec=2
 OOMPolicy=continue
+Delegate=yes
 
 [Install]
 WantedBy=default.target

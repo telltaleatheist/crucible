@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from crucible import memorycap
+
+# CRU-26: a hard memory cap for a measuring run's engine, above the watchdog's.
+
+GIB = 1024**3
+
+
+def _service(tmp_path: Path, controllers: str = "memory pids") -> Path:
+    service = tmp_path / "system.slice" / "crucible.service"
+    service.mkdir(parents=True)
+    (service / "cgroup.controllers").write_text(controllers + "\n")
+    (service / "cgroup.subtree_control").write_text("\n")
+    (service / "cgroup.procs").write_text("")
+    return service
+
+
+def test_a_delegated_service_cgroup_is_found_from_its_own_or_its_leaf(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    assert memorycap.service_cgroup(tmp_path, "/system.slice/crucible.service") == service
+    (service / "server").mkdir()
+    assert memorycap.service_cgroup(tmp_path, "/system.slice/crucible.service/server") == service
+
+
+def test_no_memory_controller_or_no_cgroup_means_no_cap(tmp_path: Path) -> None:
+    _service(tmp_path, controllers="pids")
+    assert memorycap.service_cgroup(tmp_path, "/system.slice/crucible.service") is None
+    assert memorycap.service_cgroup(tmp_path, "/nowhere") is None
+
+
+def test_the_engine_gets_its_own_capped_child_with_no_swap(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    cap = memorycap.linux_cap("llama-server", 14 * GIB, tmp_path,
+                              "/system.slice/crucible.service")
+    assert cap is not None
+    assert (service / "server").is_dir()
+    assert (service / "cgroup.subtree_control").read_text() == "+memory"
+    assert (cap.directory / "memory.max").read_text() == str(14 * GIB)
+    assert cap.directory.name == "engine-llama-server"
+    command = cap.command(["llama-server", "-m", "x.gguf"])
+    assert command[:3] == ["/bin/sh", "-c", 'echo $$ > "$0/cgroup.procs" && exec "$@"']
+    assert command[3] == str(cap.directory) and command[4:] == ["llama-server", "-m", "x.gguf"]
+    cap.release()  # a real cgroup directory goes; this fake one keeps its files, and stays
+
+
+def test_the_hard_cap_sits_above_the_watchdog_s_and_under_the_total() -> None:
+    assert memorycap.hard_cap_for(12 * GIB, 17 * GIB) == 13 * GIB
+    assert memorycap.hard_cap_for(16.5 * GIB, 17 * GIB) == 17 * GIB  # type: ignore[arg-type]
+    assert memorycap.hard_cap_for(None, 17 * GIB) is None
+
+
+def test_nothing_is_capped_unless_a_measuring_run_armed_it() -> None:
+    assert memorycap.armed() is None
+    assert memorycap.before_spawn("x", ["a"]) == (["a"], None)
+    with memorycap.Armed(5 * GIB):
+        assert memorycap.armed() == 5 * GIB
+    assert memorycap.armed() is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a Job Object is Windows'")
+def test_a_job_object_refuses_an_allocation_past_its_limit() -> None:
+    script = "b = bytearray({size}); print('held')"
+    small = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1); "
+                              + script.format(size=100 * 1024 * 1024)])
+    cap = memorycap.windows_cap(small.pid, 300 * 1024 * 1024)
+    assert small.wait(30) == 0
+    cap.release()
+    big = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1); "
+                            + script.format(size=600 * 1024 * 1024)])
+    cap = memorycap.windows_cap(big.pid, 300 * 1024 * 1024)
+    assert big.wait(30) != 0
+    cap.release()

@@ -1,0 +1,350 @@
+"""A hard memory cap for a measuring run's engine (CRU-26): a cgroup v2 `memory.max` on Linux
+(WSL included), a Job Object memory limit on Windows.
+
+Owen, 2026-12-06: "installing wsl requires admin access anyway, right? if the user cant
+install wsl because they dont have admin access then theyll have to use it on windows and well
+have to find a more careful way about doing it".
+
+Linux. The server is a systemd service, and its unit says `Delegate=yes` (crucible/service.py),
+so systemd hands the service's own cgroup to the user it runs as: no root, no user bus and no
+linger are needed at run time. That is set up by `crucible service install`, which the WSL
+setup and every upgrade already run with root. The first capped run reorganizes the service's
+cgroup once, as cgroup v2 requires before a child cgroup can have a memory limit: everything
+in it moves to a `server` leaf, and the memory controller is turned on for its children. The
+capped engine is started inside its own child (`engine-<name>`), joining it before it execs,
+so every page it allocates is charged there. Where the cgroup is not delegated (an install from
+before this, a system without systemd), nothing is capped and the watchdog is the only guard,
+as before.
+
+Windows. The engine is put in a Job Object with JOB_OBJECT_LIMIT_JOB_MEMORY as soon as it is
+spawned; the processes it starts are in the job with it. It needs no admin. The system refuses
+an allocation past the limit, so the engine fails its load instead of being killed.
+
+The cap sits ABOVE the watchdog's (crucible/measure.py default_guards), so the watchdog's
+SIGTERM comes first and the kernel's kill only stops what the watchdog could not. A cgroup's
+out-of-memory kill is a SIGKILL, and a SIGKILL of a CUDA process under WSL has not yet been
+shown not to wedge the VM: until it has, the cap is the second layer, never the first.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .memorybudget import GIB
+
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+SERVER_LEAF = "server"
+ENGINE_PREFIX = "engine-"
+
+# How far above the watchdog's cap the hard cap sits: room for the watchdog to read the
+# engine over its cap, send SIGTERM and see it end (reads every 250 ms).
+ABOVE_WATCHDOG_BYTES = 1 * GIB
+
+_ARMED: "int | None" = None
+_LOCK = threading.Lock()
+
+
+class CapError(Exception):
+    ...
+
+
+def arm(limit_bytes: int | None) -> None:
+    """The next engine this process starts runs under `limit_bytes` (None: no cap). A
+    measuring run arms it before its load and disarms it after (`armed`)."""
+    global _ARMED
+    with _LOCK:
+        _ARMED = limit_bytes
+
+
+def armed() -> int | None:
+    with _LOCK:
+        return _ARMED
+
+
+class Armed:
+    """`with Armed(limit):` around a measuring run's load."""
+
+    def __init__(self, limit_bytes: int | None) -> None:
+        self._limit = limit_bytes
+
+    def __enter__(self) -> "Armed":
+        arm(self._limit)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        arm(None)
+
+
+def hard_cap_for(watchdog_cap_bytes: int | None, host_total_bytes: int) -> int | None:
+    """The hard cap that goes with a watchdog cap: above it, below the machine's total."""
+    if watchdog_cap_bytes is None:
+        return None
+    return min(watchdog_cap_bytes + ABOVE_WATCHDOG_BYTES, host_total_bytes)
+
+
+# ---- Linux: cgroup v2, delegated to the service -----------------------------------------------
+
+
+def own_cgroup(proc_self: Path = Path("/proc/self/cgroup")) -> str | None:
+    """This process's cgroup v2 path ("/system.slice/crucible.service"), or None."""
+    try:
+        text = proc_self.read_text(encoding="ascii")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            return line[3:].strip() or None
+    return None
+
+
+def service_cgroup(root: Path = CGROUP_ROOT, own: str | None = None) -> Path | None:
+    """The service's own cgroup directory when it is delegated to this user with the memory
+    controller available, else None. A process already moved into the `server` leaf names the
+    service's cgroup through its parent."""
+    path = own if own is not None else own_cgroup()
+    if path is None:
+        return None
+    directory = root / path.lstrip("/")
+    if directory.name == SERVER_LEAF:
+        directory = directory.parent
+    try:
+        controllers = (directory / "cgroup.controllers").read_text(encoding="ascii").split()
+    except OSError:
+        return None
+    if "memory" not in controllers:
+        return None
+    if not os.access(directory / "cgroup.procs", os.W_OK) or not os.access(
+        directory / "cgroup.subtree_control", os.W_OK
+    ):
+        return None
+    return directory
+
+
+def _write(path: Path, text: str) -> None:
+    with open(path, "w", encoding="ascii") as handle:
+        handle.write(text)
+
+
+def prepare(service: Path) -> None:
+    """Make `service` able to hold a capped child: everything in it moves to the `server`
+    leaf (cgroup v2's no-internal-processes rule), then the memory controller is turned on for
+    its children. Done once; a second call finds it done."""
+    enabled = (service / "cgroup.subtree_control").read_text(encoding="ascii").split()
+    if "memory" in enabled:
+        return
+    leaf = service / SERVER_LEAF
+    leaf.mkdir(exist_ok=True)
+    for _ in range(5):
+        pids = (service / "cgroup.procs").read_text(encoding="ascii").split()
+        if not pids:
+            break
+        for pid in pids:
+            try:
+                _write(leaf / "cgroup.procs", pid)
+            except ProcessLookupError:
+                continue
+            except OSError as exc:
+                if exc.errno == 3:  # ESRCH: it ended between the read and the move
+                    continue
+                raise CapError(f"could not move pid {pid} into {leaf}: {exc}") from None
+    _write(service / "cgroup.subtree_control", "+memory")
+
+
+@dataclass
+class LinuxCap:
+    directory: Path
+    limit_bytes: int
+
+    def command(self, command: list[str]) -> list[str]:
+        """`command` started inside this cgroup: a shell joins it, then execs the engine in
+        its place (same pid), so nothing is allocated before it is in."""
+        return [
+            "/bin/sh", "-c", 'echo $$ > "$0/cgroup.procs" && exec "$@"',
+            str(self.directory), *command,
+        ]
+
+    def peak_bytes(self) -> int | None:
+        try:
+            return int((self.directory / "memory.peak").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return None
+
+    def oom_kills(self) -> int | None:
+        try:
+            for line in (self.directory / "memory.events").read_text(encoding="ascii").splitlines():
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value)
+        except (OSError, ValueError):
+            return None
+        return None
+
+    def release(self) -> None:
+        """Remove the cgroup once its engine has ended; one still holding a process is left
+        (an engine still ending; the next capped start reuses or replaces it)."""
+        try:
+            self.directory.rmdir()
+        except OSError:
+            pass
+
+
+def linux_cap(name: str, limit_bytes: int, root: Path = CGROUP_ROOT,
+              own: str | None = None) -> LinuxCap | None:
+    """A cgroup under the service for one engine, limited to `limit_bytes` with no swap, or
+    None where the service's cgroup is not delegated."""
+    service = service_cgroup(root, own)
+    if service is None:
+        return None
+    prepare(service)
+    directory = service / f"{ENGINE_PREFIX}{name}"
+    directory.mkdir(exist_ok=True)
+    _write(directory / "memory.max", str(int(limit_bytes)))
+    if (directory / "memory.swap.max").exists():
+        # Over the cap the engine is stopped, not paged: paging is what the guards exist to
+        # prevent (CRU-21).
+        _write(directory / "memory.swap.max", "0")
+    return LinuxCap(directory, int(limit_bytes))
+
+
+# ---- Windows: a Job Object ---------------------------------------------------------------------
+
+
+JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+PROCESS_SET_QUOTA = 0x0100
+PROCESS_TERMINATE = 0x0001
+
+
+class _IoCounters(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ulonglong) for name in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+    )]
+
+
+class _BasicLimit(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _ExtendedLimit(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _BasicLimit),
+        ("IoInfo", _IoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+@dataclass
+class WindowsCap:
+    handle: int
+    limit_bytes: int
+
+    def peak_bytes(self) -> int | None:
+        info = _ExtendedLimit()
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.QueryInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        if not kernel32.QueryInformationJobObject(
+            ctypes.c_void_p(self.handle), JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info), ctypes.sizeof(info), None,
+        ):
+            return None
+        return int(info.PeakJobMemoryUsed)
+
+    def oom_kills(self) -> int | None:
+        return None
+
+    def command(self, command: list[str]) -> list[str]:
+        return command
+
+    def release(self) -> None:
+        """Close the job's handle. The job has no kill-on-close: closing it never ends a
+        process, it only lets the job go once its processes have."""
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(ctypes.c_void_p(self.handle))
+
+
+def windows_cap(pid: int, limit_bytes: int) -> WindowsCap:
+    """Put process `pid` (and what it starts from now on) in a new Job Object whose committed
+    memory may not pass `limit_bytes`."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.SetInformationJobObject.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+    ]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise CapError(f"CreateJobObject failed with error {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+    info = _ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY
+    info.JobMemoryLimit = int(limit_bytes)
+    if not kernel32.SetInformationJobObject(
+        job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, ctypes.byref(info), ctypes.sizeof(info)
+    ):
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        kernel32.CloseHandle(job)
+        raise CapError(f"SetInformationJobObject failed with error {error}")
+    process = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, int(pid))
+    if not process:
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        kernel32.CloseHandle(job)
+        raise CapError(f"OpenProcess({pid}) failed with error {error}")
+    try:
+        if not kernel32.AssignProcessToJobObject(job, process):
+            error = ctypes.get_last_error()  # type: ignore[attr-defined]
+            kernel32.CloseHandle(job)
+            raise CapError(f"AssignProcessToJobObject({pid}) failed with error {error}")
+    finally:
+        kernel32.CloseHandle(process)
+    return WindowsCap(int(job), int(limit_bytes))
+
+
+# ---- one door for an engine's start ------------------------------------------------------------
+
+
+def before_spawn(name: str, command: list[str]) -> "tuple[list[str], LinuxCap | None]":
+    """The command to spawn under the armed cap, and the cap (Linux); the command unchanged
+    where nothing is armed, on Windows (capped after the spawn) or where it cannot be capped."""
+    limit = armed()
+    if limit is None or sys.platform in ("win32", "darwin"):
+        return command, None
+    cap = linux_cap(name, limit)
+    if cap is None:
+        return command, None
+    return cap.command(command), cap
+
+
+def after_spawn(pid: int, linux: "LinuxCap | None") -> "LinuxCap | WindowsCap | None":
+    """The cap that holds the spawned engine: the Linux one already does; on Windows the
+    engine is put in its Job Object now."""
+    if linux is not None:
+        return linux
+    limit = armed()
+    if limit is None or sys.platform != "win32":
+        return None
+    return windows_cap(pid, limit)
