@@ -150,6 +150,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `GET /v1/tts/stream/{session_id}/events` | The session's SSE stream, audio included. |
 | `GET /v1/update` | Whether a newer Crucible release is out for this machine: `current`, `latest`, `available`, `notes` (each newer release's `version`, `notes` and `page`, newest first), `checked_at`, `error` (why the last check failed, kept until one succeeds) and `checkout` (a server running from a git checkout offers no update). |
 | `POST /v1/update/check` | Check for a newer Crucible now (the operator page's "Check for updates") and answer as GET /v1/update does. |
+| `POST /v1/update/install` | Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. |
 | `POST /v1/uploads` | Store one file (multipart field `file`) for a later job. |
 | `GET /v1/voices` | Every voice this build has a manifest for, and where it stands here. |
 | `POST /v1/voices/updates` | Look up, on the Hub, the tag every voice here follows, and say which ones a pull would move. |
@@ -1723,6 +1724,14 @@ Check for a newer Crucible now (the operator page's "Check for updates") and ans
 *Door:* token + `X-Crucible-Api: 1`
 
 *Answers:* `200`
+
+### `POST /v1/update/install`
+
+Update this machine to the newest release (CRU-38: the "Update now" button), if nothing is working. The updating hold is taken first, so nothing is admitted while it starts; a working server lets it go and refuses `409 server_working`, naming the work. The release's own installer is downloaded, checked against the release's SHA256SUMS, and started detached: on a PC the Windows install, which also updates WSL; on a Mac install.sh. Both restart Crucible through its service. Answers `202`; GET /v1/update's `install` follows it (`starting`, `started`, `finished`, `failed` with why), and the server that comes back says its new `current`. Refused `409 no_update` when no newer release is known, `409 update_refused` when the download does not check out.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `202`
 
 ## Job types
 

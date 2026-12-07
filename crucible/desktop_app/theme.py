@@ -88,3 +88,25 @@ def current(platform: str = sys.platform, env: dict | None = None) -> Palette:
     if wanted in ("light", "dark"):
         return DARK if wanted == "dark" else LIGHT
     return DARK if os_is_dark(platform) else LIGHT
+
+
+# The Update now button's pulse (CRU-38), at the MW3 launcher's speed: mw3-re
+# src/frontend/sdl/launcher_ui.cpp `update_pulse` and `update_pulse_rgb`, a 2 s sine driven by
+# the clock (not the frame count), mixing linearly from a low colour to a high one. The
+# launcher runs amber; Crucible runs its own ember, from about 65 % of it up to it (Owen,
+# 2026-12-07: "it should pulse a color. orange maybe, since thats the theme color").
+PULSE_PERIOD_MS = 2000
+PULSE_LOW = 0.65
+
+
+def pulse_level(ms: int) -> float:
+    import math
+
+    return 0.5 - 0.5 * math.cos(2 * math.pi * (ms % PULSE_PERIOD_MS) / PULSE_PERIOD_MS)
+
+
+def pulse_colour(high: str, level: float, low_fraction: float = PULSE_LOW) -> str:
+    """`high` (#rrggbb) at `level` of the pulse: low_fraction of it at 0, all of it at 1."""
+    red, green, blue = (int(high[index:index + 2], 16) for index in (1, 3, 5))
+    scale = low_fraction + (1 - low_fraction) * level
+    return "#{:02x}{:02x}{:02x}".format(*(round(part * scale) for part in (red, green, blue)))

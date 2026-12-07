@@ -34,6 +34,9 @@ DEFAULT_CATALOGS = (
 CHECK_EVERY_S = 6 * 3600
 RETRY_S = 15 * 60
 STATE_DIR = "update"
+# How long "Update now" holds the server against new work while the install starts; the
+# restart ends it, a failure ends it at once (GET /v1/update).
+HOLD_S = 900
 OFF_ENV = "CRUCIBLE_UPDATE_CHECK"  # "off": no check at all (a machine with no network)
 
 
@@ -103,7 +106,9 @@ class SelfUpdate:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
-            return dict(self.state)
+            found = dict(self.state)
+        found["install"] = install_status(self.state_dir)
+        return found
 
     def check_now(self) -> dict[str, Any]:
         """Ask now. A failure leaves the last answer and says why in `error`."""
@@ -157,3 +162,79 @@ class SelfUpdate:
 
 
 __all__ = ["SelfUpdate", "catalogs", "from_checkout", "platform_key"]
+
+
+# ---- "Update now" (CRU-38) -------------------------------------------------------------------
+
+INSTALL_OUTPUT = "install-output.log"
+TAIL_LINES = 15
+
+
+class NothingToInstall(Exception):
+    """There is no newer release to install, or no file of it for this machine."""
+
+
+def _wslpath(path: Path) -> str:
+    import subprocess
+
+    done = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, timeout=10)
+    if done.returncode != 0:
+        raise updatekit.UpdateRefused(f"cannot name {path} for Windows: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def installer_command(state_dir: Path, version: str, file: Path, *,
+                      wsl: bool | None = None, winpath: Callable[[Path], str] = _wslpath) -> list[str]:
+    """How this machine installs `file` (the release's own installer):
+    - a PC (this server in WSL): the Windows host's install.ps1, which updates the host and
+      then WSL, started as a hidden Windows process so it is outside the service it restarts
+      (a process in crucible.service's cgroup would be stopped with it); its output goes to
+      install-output.log beside the update log;
+    - a Mac (and Linux): install.sh, run by updatekit's detached runner, in a session of its
+      own so the service manager's restart does not take it."""
+    if wsl if wsl is not None else in_wsl():
+        script, log = winpath(file), winpath(state_dir / INSTALL_OUTPUT)
+        quoted = [f"'{part}'" for part in (
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Release", version)]
+        return [
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList "
+            f"@({','.join(quoted)}) -RedirectStandardOutput '{log}' "
+            f"-RedirectStandardError '{log}.err'",
+        ]
+    return ["sh", str(file), "--release", version]
+
+
+def _tail(path: Path) -> str:
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return "\n".join(lines[-TAIL_LINES:])
+
+
+def install_status(state_dir: Path) -> dict[str, Any] | None:
+    """The last update's progress: updatekit's log entry, and on a PC the end of the Windows
+    installer's own output (where a failure's reason is)."""
+    entries = updatekit.install.read_log(state_dir)
+    if not entries:
+        return None
+    last = dict(entries[-1])
+    installer = _tail(state_dir / INSTALL_OUTPUT) + _tail(state_dir / f"{INSTALL_OUTPUT}.err")
+    if installer:
+        last["installer_output"] = installer
+    return last
+
+
+def start_install(updater_state: "SelfUpdate") -> dict[str, Any]:
+    """Start the newest release's install, detached (the caller holds the updating hold)."""
+    found = updater_state.found
+    if found is None or not found.available:
+        raise NothingToInstall("no newer release is known; check for updates first")
+    state_dir = updater_state.state_dir
+
+    def command(release: updatekit.Release, file: Path) -> list[str]:
+        return installer_command(state_dir, release.version, file)
+
+    hooks = updatekit.Hooks(installer_command=command)
+    return updatekit.Updater(state_dir, hooks).install(found)

@@ -846,6 +846,7 @@ EXCLUDED: dict[str, str] = {
     "POST /v1/server/updating": "scripts/deploy.sh takes the update hold before it installs",
     "DELETE /v1/server/updating": "scripts/deploy.sh releases the update hold after a failed install",
     "POST /v1/update/check": "the operator page's Check for updates; `api update` reads the state",
+    "POST /v1/update/install": "the Update now button (operator page, desktop sidebar); a person clicks",
     "GET /v1/docs": "the reference itself, for an app or an agent; `/docs` serves the page",
     "POST /v1/openai/embeddings": "OpenAI's shape of POST /v1/embed; `api embed` sends the native route",
     "POST /openai/v1/embeddings": "OpenAI's shape of POST /v1/embed; `api embed` sends the native route",

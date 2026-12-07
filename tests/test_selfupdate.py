@@ -88,3 +88,74 @@ def test_the_server_answers_get_update(make_client: Any, auth: dict[str, str]) -
         answer = client.get("/v1/update", headers=auth)
         assert answer.status_code == 200, answer.text
         assert answer.json()["checkout"] is True  # the tests run from the checkout
+
+
+# ---- "Update now" (CRU-38) -------------------------------------------------------------------
+
+
+def test_a_pc_runs_the_windows_install_hidden_outside_the_service(tmp_path: Path) -> None:
+    command = selfupdate.installer_command(
+        tmp_path, "2.0.78", tmp_path / "install.ps1", wsl=True,
+        winpath=lambda path: r"\\wsl.localhost\Ubuntu" + str(path).replace("/", "\\"),
+    )
+    assert command[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    assert "Start-Process -WindowStyle Hidden" in command[4]
+    assert "'-Release','2.0.78'" in command[4] and "install-output.log" in command[4]
+
+
+def test_a_mac_runs_install_sh_for_the_release(tmp_path: Path) -> None:
+    assert selfupdate.installer_command(tmp_path, "2.0.78", tmp_path / "install.sh", wsl=False) == [
+        "sh", str(tmp_path / "install.sh"), "--release", "2.0.78"]
+
+
+def test_nothing_installs_without_a_newer_release(tmp_path: Path) -> None:
+    updater = _updater(tmp_path, "2.0.77", [_release("v2.0.77")])
+    updater.check_now()
+    with pytest.raises(selfupdate.NothingToInstall):
+        selfupdate.start_install(updater)
+
+
+def test_the_install_s_progress_and_the_installer_s_output_are_read_back(tmp_path: Path) -> None:
+    state = tmp_path / selfupdate.STATE_DIR
+    updatekit.install.append_log(state, "failed", release="v2.0.78", why="exited 1")
+    (state / selfupdate.INSTALL_OUTPUT).write_text("step 1\nstep_failed: no disk\n")
+    found = selfupdate.install_status(state)
+    assert found["event"] == "failed" and "no disk" in found["installer_output"]
+
+
+def test_update_now_on_a_checkout_is_refused_by_name(make_client: Any, auth: dict[str, str]) -> None:
+    with make_client() as client:
+        answer = client.post("/v1/update/install", headers=auth)
+        assert answer.status_code == 409 and answer.json()["error"]["code"] == "no_update"
+
+
+def test_the_pulse_is_a_two_second_sine_between_dark_ember_and_ember() -> None:
+    from crucible.desktop_app import theme
+
+    assert theme.pulse_level(0) == pytest.approx(0.0)
+    assert theme.pulse_level(1000) == pytest.approx(1.0)
+    assert theme.pulse_level(2000) == pytest.approx(0.0)
+    assert theme.pulse_colour("#d66a30", 1.0) == "#d66a30"
+    assert theme.pulse_colour("#d66a30", 0.0) == "#8b451f"
+
+
+def test_the_desktop_offers_the_update_and_asks_before_sending(tmp_path: Path) -> None:
+    from crucible.desktop_app.controller import Controller
+
+    sent: list[tuple[str, str]] = []
+
+    class Api:
+        def send(self, method: str, path: str, body: Any = None) -> Any:
+            sent.append((method, path))
+
+    asked: list[str] = []
+    controller = Controller(Api(), None, lambda question: asked.append(question) or True,
+                            run=lambda work: work(), choose=lambda *a: None)
+    controller.docs["update"] = {"available": True, "latest": "2.0.78", "checkout": False,
+                                 "notes": [{"version": "2.0.78", "notes": "Faster loads."}]}
+    assert controller.update_available() == "2.0.78"
+    controller.update_now()
+    assert "Update Crucible to 2.0.78" in asked[0] and "Faster loads." in asked[0]
+    assert sent == [("POST", "/v1/update/install")]
+    controller.docs["update"] = {"available": False}
+    assert controller.update_available() is None

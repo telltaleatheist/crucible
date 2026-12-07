@@ -4,6 +4,7 @@ import contextlib
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox
@@ -20,6 +21,10 @@ from .page import Page
 from .widgets import ScrollArea, Style
 
 POLL_MS = 120
+# The Update now button recolours every PULSE_MS while it shows, and checks every
+# PULSE_IDLE_MS while the window is hidden (CRU-38).
+PULSE_MS = 33
+PULSE_IDLE_MS = 1000
 REFRESH_MS = 2000
 THEME_MS = 4000
 SIDEBAR_WIDTH = 200
@@ -203,6 +208,37 @@ class App:
             side="left", padx=(s.px(10), 0))
         for key, title in views.SCREENS:
             self.nav_item(key, title)
+        self.update_button()
+
+    # ---- "Update now" (CRU-38): shown only when a newer release can be installed --------------
+
+    def update_button(self) -> None:
+        latest = self.c.update_available()
+        self.update_shown = latest
+        self.update_label = None
+        if latest is None:
+            return
+        p, s = self.palette, self.style
+        label = tk.Label(self.sidebar, text=f"Update to {latest}", font=s.font("nav"),
+                         anchor="w", cursor="hand2", fg="#ffffff", bg=p.ember,
+                         padx=s.px(12), pady=s.px(7))
+        label.pack(fill="x", side="bottom", padx=s.px(10), pady=(0, s.px(14)))
+        label.bind("<Button-1>", lambda _e: self.c.update_now())
+        self.update_label = label
+        self.pulse()
+
+    def pulse(self) -> None:
+        """Recolour the button from the clock every PULSE_MS; stop when it is gone or the
+        window is hidden (it resumes when the window shows again, through draw_sidebar)."""
+        label = getattr(self, "update_label", None)
+        if label is None or not label.winfo_exists():
+            return
+        if self.root.state() == "withdrawn":
+            self.root.after(PULSE_IDLE_MS, self.pulse)
+            return
+        level = theme.pulse_level(int(time.monotonic() * 1000))
+        label.configure(bg=theme.pulse_colour(self.palette.ember, level))
+        self.root.after(PULSE_MS, self.pulse)
 
     def nav_item(self, key: str, title: str) -> None:
         p, s = self.palette, self.style
@@ -251,6 +287,8 @@ class App:
         self.scroll.restore(top)
 
     def poll(self) -> None:
+        if self.c.update_available() != getattr(self, "update_shown", None):
+            self.draw_sidebar()
         self.asker.answer_pending(self.root)
         while not self.heard.empty():
             self.hear(self.heard.get_nowait())

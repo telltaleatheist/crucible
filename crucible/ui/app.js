@@ -40,6 +40,7 @@
     measurements: null,
     update: null,
     updateChecking: false,
+    updateStarting: false,
     climbMargin: 10,
     voiceEdit: null,
     voiceAdd: { id: '', repo: '', revision: '' },
@@ -572,6 +573,59 @@
   }
 
   // CRU-37: whether a newer Crucible is out. Nothing installs by itself; CRU-38's button does.
+  // CRU-38: "Update now". The server takes its updating hold, starts the release's own
+  // installer detached and restarts through its service; the page waits for it to answer
+  // with the new version. Nothing updates without this click.
+  async function updateNow() {
+    var found = state.update;
+    if (!found || !found.available) {
+      return;
+    }
+    var notes = (found.notes || []).map(function (note) {
+      return 'Crucible ' + note.version + '\n' + (note.notes || '').slice(0, 600);
+    }).join('\n\n');
+    if (!window.confirm(
+      'Update Crucible to ' + found.latest + ' now? It installs the release and restarts; ' +
+      'anything an app sends meanwhile waits.\n\n' + notes
+    )) {
+      return;
+    }
+    state.updateStarting = true;
+    render();
+    try {
+      await call('/v1/update/install', { method: 'POST' });
+    } catch (refusal) {
+      state.updateStarting = false;
+      setRefusal('setup', refusal);
+      render();
+      return;
+    }
+    waitForNewVersion(found.latest);
+  }
+
+  function waitForNewVersion(wanted) {
+    var started = Date.now();
+    var poll = window.setInterval(async function () {
+      try {
+        state.update = await call('/v1/update');
+      } catch (gone) {
+        render();
+        return; // restarting: keep asking
+      }
+      var install = state.update.install || {};
+      var done = state.update.current === wanted;
+      if (done || install.event === 'failed' || Date.now() - started > 25 * 60 * 1000) {
+        window.clearInterval(poll);
+        state.updateStarting = false;
+        if (done) {
+          refreshAll();
+          return;
+        }
+      }
+      render();
+    }, 3000);
+  }
+
   async function checkForUpdates() {
     state.updateChecking = true;
     render();
@@ -608,11 +662,39 @@
     } else {
       words = 'not checked yet';
     }
+    var install = found.install || null;
+    var button = null;
+    if (found.available && !found.checkout) {
+      button = el('button', {
+        class: 'button update-now',
+        type: 'button',
+        id: 'update-now',
+        disabled: state.updateStarting || state.running !== null,
+        onclick: updateNow
+      }, ['Update to ' + found.latest]);
+    }
+    var progress = null;
+    if (install && install.event) {
+      var said = {
+        starting: 'Update to ' + (install.release || '') + ' is starting…',
+        started: 'Installing ' + (install.release || '') + '… Crucible restarts when it is done.',
+        finished: 'The installer for ' + (install.release || '') + ' finished; Crucible restarts onto it.',
+        failed: 'The update failed: ' + (install.why || 'see the installer output'),
+        refused: 'The update did not start: ' + (install.why || '')
+      }[install.event] || install.event;
+      progress = el('span', { class: 'note', text: said });
+    }
     var line = el('span', null, [
+      button,
+      button ? ' ' : null,
       el('span', { class: found.available ? 'num' : '', text: words }),
       found.checked_at ? el('span', { class: 'stamp', text: ' · checked ' + clockText(found.checked_at) }) : null,
       ' ',
-      check
+      check,
+      progress ? el('br') : null,
+      progress,
+      install && install.event === 'failed' && install.installer_output
+        ? el('pre', { class: 'mono', text: install.installer_output }) : null
     ]);
     return ['Updates', line];
   }

@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **"Update now" (CRU-38).** Owen, 2026-12-07: "push a release to github, pull up the crucible ui on mac and windows, see an update now button, hit it, and itll update crucible on pc and wsl if im on pc or on mac if im on mac".
+  - When a newer release is out, the desktop app's left sidebar shows "Update to X.Y.Z", pulsing in Crucible's ember at the MW3 launcher's 2 s pace. The operator page's Status panel shows the same button, with a steady colour for reduced motion.
+  - A click shows the releases' notes and asks. Then `POST /v1/update/install` takes the updating hold, or refuses and names what is working.
+  - It downloads the release's installer, checks it against SHA256SUMS and starts it detached: on a PC the Windows install as a hidden Windows process, which also updates WSL; on a Mac `install.sh`. Crucible restarts through its service.
+  - The page follows `GET /v1/update`'s `install` and reconnects on the new version. A failure shows why, with the installer's own output, and the server takes work again at once.
+
 - **Crucible says when a newer release is out (CRU-37).** It checks the apps catalog at start, every six hours, and on demand: the Status panel's "Check for updates", or `POST /v1/update/check`. It sends nothing that names the machine. `GET /v1/update` (`crucible api update`) gives `current`, `latest`, `available`, each newer release's notes, `checked_at` and `error`. A failed check is retried quietly and says why. A server running from a git checkout says so and offers nothing. On a PC the Windows installer is what is checked for, since the Windows install also updates WSL. The catalog addresses can be set in config.toml under `[update] catalogs`. updatekit now rides in Crucible's wheel.
 
 ## 2.0.76 — 2026-12-07

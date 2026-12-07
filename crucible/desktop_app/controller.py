@@ -24,6 +24,7 @@ PATHS = {
     "settings": "/v1/settings",
     "setup": "/v1/setup",
     "queue": "/v1/queue",
+    "update": "/v1/update",
 }
 
 SLOW_SECONDS = 15.0
@@ -188,6 +189,9 @@ class Controller:
             self.start_events()
             self._idle_passed()
             self._read(NEEDS.get(screen, ()))
+            # The sidebar's Update now button reads this on every screen; a server too old
+            # to answer it simply shows no button (no screen error).
+            self._read(("update",))
             if screen in ("home", "settings"):
                 self._read_lan()
             self._follow_running_task()
@@ -347,6 +351,35 @@ class Controller:
                 self.invalidate()
                 self.changed()
         self.run(guarded)
+
+    def update_available(self) -> str | None:
+        """The newer release's version when one can be installed here (CRU-38), else None."""
+        found = self.doc("update")
+        if not isinstance(found, Mapping) or not found.get("available") or found.get("checkout"):
+            return None
+        return str(found.get("latest"))
+
+    def update_now(self) -> None:
+        """"Update now" (CRU-38): asks first, with the newer releases' notes; the server
+        takes its updating hold, starts the installer detached and restarts."""
+        found = self.doc("update") or {}
+        latest = self.update_available()
+        if latest is None:
+            return
+        notes = "\n\n".join(
+            f"Crucible {note.get('version')}\n{str(note.get('notes') or '')[:600]}"
+            for note in found.get("notes") or []
+        )
+        if not self.ask(f"Update Crucible to {latest} now? It installs the release and "
+                        f"restarts; anything an app sends meanwhile waits.\n\n{notes}"):
+            return
+
+        def work() -> None:
+            self.api.send("POST", "/v1/update/install")
+            self.notices["update"] = (
+                f"Updating to {latest}. Crucible restarts when the install is done."
+            )
+        self.act("update", work)
 
     def server(self, action: str) -> None:
         def work() -> None:
