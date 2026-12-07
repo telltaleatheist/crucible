@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- When Crucible refuses a measuring load because the card can't afford its context (`context_over_limit`, `insufficient_kv_cache`), the refusal is now reported by its code. Measuring this machine counts it as computed not to fit and steps down to the next model. Before, it showed as a bare HTTP 400 and stopped the climb.
+
 ## 2.0.59 — 2026-12-07
 
 - Measuring this machine skips embedding and reranking models, which answer no chat. They still show in the Measurements table, and can be marked fits (inferred).

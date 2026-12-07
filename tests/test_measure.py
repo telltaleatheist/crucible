@@ -1094,3 +1094,25 @@ def test_a_cache_that_cannot_be_read_is_left_out_not_zero(tmp_path: Path) -> Non
     )
     assert found.cache_bytes is None and found.mapped_bytes is None
     assert any("could not read the model's cache" in line for line in said)
+
+
+def test_a_load_refused_at_the_door_is_an_api_error_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import urllib.error
+
+    from crucible.client import transport
+
+    def refused(connection: Any, method: str, path: str, **kwargs: Any) -> Any:
+        if path == "/v1/holds" or method == "DELETE":
+            return {"hold_id": "h1"}
+        body = json.dumps({"error": {"code": "context_over_limit", "message": "ask for less"}})
+        raise urllib.error.HTTPError(path, 400, "Bad Request", {}, io.BytesIO(body.encode()))
+
+    monkeypatch.setattr(transport, "call", refused)
+    with pytest.raises(ApiError) as caught:
+        measure.HttpDoor(object()).load("demo", None, 16384)
+    assert caught.value.code == "context_over_limit" and caught.value.status_code == 400
+    assert "ask for less" in caught.value.message
+    assert "context_over_limit" in measure.DOES_NOT_FIT_CODES

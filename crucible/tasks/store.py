@@ -438,7 +438,7 @@ class TaskStore:
             except measure.Cancelled:
                 raise
             except ApiError as exc:
-                if exc.code == "measure_will_not_fit":
+                if exc.code in measure.DOES_NOT_FIT_CODES:
                     return measureclimb.Step(
                         candidate.model, candidate.form, candidate.context,
                         measureclimb.REFUSED, None, exc.message,

@@ -1728,6 +1728,24 @@ def _unload_for_sure(
 # ---- the HTTP door -------------------------------------------------------------------------
 
 
+# The server's refusals that mean the card's own arithmetic says a load does not fit here.
+DOES_NOT_FIT_CODES = frozenset({
+    "measure_will_not_fit", "context_over_limit", "insufficient_kv_cache", "model_does_not_fit",
+})
+
+
+def refusal_of(exc: Any, what: str) -> ApiError:
+    """An HTTP refusal from Crucible as the ApiError it was raised as, code and message."""
+    try:
+        error = json.loads(exc.read().decode("utf-8", "replace")).get("error") or {}
+    except (ValueError, AttributeError, OSError):
+        error = {}
+    return ApiError(
+        exc.code, str(error.get("code") or "refused"),
+        f"{what}: {error.get('message') or exc.reason}", error.get("details"),
+    )
+
+
 class HttpDoor:
     """Crucible's doors over HTTP: the job queue for the load and unload, the chat door for
     the chat. The same door whether the caller is the server's own measure task (over
@@ -1739,9 +1757,17 @@ class HttpDoor:
         self._connection = connection
 
     def _job(self, body: dict[str, Any]) -> dict[str, Any]:
+        import urllib.error
+
         from .client.transport import call, follow
 
-        accepted = call(self._connection, "POST", "/v1/jobs", json_body=body)
+        try:
+            accepted = call(self._connection, "POST", "/v1/jobs", json_body=body)
+        except urllib.error.HTTPError as exc:
+            # A load the server refuses at the door (context_over_limit: the card's own
+            # arithmetic) is a refusal by name, not a broken request (owens-pc 2026-12-07,
+            # qwen3.5-9b-vl at 16,384 on a card that affords 14,256).
+            raise refusal_of(exc, f"{body['type']} {body.get('model')}") from None
         job_id = accepted["job_id"]
         for _ in follow(self._connection, f"/v1/jobs/{job_id}/events"):
             pass
