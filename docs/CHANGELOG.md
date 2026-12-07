@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- `GET /v1/update` also says, in `said`, what the last check found in words: for example, that no release yet carries this machine's installer and SHA256SUMS.
+
 ## 2.0.77 — 2026-12-07
 
 - **"Update now" (CRU-38).** Owen, 2026-12-07: "push a release to github, pull up the crucible ui on mac and windows, see an update now button, hit it, and itll update crucible on pc and wsl if im on pc or on mac if im on mac".

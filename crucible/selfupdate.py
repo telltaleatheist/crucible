@@ -98,6 +98,7 @@ class SelfUpdate:
         self.state: dict[str, Any] = {
             "current": version, "latest": None, "available": False, "notes": [],
             "checked_at": None, "error": None, "checkout": self.checkout, "source": None,
+            "said": None,
         }
 
     @property
@@ -139,6 +140,7 @@ class SelfUpdate:
                 notes=[{"version": release.version, "notes": release.notes, "page": release.page}
                        for release in found.newer],
                 error=None if found.kind != "failed" else found.words,
+                said=found.words,
             )
         return self.snapshot()
 
