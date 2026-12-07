@@ -57,6 +57,13 @@ class Candidate:
     installed: bool
     params_b: float
     bits: int | None
+    # It answers a chat, which a measuring run serves; an embedding or reranking model does
+    # not, so the climb passes it by (CRU-28 measures those).
+    chats: bool = True
+
+    @property
+    def climbable(self) -> bool:
+        return self.installed and self.chats
 
 
 @dataclass(frozen=True)
@@ -103,6 +110,7 @@ def candidates(
                 need_bytes=_need(manifest, spec, context),
                 installed=installed(manifest, spec),
                 params_b=manifest.params_b, bits=spec.bits,
+                chats=manifest.embed is None and manifest.rerank is None,
             ))
     return sorted(
         found, key=lambda c: (c.need_bytes, c.params_b, c.bits or 0, c.model, c.form or "")

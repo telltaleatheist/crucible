@@ -15,7 +15,7 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
     ordered = measureclimb.candidates(
         kind, lambda manifest, spec: weights.installed(ctx.config, manifest, spec) is not None
     )
-    installed = [c for c in ordered if c.installed]
+    installed = [c for c in ordered if c.climbable]
     host = manifests.host_fit(kind)
     budget = host.available_bytes if host is not None else ctx.backend.gpu.vram_bytes
     start = measureclimb.start_index(installed, budget) if installed else 0

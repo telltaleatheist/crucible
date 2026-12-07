@@ -395,7 +395,7 @@ class TaskStore:
                 source="loopback",
             )
         )
-        ordered = [c for c in self._climb_candidates() if c.installed]
+        ordered = [c for c in self._climb_candidates() if c.climbable]
         if not ordered:
             raise ApiError(409, "nothing_to_measure", "no model is installed for this backend")
         free = machine.free_bytes()
