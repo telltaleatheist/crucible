@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.78 — 2026-12-07
+
 - `GET /v1/update` also says, in `said`, what the last check found in words: for example, that no release yet carries this machine's installer and SHA256SUMS.
 
 ## 2.0.77 — 2026-12-07
