@@ -77,3 +77,26 @@ def test_a_job_object_refuses_an_allocation_past_its_limit() -> None:
     cap = memorycap.windows_cap(big.pid, 300 * 1024 * 1024)
     assert big.wait(30) != 0
     cap.release()
+
+
+def test_a_busy_controller_write_is_retried_after_moving_what_was_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    service = _service(tmp_path)
+    writes: list[tuple[str, str]] = []
+    busy = [True]
+
+    def write(path: Path, text: str) -> None:
+        writes.append((path.name, text))
+        if path.name == "cgroup.subtree_control" and busy[0]:
+            busy[0] = False
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        path.write_text(text)
+
+    monkeypatch.setattr(memorycap, "_write", write)
+    monkeypatch.setattr(memorycap, "ENABLE_RETRY_S", 0)
+    memorycap.prepare(service)
+    assert [name for name, _ in writes].count("cgroup.subtree_control") == 2
+    assert (service / "cgroup.subtree_control").read_text() == "+memory"

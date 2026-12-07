@@ -28,9 +28,11 @@ shown not to wedge the VM: until it has, the cap is the second layer, never the 
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -139,20 +141,39 @@ def prepare(service: Path) -> None:
         return
     leaf = service / SERVER_LEAF
     leaf.mkdir(exist_ok=True)
+    # A process the server forked before it moved (an nvidia-smi read) is still in the
+    # service's own cgroup, and the kernel refuses the controller (EBUSY) until it is moved
+    # or gone: move everything and try again (owens-pc, 2026-12-07, 2.0.71's first capped
+    # run after a restart started its engine uncapped, `[Errno 16]`).
+    for attempt in range(ENABLE_ATTEMPTS):
+        _move_all(service, leaf)
+        try:
+            _write(service / "cgroup.subtree_control", "+memory")
+            return
+        except OSError as exc:
+            if exc.errno != errno.EBUSY or attempt == ENABLE_ATTEMPTS - 1:
+                raise
+            time.sleep(ENABLE_RETRY_S)
+
+
+ENABLE_ATTEMPTS = 20
+ENABLE_RETRY_S = 0.1
+
+
+def _move_all(service: Path, leaf: Path) -> None:
     for _ in range(5):
         pids = (service / "cgroup.procs").read_text(encoding="ascii").split()
         if not pids:
-            break
+            return
         for pid in pids:
             try:
                 _write(leaf / "cgroup.procs", pid)
             except ProcessLookupError:
                 continue
             except OSError as exc:
-                if exc.errno == 3:  # ESRCH: it ended between the read and the move
+                if exc.errno == errno.ESRCH:  # it ended between the read and the move
                     continue
                 raise CapError(f"could not move pid {pid} into {leaf}: {exc}") from None
-    _write(service / "cgroup.subtree_control", "+memory")
 
 
 @dataclass

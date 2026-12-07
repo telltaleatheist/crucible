@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- Fixed: the first capped measuring run after a server restart could start its engine without its hard memory cap (`[Errno 16] Device or resource busy`). A process the server had just started was still in the service's own cgroup; it is now moved and the controller set again.
+
 ## 2.0.71 — 2026-12-07
 
 - **An engine whose main process dies no longer leaves the rest of it holding the card (CRU-42).** On owens-pc, a memory-cap kill took vLLM's API server and left its EngineCore running with 10.5 GB of the card while Crucible showed nothing loaded.
