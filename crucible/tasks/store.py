@@ -395,7 +395,8 @@ class TaskStore:
             engine_build=self._engine_build(spec), launch_flags=spec.engine_args,
             crucible_version=VERSION, weights=measure.weights_identity(spec),
             # The speed steps run unless the request says `speed: false` (--no-speed).
-            speed=task.request.get("speed") is not False, step=step, cancelled=lambda: task.cancel_requested,
+            speed=task.request.get("speed") is not False,
+            step=step, cancelled=lambda: task.cancel_requested,
             **limits,
         )
         try:
@@ -440,13 +441,18 @@ class TaskStore:
                     else terms.bytes_for(context=context, concurrency=1)
                 )
 
+            ceiling = manifest.max_context_for(kind)
+            small, big = measure.climb_contexts(
+                spec.engine, ceiling, task.request.get("context"),
+                speed=options["speed"],
+            )
             found = await asyncio.to_thread(
                 lambda: measure.climb(
                     plan, machine, door, need_for=need_for,
-                    ceiling_context=manifest.max_context_for(kind),
+                    ceiling_context=ceiling,
                     pool_for=pool_for, slot_share=slot_share,
                     load_context_for=load_context_for,
-                    big_context=task.request.get("context"),
+                    small_context=small, big_context=big,
                     confirm=bool(task.request.get("confirm")), **options,
                 )
             )

@@ -535,6 +535,10 @@ CHARS_PER_TOKEN = 3.5
 SPEED_BUDGET_S = 600.0
 SPEED_FIGURES = ("write_alone", "write_at_4", "read", "recall")
 
+# How long the hold a measuring load takes on its model lives (POST /v1/holds): longer than a
+# whole run, which the unload job ends.
+HOLD_TTL_S = 1800.0
+
 WRITE_PROMPT = (
     "Write a long story, at least 600 words, about the lighthouse keeper of a harbour town "
     "and one winter storm. Start at once, with no title."
@@ -1431,6 +1435,29 @@ def _wait_until_idle(machine: Machine, seconds: float) -> None:
         time.sleep(0.25)
 
 
+# The context the speed steps want of the load they run on: room for the recall document.
+SPEED_CONTEXT = 32_768
+
+
+def climb_contexts(
+    engine: str, ceiling: int, asked: int | None, *, speed: bool
+) -> tuple[int, int | None]:
+    """(small, big) contexts of a climb. Without the speed steps, SMALL_CONTEXT and what was
+    asked (None: climb's own default). With them, the load they run on is made big enough
+    for a recall of RECALL_TOKENS where the model serves it: the larger load, unless asked;
+    and for vLLM, whose only load is the small one and whose pool is the same size at any
+    context, the small one too (owens-pc 2026-12-07: at 4,096 the recall was 2,457 tokens)."""
+    if not speed:
+        return SMALL_CONTEXT, asked
+    room = min(SPEED_CONTEXT, ceiling)
+    if engine == "vllm":
+        small = max(SMALL_CONTEXT, min(SPEED_CONTEXT, ceiling // 2) // 1024 * 1024)
+        return small, asked
+    if asked is not None or room <= SMALL_CONTEXT:
+        return SMALL_CONTEXT, asked
+    return SMALL_CONTEXT, room
+
+
 def climb(
     base: Plan,
     machine: Machine,
@@ -1599,10 +1626,28 @@ class HttpDoor:
         return state
 
     def load(self, model: str, form: str | None, context: int) -> dict[str, Any]:
+        """Hold the model (POST /v1/holds), then load it. Without the hold Crucible unloads
+        a model the moment its last chat finishes, so every chat after the first loaded it
+        again at its default context, and the reading speed timed a load (owens-pc,
+        2026-12-07: qwen3.5-9b "read" 43.9 tok/s, four engine starts in one run). The
+        unload job ends the hold; a load that fails releases it."""
+        from .client.transport import call
+
         params: dict[str, Any] = {"context": context}
         if form is not None:
             params["form"] = form
-        return self._job({"type": "load-model", "model": model, "params": params})
+        hold = call(
+            self._connection, "POST", "/v1/holds",
+            json_body={"model": model, "client": "crucible measure", "ttl_s": HOLD_TTL_S},
+        )
+        try:
+            return self._job({"type": "load-model", "model": model, "params": params})
+        except BaseException:
+            try:
+                call(self._connection, "DELETE", f"/v1/holds/{hold['hold_id']}")
+            except Exception:  # it may already have ended with the load; it lapses anyway
+                pass
+            raise
 
     def chat(self, model: str, prompt: str, max_tokens: int) -> dict[str, Any]:
         from .client.transport import call

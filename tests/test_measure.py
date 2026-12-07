@@ -1016,3 +1016,38 @@ def test_the_cli_prints_the_speeds_and_their_notes() -> None:
     assert lines[0].strip().startswith("writing alone:") and "48.1 tok/s" in lines[0]
     assert "3 of 3 at 26,000 tokens" in lines[1] and lines[2] == "  note: read: skipped"
     assert speed_lines(None) == []
+
+
+def test_the_http_door_holds_the_model_so_its_chats_do_not_unload_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from crucible.client import transport
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_call(connection: Any, method: str, path: str, **kwargs: Any) -> Any:
+        calls.append((method, path))
+        return {"hold_id": "h1"} if path == "/v1/holds" else None
+
+    monkeypatch.setattr(transport, "call", fake_call)
+    door = measure.HttpDoor(object())
+    monkeypatch.setattr(door, "_job", lambda body: {"status": "done"})
+    door.load("demo", None, 4096)
+    assert calls == [("POST", "/v1/holds")]
+
+    def refused(body: Any) -> Any:
+        raise ApiError(409, "insufficient_kv_cache", "no room")
+
+    monkeypatch.setattr(door, "_job", refused)
+    with pytest.raises(ApiError):
+        door.load("demo", None, 4096)
+    assert calls[-1] == ("DELETE", "/v1/holds/h1")
+
+
+def test_the_speed_load_has_room_for_the_recall() -> None:
+    contexts = measure.climb_contexts
+    assert contexts("vllm", 65_536, None, speed=True) == (32_768, None)
+    assert contexts("vllm", 65_536, None, speed=False) == (4096, None)
+    assert contexts("llama-server", 204_800, None, speed=True) == (4096, 32_768)
+    assert contexts("llama-server", 204_800, 16_384, speed=True) == (4096, 16_384)
+    assert contexts("llama-server", 4096, None, speed=True) == (4096, None)
