@@ -1,6 +1,6 @@
 {
   "catalog": 1,
-  "revision": 2,
+  "revision": 3,
   "homes": [
     {
       "key": "gh",
@@ -33,6 +33,16 @@
         "windows": "BookForge-Setup-v{version}.exe",
         "mac-arm64": "BookForge-v{version}-mac-arm64.dmg",
         "linux": "BookForge-v{version}-x86_64.AppImage"
+      }
+    },
+    {
+      "key": "briefcase",
+      "name": "Briefcase",
+      "repo": "briefcase",
+      "tag_prefix": "v",
+      "files": {
+        "windows": "Briefcase-Setup-v{version}.exe",
+        "mac-arm64": "Briefcase-v{version}-mac-arm64.dmg"
       }
     }
   ]
