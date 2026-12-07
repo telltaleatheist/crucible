@@ -70,11 +70,22 @@ trap cleanup EXIT
 git worktree add -q --detach "$checkout" "v$version"
 behind=()
 for m in $others; do behind+=(--allow-behind "$m"); done
+said="$(mktemp)"
 (cd "$checkout" && python scripts/promote_release.py --tag "v$version" --publish \
-  --confirmed-install-smoke "${behind[@]}")
+  --confirmed-install-smoke "${behind[@]}") | tee "$said"
+# promote names each machine it waived and the release it runs: "waived: mac (runs 3.8.3; ...)".
+behind_now="$(grep -o 'waived: [a-z]* (runs [0-9.]*' "$said" | sed 's/waived: \([a-z]*\) (runs \(.*\)/\1 (on \2)/' | paste -sd, - || true)"
+unreached="$(grep -o 'waived: [a-z]* (unreachable' "$said" | sed 's/waived: \([a-z]*\).*/\1/' | paste -sd, - || true)"
+rm -f "$said"
 
 say "4. check"
 latest="$(gh api repos/telltaleatheist/crucible/releases/latest -q .tag_name)"
 [ "$latest" = "v$version" ] || fail "releases/latest names $latest, not v$version: the promote did not take"
 echo "release-update: v$version is the latest release."
-echo "release-update: $here runs it. Any of these still on an older release now offers Update now: ${others:-none}."
+if [ -n "$behind_now" ]; then
+  echo "release-update: $here runs it. Now offering Update now: $behind_now."
+elif [ -n "$unreached" ]; then
+  echo "release-update: $here runs it. Not reached, so not known: $unreached; it offers Update now once it checks."
+else
+  echo "release-update: $here runs it, and so does every other machine that answered; none has an update to offer."
+fi
