@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.66 — 2026-12-07
+
 - **A voice is sized by what it was measured to take on this machine, when that is more than the config says (CRU-34).** On owens-mac-studio a Higgs voice took 16.2 GiB, where the config declared 11.3 GiB for every one. Once a voice of an engine has been measured here (`crucible measure --kind tts`), every voice of that engine is sized by that reading: its card, the fit check and the climb's ranking. The basis says `measured` and the note names the voice. A smaller reading never lowers the figure, because a measuring run renders one chunk at a time and the server batches several.
 - In the Measurements table, a model is inferred to fit only from one of its own engine. Before, YuE2 on the Mac was inferred from Stable Audio. Each voice, music and image measurement now records its engine.
 
