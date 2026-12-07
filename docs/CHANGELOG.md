@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.3.2 — 2026-12-07
+
 - **ship.sh ends by naming the one next step**, `./scripts/release-update.sh --release X`, instead of the separate deploy, promote and app re-pin commands.
 
 ## 3.3.1 — 2026-12-07
