@@ -159,3 +159,9 @@ def test_the_desktop_offers_the_update_and_asks_before_sending(tmp_path: Path) -
     assert sent == [("POST", "/v1/update/install")]
     controller.docs["update"] = {"available": False}
     assert controller.update_available() is None
+
+
+def test_an_update_the_restart_cut_off_reads_as_finished_once_its_version_runs(tmp_path: Path) -> None:
+    updatekit.install.append_log(tmp_path, "started", release="v2.0.78")
+    assert selfupdate.install_status(tmp_path, "2.0.78")["event"] == "finished"
+    assert selfupdate.install_status(tmp_path, "2.0.77")["event"] == "started"

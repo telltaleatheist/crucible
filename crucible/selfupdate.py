@@ -108,7 +108,7 @@ class SelfUpdate:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             found = dict(self.state)
-        found["install"] = install_status(self.state_dir)
+        found["install"] = install_status(self.state_dir, self.version)
         return found
 
     def check_now(self) -> dict[str, Any]:
@@ -200,7 +200,8 @@ def installer_command(state_dir: Path, version: str, file: Path, *,
             "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Release", version)]
         return [
             "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-            "Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList "
+            "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP "
+            "-FilePath powershell.exe -ArgumentList "
             f"@({','.join(quoted)}) -RedirectStandardOutput '{log}' "
             f"-RedirectStandardError '{log}.err'",
         ]
@@ -215,13 +216,19 @@ def _tail(path: Path) -> str:
     return "\n".join(lines[-TAIL_LINES:])
 
 
-def install_status(state_dir: Path) -> dict[str, Any] | None:
+def install_status(state_dir: Path, current: str = VERSION) -> dict[str, Any] | None:
     """The last update's progress: updatekit's log entry, and on a PC the end of the Windows
-    installer's own output (where a failure's reason is)."""
+    installer's own output (where a failure's reason is). An update left at "started" whose
+    release is the version now running finished: the install restarted the server, and on a
+    PC the runner went with the old one (owens-pc, 2026-12-07, 2.0.77 to 2.0.78)."""
     entries = updatekit.install.read_log(state_dir)
     if not entries:
         return None
     last = dict(entries[-1])
+    if last.get("event") in ("starting", "started") and str(last.get("release", "")).lstrip(
+        "v"
+    ) == current:
+        last["event"] = "finished"
     installer = _tail(state_dir / INSTALL_OUTPUT) + _tail(state_dir / f"{INSTALL_OUTPUT}.err")
     if installer:
         last["installer_output"] = installer

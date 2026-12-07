@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- After Update now, `GET /v1/update` reads an update as finished once its release is the version running. On a PC the runner that logged it goes down with the old server. The Windows installer now starts in `%TEMP%`, not in the WSL path, which Windows' cmd cannot use as its directory.
+
 ## 2.0.78 — 2026-12-07
 
 - `GET /v1/update` also says, in `said`, what the last check found in words: for example, that no release yet carries this machine's installer and SHA256SUMS.
