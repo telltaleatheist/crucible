@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 2.0.62 — 2026-12-07
+
 - **Measuring covers voices, music and image models (CRU-28).** Owen, 2026-12-06: "we need to figure out how to do that for the higgs voice models too. and yue2, and the image generators". `crucible measure --kind tts|image|audio <id>` (or `"kind"` on the measure task, or the Measure button on its row in the Measurements panel) loads the model through its own load job. It then runs one representative job at two sizes, with the guards on:
   - a voice speaks one sentence, then a short paragraph, one chunk at a time;
   - an image model makes a 768x768 image, then a 1024x1024 one;
