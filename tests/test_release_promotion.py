@@ -463,7 +463,7 @@ def test_an_unreachable_mac_refuses_until_it_is_allowed(tmp_path: Path):
     allowed = run_promote(environment, '--publish', '--confirmed-install-smoke',
                           '--allow-unreachable', 'mac')
     assert allowed.returncode == 0, allowed.stdout + allowed.stderr
-    assert 'not checked, because --allow-unreachable: mac (unreachable)' in allowed.stdout
+    assert 'not checked, waived: mac (unreachable)' in allowed.stdout
     assert (tmp_path / 'edited').exists()
 
 

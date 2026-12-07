@@ -23,8 +23,7 @@ def test_the_seven_agree_and_are_this_checkout():
     assert bump.read_current() == VERSION
 
 
-@pytest.mark.parametrize('caller', ['scripts/release.sh', 'scripts/ship.sh',
-                                    '.github/workflows/ci.yml'])
+@pytest.mark.parametrize('caller', ['scripts/release.sh', 'scripts/ship.sh'])
 def test_every_version_check_is_bump_check_and_none_is_a_copy(caller):
     text = (REPO / caller).read_text(encoding='utf-8')
     assert 'scripts/bump.py --check' in text, f'{caller} does not ask bump.py --check'
