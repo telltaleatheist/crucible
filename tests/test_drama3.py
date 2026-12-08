@@ -229,6 +229,7 @@ def test_the_server_config_is_the_proven_one(worker, monkeypatch) -> None:
     assert model["family"] == "fish_drama3" and model["mode"] == "offline"
     assert model["session_options"] == {
         "moe_cpu_expert_layers": 0, "fish_drama3.context_length": 4096,
+        "fish_drama3.device_sampling": True,
         "fish_drama3.reference_cache_dir": "/c"}
     monkeypatch.setenv(served.SESSION_OPTIONS_ENV, '{"fish_drama3.reuse_reference_prefill": true}')
     monkeypatch.setenv(served.THREADS_ENV, "12")

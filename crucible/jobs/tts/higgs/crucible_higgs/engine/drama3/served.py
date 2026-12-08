@@ -65,9 +65,17 @@ DEFAULT_CONTEXT_LENGTH = 4096
 #: (`moe_cpu_expert_layers` 0; audio.cpp's default keeps 4 on the CPU for a 24 GB card)
 #: and a 4096-frame context: the configuration CRU-52 proved on owens-mac-studio
 #: (RTF 0.66-0.86, peak RSS 34.6-37.0 GiB).
+#:
+#: `device_sampling` on (CRU-54 levers, owens-mac-studio 2026-12-08, 6 chunks / 47 s of
+#: speech): RTF 0.707 -> 0.635, and the WAVs are byte-identical to host sampling's. Off by
+#: default upstream only because the CUDA graph path is opt-in there. Measured and not
+#: taken (yet): threads 4/8/16 change nothing (the work is on the GPU);
+#: reuse_reference_prefill -5 % and fused_moe -3.5 % (together with device sampling, RTF
+#: 0.598), but both change the sampled audio, so they wait on a listen.
 SESSION_DEFAULTS = {
     'moe_cpu_expert_layers': 0,
     'fish_drama3.context_length': DEFAULT_CONTEXT_LENGTH,
+    'fish_drama3.device_sampling': True,
 }
 
 #: Load is ~50-70 s warm on the Mac (CRU-52: 48-68 s to health with lazy_load off);
