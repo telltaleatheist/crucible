@@ -7,6 +7,7 @@ notes.
 
 ## Unreleased
 
+- **The Mac's audio.cpp install now includes the Drama 3 converter, patched with `--dense-type {f16,q8_0}` (CRU-54).** It is placed beside its model spec under `tools/audiocpp/`. With `--dense-type f16` the dense backbone matrices stay unquantized, which a fused fine-tune's base needs. The patch is recorded against upstream v0.9.7's file and refuses to apply to any other version of it. An install from before this places the converter on its next run.
 ## 3.11.8 — 2026-12-08
 
 - **On a Mac, measuring a Drama 3 voice now counts its audio.cpp server, and its build is named correctly (CRU-54).** Crucible reads a narrator's process group with `ps` on macOS, which has no /proc. Before, only the narrator process itself was counted, which missed the ~37 GB server. The same lookup lets a Mac stop wait for anything left in the group. A measurement's build now names the audio.cpp pin instead of mlx-audio.

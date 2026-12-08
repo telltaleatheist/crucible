@@ -910,6 +910,70 @@ AUDIOCPP_BUILDS: dict[str, ToolBuild] = {
 }
 
 
+@dataclass(frozen=True)
+class SourcePatch:
+    """A recorded edit to one file of a pinned archive, applied by Crucible at placement (the
+    host-tool counterpart of envpatches' site-packages patches). `original_sha256` is the
+    file as the pin ships it, refused by name when it differs; `patched_sha256` is what the
+    edits must produce, so a patch that drifts is a refusal, never a half-edited file."""
+
+    path: str
+    original_sha256: str
+    patched_sha256: str
+    edits: tuple[tuple[str, str], ...]
+    why: str
+
+    def apply(self, text: str) -> str:
+        for old, new in self.edits:
+            if text.count(old) != 1:
+                raise ValueError(f"{self.path}: the patch anchor {old[:60]!r} is not there once")
+            text = text.replace(old, new)
+        return text
+
+
+# The fused fine-tune base on the Mac (CRU-54): a GGUF whose dense backbone matrices are
+# stored f16 rather than quantized, so a fine-tune's replaced dense tensors are not
+# requantized against a q8_0 base. Upstream's converter offers q2_k..q8_0 for them only,
+# while its own audiocpp_gguf takes `--type f16`. Not posted upstream (that would be public
+# under Owen's account; his call). The converter expects model_specs/ two levels above it
+# (`Path(__file__).parents[2]`), so both keep their archive paths under tools/audiocpp/.
+AUDIOCPP_CONVERTER_PATCH = SourcePatch(
+    path="tools/gguf/fish_drama3_convert.py",
+    original_sha256="90c481f61775242ce50981e24884cf0d53dad41fc4588a6a6ff3060f2811af9b",
+    patched_sha256="d72cb809d0d48cc644e7a94059b3a4a8d0c4175b4c91620d7688172ff5b91c78",
+    edits=(
+        (
+            '                    help="Dense backbone matrix quantization; audio tower and codec '
+            'retain their preparation types")\n',
+            '                    help="Dense backbone matrix quantization; audio tower and codec '
+            'retain their preparation types")\n'
+            '# Crucible (CRU-54): --dense-type stores the dense backbone matrices f16 (or q8_0)\n'
+            'parser.add_argument("--dense-type", choices=("f16", "q8_0"),\n'
+            '                    help="Dense backbone matrix type; overrides --backbone-type, and '
+            'f16 keeps them unquantized")\n',
+        ),
+        (
+            "arguments = parser.parse_args()\n",
+            "arguments = parser.parse_args()\n"
+            "if arguments.dense_type:\n"
+            "    arguments.backbone_type = arguments.dense_type\n",
+        ),
+    ),
+    why="--dense-type {f16,q8_0} for a fused fine-tune's f16 dense base (CRU-54)",
+)
+
+AUDIOCPP_CONVERTER_FILES: tuple[str, ...] = (
+    AUDIOCPP_CONVERTER_PATCH.path,
+    "model_specs/fish_drama3.json",
+)
+
+AUDIOCPP_CONVERTER_DIR = "audiocpp"
+
+
+def audiocpp_converter_path(home: Path, relative: str = AUDIOCPP_CONVERTER_PATCH.path) -> Path:
+    return home / TOOLS_DIR_NAME / AUDIOCPP_CONVERTER_DIR / relative
+
+
 def audiocpp_build(platform_key: str | None = None) -> ToolBuild | None:
     return AUDIOCPP_BUILDS.get(host_platform() if platform_key is None else platform_key)
 
@@ -929,7 +993,46 @@ def audiocpp_placed(home: Path, build: ToolBuild) -> bool:
         return False
     if not isinstance(record, dict) or record.get("sha256") != build.sha256:
         return False
+    if record.get("converter_patch") != AUDIOCPP_CONVERTER_PATCH.patched_sha256:
+        return False
+    if not all(audiocpp_converter_path(home, name).is_file() for name in AUDIOCPP_CONVERTER_FILES):
+        return False
     return all(audiocpp_path(home, name).is_file() for name in AUDIOCPP_PROGRAMS)
+
+
+def _place_converter(archive: Path, root: str, home: Path) -> None:
+    """The fish_drama3 converter and its model spec, out of the same archive, at their archive
+    paths under tools/audiocpp/, with AUDIOCPP_CONVERTER_PATCH applied and checked both sides.
+    Raises KeyError/ValueError (the caller names it) before anything is written."""
+    patch = AUDIOCPP_CONVERTER_PATCH
+    with tarfile.open(archive, "r:gz") as bundle:
+        found: dict[str, bytes] = {}
+        for relative in AUDIOCPP_CONVERTER_FILES:
+            try:
+                member = bundle.getmember(f"{root}/{relative}")
+            except KeyError:
+                raise KeyError(f"{relative} not in the archive") from None
+            source = bundle.extractfile(member)
+            if source is None:
+                raise KeyError(f"{relative} is not a file")
+            with source:
+                found[relative] = source.read()
+    original = found[patch.path]
+    if hashlib.sha256(original).hexdigest() != patch.original_sha256:
+        raise ValueError(
+            f"{patch.path} is not the file the patch was recorded against "
+            f"(sha256 {hashlib.sha256(original).hexdigest()}, recorded {patch.original_sha256})"
+        )
+    patched = patch.apply(original.decode("utf-8")).encode("utf-8")
+    if hashlib.sha256(patched).hexdigest() != patch.patched_sha256:
+        raise ValueError(f"{patch.path}: the patch did not produce its recorded sha256")
+    found[patch.path] = patched
+    for relative, body in found.items():
+        target = audiocpp_converter_path(home, relative)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(f".{target.name}.partial")
+        partial.write_bytes(body)
+        os.replace(partial, target)
 
 
 def _place_root_members(archive: Path, root: str, bin_dir: Path, names: tuple[str, ...]) -> None:
@@ -997,7 +1100,8 @@ def ensure_audiocpp(
             )
         try:
             _place_root_members(archive, build.root, bin_dir, AUDIOCPP_PROGRAMS)
-        except (tarfile.TarError, KeyError, OSError) as exc:
+            _place_converter(archive, build.root, home)
+        except (tarfile.TarError, KeyError, ValueError, OSError) as exc:
             raise HostToolError(
                 "tool_unpack_failed",
                 f"{archive.name} matched its sha256, but {list(AUDIOCPP_PROGRAMS)} "
@@ -1011,6 +1115,9 @@ def ensure_audiocpp(
             {
                 "tool": "audio.cpp",
                 "programs": list(AUDIOCPP_PROGRAMS),
+                "converter": list(AUDIOCPP_CONVERTER_FILES),
+                "converter_patch": AUDIOCPP_CONVERTER_PATCH.patched_sha256,
+                "converter_patch_why": AUDIOCPP_CONVERTER_PATCH.why,
                 "version": build.version,
                 "platform": host_platform(),
                 "url": build.url,
