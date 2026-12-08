@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 from pathlib import Path
@@ -612,12 +613,34 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     voices_fused.set_defaults(func=cmd_voices_install_fused)
 
 
+def caller_path(raw: str) -> Path:
+    """A path the person typed, read from THEIR directory. The installed `crucible` launcher
+    `cd`s to the Crucible home before it starts Python, so a relative path would otherwise be
+    read from there; POSIX sh leaves the caller's directory in OLDPWD when it does."""
+    path = Path(raw).expanduser()
+    if path.is_absolute():
+        return path
+    caller = os.environ.get("OLDPWD")
+    try:
+        launched_from_home = Path.cwd().resolve() == crucible_home().resolve()
+    except OSError:
+        launched_from_home = False
+    if launched_from_home and caller and Path(caller).is_dir():
+        return (Path(caller) / path).resolve()
+    return path.resolve()
+
+
 def cmd_voices_install_fused(args: argparse.Namespace) -> int:
     from .. import drama3fused
 
     config, backend = common.here()
+    export = caller_path(args.export)
+    if not (export / "voice.json").is_file():
+        return _fail(
+            f"no voice.json in {export}. Give the export directory as an absolute path"
+        )
     try:
-        done = drama3fused.install(config, backend.kind, Path(args.export), args.id)
+        done = drama3fused.install(config, backend.kind, export, args.id)
     except (drama3fused.FusedInstallError, VoiceError, jobenv.EnvError) as exc:
         return _fail(str(exc))
     print(f"{done.voice_id}: {done.gguf} ({'built' if done.built else 'cached'})")

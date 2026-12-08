@@ -167,3 +167,20 @@ def test_a_job_may_still_name_a_test_voice(monkeypatch: pytest.MonkeyPatch) -> N
     residency = SimpleNamespace(is_resident=lambda kind, model: False)
     config = SimpleNamespace(backend_kind="mlx-darwin")
     assert [d.id for d in common.describe_voices(config, residency)] == ["t-d3"]
+
+
+def test_a_relative_export_is_read_from_the_callers_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from crucible.cli import voices as cli
+
+    home, caller = tmp_path / "home", tmp_path / "work"
+    home.mkdir()
+    caller.mkdir()
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.chdir(home)                       # what the launcher does
+    monkeypatch.setenv("OLDPWD", str(caller))     # what sh leaves behind
+    assert cli.caller_path("export") == (caller / "export").resolve()
+    assert cli.caller_path(str(tmp_path / "abs")) == tmp_path / "abs"
+    monkeypatch.chdir(caller)                     # run from a checkout: plain cwd
+    assert cli.caller_path("export") == (caller / "export").resolve()

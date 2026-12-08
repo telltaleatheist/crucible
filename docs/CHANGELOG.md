@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **`crucible voices install-fused` accepts a relative export path (CRU-54).** The installed `crucible` command changes to the Crucible home before it starts, so a relative path was read from there. It is now read from the directory you ran it in. If the export still isn't found, the error asks for an absolute path.
+
 ## 3.11.11 — 2026-12-08
 
 - **A job can name a test voice again (CRU-54).** In 3.11.10 a load-voice job naming a `test = true` voice was refused with `unknown_model`: the list a job's model is checked against had dropped test voices along with the app-facing lists. That list keeps them now. The catalog, the capability candidates and /v1/voices still never offer them.
