@@ -208,6 +208,13 @@ def _slots_section(ctx: AppContext) -> dict[str, Any]:
                 and ctx.sessions.current() is None
             ),
         },
+        # CRU-48: one RVC or ASR job beside the lane's, when its measured peak fits and the
+        # GPU is not pinned (crucible/jobs/sidelane.py); `on` follows `[jobs] side_lane`.
+        "side": {
+            "busy": 0 if store.side_running is None else 1,
+            "of": 1,
+            "on": bool(getattr(ctx.config, "side_lane", False)),
+        },
     }
 
 
@@ -219,7 +226,6 @@ def _updating_section(ctx: AppContext) -> dict[str, Any] | None:
 def activity_body(ctx: AppContext) -> dict[str, Any]:
     residency = ctx.residency
     store = ctx.store
-    running = store.running
     queued = store.queued(calls=True)
     queue_session = ctx.sessions.current()
     from ... import orphans
@@ -245,7 +251,7 @@ def activity_body(ctx: AppContext) -> dict[str, Any]:
         ),
         "slots": _slots_section(ctx),
         "updating": _updating_section(ctx),
-        "running": [] if running is None else [_activity_row(store, running)],
+        "running": [_activity_row(store, job) for job in store.running_jobs()],
         "queued": [_activity_row(store, job) for job in queued],
     }
 

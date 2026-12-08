@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from typing import Any, Callable
 
 from . import clock
@@ -37,6 +38,7 @@ from .admission import (
     KEEPS_WAITING,
     AdmissionContext,
     admit_waiting,
+    admit_waiting_beside,
     chats_hold_the_card,
 )
 from .callqueue import IN, WAIT, admit_call
@@ -175,6 +177,8 @@ class QueuePump:
                     line.fail(waiting, verdict)
                 continue
             if not ctx.store.lane_free:
+                # Beside the lane's job, when it fits (CRU-48); otherwise it waits.
+                await admit_waiting_beside(waiting, ctx, time.monotonic())
                 return
             if chats_hold_the_card(waiting.job.type, len(self._inflight)):
                 return

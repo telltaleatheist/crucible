@@ -18,6 +18,7 @@ from .installonsubmit import INSTALLABLE_REFUSALS, InstallOnSubmit
 from .jobs import resolve, resolve_model
 from .jobs.base import Job
 from .jobs.queue import JobStore
+from .jobs.sidelane import SIDE_TYPES, weigh_here
 from .jobtypes import CARD_EFFECTS
 from .journal import InputDigest
 from .queuesessions import QueueSessions
@@ -241,6 +242,10 @@ async def _admit(request: JobRequest, ctx: AdmissionContext) -> Job:
     model = resolve_model(plugin, request.model, request.params)
     refuse_resume_without_a_journal(plugin, request.type, request.params)
     same_intent = _unloads_what_is_being_cleared(request, ctx, model)
+    if await _fits_beside(request, ctx, model):
+        not_installed = await _preflight(request, ctx, plugin, model)
+        if not_installed is None and ctx.store.side_free and not ctx.store.lane_free:
+            return _created(request, ctx, plugin, model, side=True)
     try:
         async with ctx.residency.settled_for(f"a {request.type} job", same_intent=same_intent):
             _refuse_if_busy(request, ctx, model)
@@ -285,6 +290,67 @@ async def admit_waiting(waiting: Any, ctx: AdmissionContext) -> ApiError | None:
         return refusal
 
 
+# ---- the side lane (CRU-48, crucible/jobs/sidelane.py) ---------------------------------
+
+SIDE_RECHECK_S = 10.0
+"""How often a waiting job is weighed again for the side lane: each weighing reads the card
+and the GPU's utilization a few times (seconds under WSL2), so it is paced."""
+
+
+def _may_try_beside(request: JobRequest, ctx: AdmissionContext) -> bool:
+    """The cheap part of the side lane's checks, before the card is read."""
+    return (
+        bool(getattr(ctx.config, "side_lane", False))
+        and request.type in SIDE_TYPES
+        and request.session is None
+        and not ctx.store.lane_free
+        and ctx.store.side_free
+        and ctx.store.running is not None
+    )
+
+
+async def _fits_beside(request: JobRequest, ctx: AdmissionContext, model: str | None,
+                       *, from_the_line: bool = False) -> bool:
+    if not _may_try_beside(request, ctx):
+        return False
+    line = ctx.store.line
+    if not from_the_line and line is not None and len(line) > 0:
+        return False  # jobs already waiting go first
+    weighed = await asyncio.to_thread(
+        weigh_here, ctx.store, ctx.residency, ctx.config, ctx.config.backend_kind,
+        request.type, model,
+    )
+    return weighed.fits
+
+
+async def admit_waiting_beside(waiting: Any, ctx: AdmissionContext, now: float) -> bool:
+    """Start the front waiting job on the side lane when it fits beside the lane's job
+    (CRU-48). True when it started."""
+    request = waiting.request
+    if not _may_try_beside(request, ctx):
+        return False
+    checked = waiting.side_checked_at
+    if checked is not None and now - checked < SIDE_RECHECK_S:
+        return False
+    waiting.side_checked_at = now
+    try:
+        plugin = _resolved_plugin(request, ctx)
+        model = resolve_model(plugin, request.model, request.params)
+        if not await _fits_beside(request, ctx, model, from_the_line=True):
+            return False
+        if await _preflight(request, ctx, plugin, model) is not None:
+            return False
+    except ApiError:
+        return False
+    line = ctx.store.line
+    if waiting.gone or line is None or not ctx.store.side_free or ctx.store.lane_free:
+        return False
+    ctx.store.updating.refuse_if_holding(f"a {request.type} job")
+    ctx.store.start_side(waiting.job)
+    line.started(waiting)
+    return True
+
+
 def _onto_the_lane(waiting: Any, ctx: AdmissionContext) -> None:
     line = ctx.store.line
     if waiting.gone or line is None:
@@ -312,6 +378,7 @@ def _created(
     *,
     wait: bool = False,
     why: ApiError | None = None,
+    side: bool = False,
 ) -> Job:
     store = ctx.store
     if wait:
@@ -338,7 +405,7 @@ def _created(
         materialise_inputs(ctx.config, store, job, request.inputs)
         if identity is not None and resuming is None:
             fresh = store.journals.create(identity, digests, job.id)
-        if not wait:
+        if not wait and not side:
             store.enqueue(job)
     except ApiError:
         store.discard(job)
@@ -350,7 +417,12 @@ def _created(
     elif resuming is not None:
         store.journals.adopt(resuming, job.id)
         store.attach_journal(job, resuming.id, resumed=True)
-    if wait:
+    if side:
+        # Beside the lane's job (CRU-48): it starts now, once its journal is attached.
+        store.start_side(job)
+        if request.queue is not None:
+            store.append_event(job, "started", {"waited_s": 0.0})
+    elif wait:
         _join(request, ctx, job, fresh, why)
     elif request.queue is not None:
         store.append_event(job, "started", {"waited_s": 0.0})

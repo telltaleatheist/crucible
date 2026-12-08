@@ -192,10 +192,11 @@ def validate_measure(config: Config, backend: Backend, request: dict[str, Any]) 
     if kind is not None and kind != "llm":
         # A voice, a music or an image model (CRU-28): its own load job refuses an id it
         # does not know, by name.
-        if kind not in measurejobs.KINDS:
+        if kind not in (*measurejobs.KINDS, measurejobs.ALLOWANCE_KIND):
             raise ApiError(
                 400, "kind_not_measured",
-                f"measuring covers {['llm', *measurejobs.KINDS]}; {kind!r} is not one of them",
+                f"measuring covers {['llm', *measurejobs.KINDS, measurejobs.ALLOWANCE_KIND]}; "
+                f"{kind!r} is not one of them",
             )
         stray = [name for name in ("form", "context", "single", "confirm") if request.get(name)]
         if stray:

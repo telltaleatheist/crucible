@@ -794,14 +794,14 @@
 
   var KIND_TITLES = {
     tts: 'Voices', image: 'Image models', audio: 'Music and sound', asr: 'Transcribers',
-    embed: 'Embedding models', rerank: 'Rerank models'
+    embed: 'Embedding models', rerank: 'Rerank models', rvc: 'RVC voices'
   };
 
   function renderOtherMeasurements(body, others, climbs) {
     if (!others.length) {
       return;
     }
-    var kinds = ['tts', 'image', 'audio', 'asr', 'embed', 'rerank'];
+    var kinds = ['tts', 'image', 'audio', 'asr', 'embed', 'rerank', 'rvc'];
     for (var k = 0; k < kinds.length; k += 1) {
       var kind = kinds[k];
       var ofKind = others.filter(function (row) { return row.kind === kind; });

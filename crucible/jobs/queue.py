@@ -214,6 +214,11 @@ class JobStore:
         self.updating = UpdateHold()
         self._worker: asyncio.Task[None] | None = None
         self._running_id: str | None = None
+        # The side lane (CRU-48, crucible/jobs/sidelane.py): one job beside the lane's.
+        self._side_id: str | None = None
+        self._side_task: asyncio.Task[None] | None = None
+        # What was resident when the lane's job started (crucible/jobs/sidelane.py).
+        self.resident_at_start: str | None = None
         self._lane_lock = threading.Lock()
         self._subscribers: dict[str, list[asyncio.Event]] = {}
         self._settlement: Any | None = None
@@ -243,6 +248,7 @@ class JobStore:
             return
         with self._lane_lock:
             self._stopping = True
+        await self._stop_the_side_job()
         await self._stop_the_running_job()
         self._worker.cancel()
         try:
@@ -257,6 +263,21 @@ class JobStore:
             )
         self._worker = None
 
+
+    async def _stop_the_side_job(self) -> None:
+        job, task = self.side_running, self._side_task
+        if job is None or task is None or task.done():
+            return
+        self._interrupted_by_stop.add(job.id)
+        job.cancel_requested = True
+        budget = stop_budget_seconds(STOP_TIMEOUT_SECONDS)
+        done, _ = await asyncio.wait({task}, timeout=budget)
+        if not done:
+            print(
+                f"crucible: side job {job.id} ({job.type}) did not stop within {budget:.0f}s "
+                f"of the server asking it to. The job's files are in {job.dir}",
+                file=sys.stderr,
+            )
 
     async def _stop_the_running_job(self) -> None:
         job = self.running
@@ -1068,6 +1089,9 @@ class JobStore:
                 if not cancelled:
                     self._running_id = job_id
                     self._lane_idle.clear()
+                    self.resident_at_start = (
+                        None if self._settlement is None else self._settlement.resident_id
+                    )
             try:
                 if cancelled:
                     self._finish(job, CANCELLED)
@@ -1078,7 +1102,50 @@ class JobStore:
             except Exception as exc:
                 self._fail_out_of_band(job, exc)
 
-    async def _execute(self, job: Job) -> None:
+    # ---- the side lane (CRU-48, crucible/jobs/sidelane.py) -----------------------------
+
+    @property
+    def side_running(self) -> Job | None:
+        return None if self._side_id is None else self._jobs.get(self._side_id)
+
+    @property
+    def side_free(self) -> bool:
+        return self._side_id is None
+
+    def running_jobs(self) -> list[Job]:
+        """Every job running now: the lane's, then the side lane's."""
+        return [job for job in (self.running, self.side_running) if job is not None]
+
+    def start_side(self, job: Job) -> None:
+        """Run `job` beside the lane's job, now. The caller has weighed it (sidelane.weigh)."""
+        with self._lane_lock:
+            if self._side_id is not None:
+                raise ApiError(409, "server_busy", "the side lane already runs a job")
+            self._side_id = job.id
+        self.append_event(job, "note", {"message": "runs beside the job on the lane "
+                                                   f"({self._running_id}): it fits"})
+        self._side_task = asyncio.get_running_loop().create_task(
+            self._run_side(job), name=f"crucible-side-job-{job.id}"
+        )
+
+    async def _run_side(self, job: Job) -> None:
+        try:
+            await self._execute(job, side=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._fail_out_of_band(job, exc)
+            self._side_id = None
+            self._wake_the_line()
+
+    def _wake_the_line(self) -> None:
+        try:
+            self._on_idle()
+        except Exception as exc:
+            print(f"crucible: could not wake the queue: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+
+    async def _execute(self, job: Job, *, side: bool = False) -> None:
         plugin = self._registry[job.type]
         job.status = RUNNING
         self._persist(job)
@@ -1104,6 +1171,13 @@ class JobStore:
                 status = CANCELLED
         if status == CANCELLED and job.id in self._interrupted_by_stop:
             status = INTERRUPTED
+        if side:
+            # A side job changed nothing on the card: no settlement. What is resident
+            # belongs to the lane's job.
+            self._finish(job, status, error)
+            self._side_id = None
+            self._wake_the_line()
+            return
         try:
             await self._settle(job, status)
         finally:

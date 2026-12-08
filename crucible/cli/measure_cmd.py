@@ -365,7 +365,7 @@ def add_parser(subparsers: Any) -> None:
     parser.add_argument("model", nargs="?", default=None,
                         help="the model id (GET /v1/models); leave it out with --stale")
     parser.add_argument("--kind", default=None,
-                        choices=("llm", "tts", "image", "audio", "asr", "embed", "rerank"),
+                        choices=("llm", "tts", "image", "audio", "asr", "embed", "rerank", "rvc"),
                         help="the kind of model: a voice (tts), an image, an audio (music), "
                              "a transcriber (asr), an embedding or a rerank model is measured "
                              "by its own load and one job at two sizes (default: a chat "

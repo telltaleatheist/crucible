@@ -54,7 +54,8 @@ KIND_AUDIO = "audio"
 KIND_ASR = "asr"
 KIND_EMBED = "embed"
 KIND_RERANK = "rerank"
-KINDS = (KIND_TTS, KIND_IMAGE, KIND_AUDIO, KIND_ASR, KIND_EMBED, KIND_RERANK)
+KIND_RVC = "rvc"
+KINDS = (KIND_TTS, KIND_IMAGE, KIND_AUDIO, KIND_ASR, KIND_EMBED, KIND_RERANK, KIND_RVC)
 # The kinds a chat engine serves (llama-server, vLLM, mlx-lm): their manifests are chat
 # models' manifests, with an [embed] or [rerank] table.
 VERB_KINDS = (KIND_EMBED, KIND_RERANK)
@@ -189,6 +190,18 @@ def _asr_points(model: str) -> list[Point]:
     ]
 
 
+# CRU-48: an RVC voice re-voices the same clips; no retrieval index (0 is always allowed) and
+# no pitch shift, so the figure is the conversion's own.
+RVC_PARAMS = {"index_rate": 0.0, "protect_rate": 0.33, "n_semitones": 0}
+
+
+def _rvc_points(model: str) -> list[Point]:
+    return [
+        Point(20.0, dict(RVC_PARAMS), inputs={"speech.ogg": ASSETS / "speech-20s.ogg"}),
+        Point(60.0, dict(RVC_PARAMS), inputs={"speech.ogg": ASSETS / "speech-minute.ogg"}),
+    ]
+
+
 def passages(count: int) -> list[str]:
     """`count` distinct passages of a few sentences each, the same on every machine."""
     sentences = [part.strip() + "." for part in PARAGRAPH.split(".") if part.strip()]
@@ -232,6 +245,10 @@ SPECS: dict[str, KindSpec] = {
     KIND_ASR: KindSpec(
         KIND_ASR, None, "seconds of speech", "s", "real-time factor",
         _asr_points, _items,
+    ),
+    KIND_RVC: KindSpec(
+        KIND_RVC, None, "seconds of speech", "s", "real-time factor",
+        _rvc_points, _items,
     ),
     KIND_EMBED: KindSpec(
         KIND_EMBED, "load-model", "passages in a batch", "items", "items per second",
@@ -449,9 +466,10 @@ def speed_figure(spec: KindSpec, points: list[dict[str, Any]]) -> dict[str, Any]
         return {"name": spec.speed, "value": round(point["size"] / point["job_s"], 2),
                 "note": f"{point['size']:.0f} passages in {point['job_s']:.2f} s, one call, "
                         "the model already loaded"}
-    if spec.kind == KIND_ASR:
+    if spec.kind in (KIND_ASR, KIND_RVC):
+        verb = "transcribe" if spec.kind == KIND_ASR else "re-voice"
         return {"name": spec.speed, "value": round(point["job_s"] / point["size"], 3),
-                "note": f"{point['job_s']:.1f} s to transcribe {point['size']:.0f} s of "
+                "note": f"{point['job_s']:.1f} s to {verb} {point['size']:.0f} s of "
                         "speech, the worker starting the model included; under 1 is faster "
                         "than real time"}
     return {"name": spec.speed, "value": round(point["job_s"] / point["size"], 3),
@@ -614,7 +632,7 @@ def engine_of(kind: str, model: str, backend: str) -> str | None:
 
             voice = load_all_voices().get(model)
             return None if voice is None else str(voice.narrator_engine)
-        if kind in (KIND_ASR, *VERB_KINDS):
+        if kind in (KIND_ASR, KIND_RVC, *VERB_KINDS):
             manifest = _manifest(kind, model)
             if manifest is None or not manifest.supports(backend):
                 return None
@@ -639,6 +657,10 @@ def _manifest(kind: str, model: str) -> Any:
         from .asrmodels import load_asr_manifest
 
         return load_asr_manifest(model)
+    if kind == KIND_RVC:
+        from .rvcmodels import load_rvc_manifest
+
+        return load_rvc_manifest(model)
     from .manifests import load_manifest
 
     return load_manifest(model)
@@ -671,6 +693,8 @@ def _env_of(kind: str, engine: str, backend: str) -> Any:
         return jobenv.worker_env("image", backend)
     if kind == KIND_ASR and engine in _ASR_ENV:
         return jobenv.worker_env(_ASR_ENV[engine], backend)
+    if kind == KIND_RVC:
+        return jobenv.worker_env("rvc", backend)
     return None
 
 
@@ -729,7 +753,7 @@ def need_bytes(kind: str, model: str, backend: str) -> int | None:
             from .voicecatalog import load_all_voices
 
             manifest: Any = load_all_voices().get(model)
-        elif kind in (KIND_ASR, *VERB_KINDS):
+        elif kind in (KIND_ASR, KIND_RVC, *VERB_KINDS):
             manifest = _manifest(kind, model)
         elif kind == KIND_IMAGE:
             from .imagemodels import load_image_manifest
@@ -879,3 +903,133 @@ class ClimbStopped(Exception):
 
 def gib(value: int | None) -> str:
     return "-" if value is None else f"{value / GIB:.2f} GiB"
+
+
+# ---- the per-process allowance (CRU-48) -------------------------------------------------------
+#
+# Every process that runs on the card holds its own context (CUDA's, or Metal's on a Mac)
+# before it holds any model. Two jobs side by side carry two of them, so placement adds one
+# allowance per process. It is measured on this machine, never guessed: an empty worker
+# starts the GPU runtime and does nothing else, and what the card (or, on a Mac, the
+# process's memory) rose by is the allowance.
+
+ALLOWANCE_KIND = "allowance"
+ALLOWANCE_MODEL = "gpu-context"
+_ALLOWANCE_PROBE = {
+    "torch": (
+        "import sys, torch\n"
+        "torch.zeros(1, device='cuda').add_(1)\n"
+        "torch.cuda.synchronize()\n"
+        "print('ready', flush=True)\n"
+        "sys.stdin.read()\n"
+    ),
+    "mlx": (
+        "import sys, mlx.core as mx\n"
+        "x = mx.zeros(1) + 1\n"
+        "mx.eval(x)\n"
+        "print('ready', flush=True)\n"
+        "sys.stdin.read()\n"
+    ),
+}
+ALLOWANCE_SETTLE_S = 3.0
+ALLOWANCE_READY_S = 120.0
+
+
+def allowance_pythons(home: Path, backend: str) -> list[tuple[Path, str]]:
+    """The installed worker envs that can start the GPU runtime: (python, "torch"|"mlx")."""
+    from . import jobenv
+
+    runtime = "mlx" if backend == "mlx-darwin" else "torch"
+    found = []
+    for job_type in ("rvc", "align", "image", "segment", "score"):
+        try:
+            python = jobenv.env_python(home, jobenv.worker_env(job_type, backend))
+        except Exception:
+            continue
+        if python.is_file():
+            found.append((python, runtime))
+    return found
+
+
+def read_allowance(home: Path, backend: str) -> int | None:
+    """This machine's measured per-process allowance in bytes; None before it is measured."""
+    found = read(home, ALLOWANCE_KIND, ALLOWANCE_MODEL, backend)
+    total = None if found is None else found.get("total_bytes")
+    return int(total) if isinstance(total, int) and total > 0 else None
+
+
+def _rss_bytes(pid: int) -> int | None:
+    import subprocess
+
+    try:
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return int(out) * 1024 if out.isdigit() else None
+
+
+def measure_allowance(
+    machine: measure.Machine, *, home: Path, backend: str, crucible_version: str,
+    step: Callable[[str], None] = lambda text: None,
+    pythons: list[tuple[Path, str]] | None = None,
+) -> dict[str, Any]:
+    """Start an empty GPU worker, read what it takes, stop it, and keep the figure."""
+    import subprocess
+
+    measure.refuse_unless_idle(machine)
+    choices = allowance_pythons(home, backend) if pythons is None else pythons
+    if not choices:
+        raise ApiError(409, "nothing_to_measure",
+                       "no installed worker env can start the GPU runtime (rvc, align, "
+                       "image, segment or score); install one first")
+    python, runtime = choices[0]
+    unified = machine.card_used is None
+    before = None if unified else machine.card_used()
+    step(f"start an empty {runtime} worker ({python})")
+    process = subprocess.Popen([str(python), "-c", _ALLOWANCE_PROBE[runtime]],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    peak = 0
+    try:
+        deadline = time.monotonic() + ALLOWANCE_READY_S
+        line = ""
+        while time.monotonic() < deadline and process.poll() is None:
+            line = process.stdout.readline() if process.stdout else ""
+            if line.strip() == "ready":
+                break
+        if line.strip() != "ready":
+            raise ApiError(500, "allowance_probe_failed",
+                           f"the empty {runtime} worker did not start: "
+                           f"{(process.stderr.read() if process.stderr else '')[-400:]}")
+        end = time.monotonic() + ALLOWANCE_SETTLE_S
+        while time.monotonic() < end:
+            if unified:
+                peak = max(peak, _rss_bytes(process.pid) or 0)
+            else:
+                peak = max(peak, machine.card_used() - before)  # type: ignore[operator, misc]
+            time.sleep(0.25)
+    finally:
+        # Its stdin closing ends it; SIGTERM only if it does not (never SIGKILL a GPU process).
+        try:
+            if process.stdin:
+                process.stdin.close()
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait(timeout=30)
+    now = datetime.now(timezone.utc)
+    identity = machine.system()
+    record = {
+        "kind": ALLOWANCE_KIND, "model": ALLOWANCE_MODEL, "backend": backend, "form": None,
+        "engine": runtime, "basis": "measured", "machine": machine.name,
+        "date": now.date().isoformat(), "measured_at": now.isoformat(),
+        "crucible_version": crucible_version, "os": identity.get("os"),
+        "driver": identity.get("driver"),
+        "total_bytes": max(0, int(peak)) or None,
+        "of": "process memory" if unified else "card",
+        "python": str(python),
+    }
+    keep(home, record)
+    step(f"one more process on the GPU takes {gib(record['total_bytes'])}")
+    return record

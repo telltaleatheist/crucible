@@ -532,6 +532,13 @@ class TaskStore:
             stages += 1
             self._from_thread(task, "step", {"name": text, "index": min(stages, 6), "total": 6})
 
+        if task.request["kind"] == measurejobs.ALLOWANCE_KIND:
+            # The per-process allowance (CRU-48): an empty GPU worker, nothing loaded.
+            task.result = await asyncio.to_thread(
+                measurejobs.measure_allowance, machine, home=self._config.home,
+                backend=self._backend.kind, crucible_version=VERSION, step=step,
+            )
+            return
         try:
             task.result = await asyncio.to_thread(
                 measurejobs.run, task.request["kind"], task.request["model"], machine, door,

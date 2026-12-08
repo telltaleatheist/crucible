@@ -167,6 +167,8 @@ class Waiting:
     card_wait: CardWait | None = None
     kept: Kept | None = None
     keep_wait: KeepWait | None = None
+    # When it was last weighed for the side lane (CRU-48, monotonic seconds); paced.
+    side_checked_at: float | None = None
 
     @property
     def expires_at(self) -> datetime:

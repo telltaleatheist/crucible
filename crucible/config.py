@@ -52,6 +52,9 @@ INIT_AUTH_MODE = AUTH_NONE
 DEFAULT_RETENTION_DAYS = 7
 
 DEFAULT_INSTALL_ON_SUBMIT = True
+# `[jobs] side_lane` (CRU-48): a second job may run beside the one on the lane when its
+# measured peak fits what is free and the GPU is not pinned. On unless turned off.
+DEFAULT_SIDE_LANE = True
 
 DEFAULT_ENABLE_IMAGE = False
 
@@ -179,6 +182,7 @@ class Config:
     retention_days: int = DEFAULT_RETENTION_DAYS
     desktop_allowance_note: str = ""
     install_on_submit: bool = DEFAULT_INSTALL_ON_SUBMIT
+    side_lane: bool = DEFAULT_SIDE_LANE
     capability: CapabilityRecord | None = None
     routes: tuple[RouteRecord, ...] = ()
     upstreams: tuple[UpstreamRecord, ...] = ()
@@ -1169,6 +1173,7 @@ def load_config(
         enable_video=_optional_jobs_flag(table, "enable_video", DEFAULT_ENABLE_VIDEO),
         enable_score=_optional_jobs_flag(table, "enable_score", DEFAULT_ENABLE_SCORE),
         install_on_submit=_install_on_submit(table),
+        side_lane=_optional_jobs_flag(table, "side_lane", DEFAULT_SIDE_LANE),
         retention_days=_retention_days(table),
         desktop_allowance_bytes=_require(
             table, "accelerator", "desktop_allowance_bytes", int

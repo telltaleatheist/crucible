@@ -7,6 +7,14 @@ notes.
 
 ## Unreleased
 
+- **Two jobs can run at once when they fit (CRU-48, step B).** An RVC or ASR job can now run beside the job already running instead of waiting for it. Owen, 2026-12-07: "if the user wants to load two models at once, and theyll both fit at the same time, they should be able to".
+  - **When it runs beside:** both jobs have a peak measured on this machine, what is free on the card leaves room for that peak plus one per-process allowance, and the GPU hasn't been near 100% busy in the last few seconds. Otherwise the job waits its turn, as before.
+  - **Unmeasured jobs:** a job with no measured peak never runs beside another.
+  - **The allowance** is measured, not guessed: `measure` with `kind` `allowance` starts an empty GPU worker and records what it took.
+  - **RVC voices** can now be measured (`kind` `rvc`).
+  - **Seeing it:** `/v1/activity` shows the side lane under `slots.side` and both jobs under `running`.
+  - **Turning it off:** `[jobs] side_lane = false`.
+
 ## 3.8.6 — 2026-12-07
 
 - **`release-update.sh` ends by naming the machines that now offer Update now**, and the release each runs. It no longer says a machine will offer one when it already runs the release.

@@ -43,8 +43,7 @@ def working(ctx: AppContext) -> list[str]:
     """Everything a restart would cut short, one line each; empty when nothing would be."""
     store, residency = ctx.store, ctx.residency
     found: list[str] = []
-    running = store.running
-    if running is not None:
+    for running in store.running_jobs():  # the lane's job and the side lane's (CRU-48)
         found.append(
             f"job {running.id} ({running.type}) {round(running.progress * 100)}% done"
             + ("" if running.client is None else f" for {running.client}")

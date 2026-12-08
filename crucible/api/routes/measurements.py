@@ -34,6 +34,10 @@ def measurements_view(ctx: AppContext) -> dict[str, Any]:
         ),
         "last_climb": measureclimb.last_climb(ctx.config.home),
         "other_rows": measurejobs.table(ctx.config.home, others, kind),
+        # What one more process on the GPU takes here (CRU-48); null until measured.
+        "allowance": measurejobs.read(
+            ctx.config.home, measurejobs.ALLOWANCE_KIND, measurejobs.ALLOWANCE_MODEL, kind
+        ),
         "kind_climbs": {
             name: _kind_climb(ctx, name, others, budget) for name in measurejobs.KINDS
         },
@@ -54,7 +58,7 @@ def _kind_climb(ctx: AppContext, kind: str, others: list[tuple[str, str, bool]],
     loads = measureclimb.estimate(ordered, start)["loads"]
     noun = {"tts": "voices", "image": "image models", "audio": "audio models",
             "asr": "transcribers", "embed": "embedding models",
-            "rerank": "rerank models"}[kind]
+            "rerank": "rerank models", "rvc": "RVC voices"}[kind]
     return {
         "start": None if not ordered else ordered[start].model,
         "models": loads,
@@ -120,6 +124,10 @@ def other_subjects(config: Any, backend: Any) -> list[tuple[str, str, bool]]:
                 kind = None
         if kind not in measurejobs.KINDS or subject.id in zeroshot:
             continue
+        if kind == measurejobs.KIND_RVC and measurejobs.engine_of(
+            kind, subject.id, backend.kind
+        ) is None:
+            continue  # the shared RVC base assets, not a voice (CRU-48)
         found.append((kind, subject.id, subject.installed() is not None))
     return found
 
