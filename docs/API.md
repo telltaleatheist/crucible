@@ -792,6 +792,7 @@ What this server is doing and how far along, in one read with no job id. A displ
 | `catalog` | ActivityCatalog | yes | — | Recent removals through `DELETE /v1/catalog/{kind}/{id}`. |
 | `session` | SessionState or null | yes | — |  |
 | `slots` | ActivitySlots | yes | — | Every lane this server admits work through. |
+| `budget` | object or null | no | — |  |
 | `updating` | object or null | no | — |  |
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
@@ -2809,6 +2810,7 @@ Every request and answer schema the routes above refer to, for a reader followin
 | `catalog` | ActivityCatalog | yes | — | Recent removals through `DELETE /v1/catalog/{kind}/{id}`. |
 | `session` | SessionState or null | yes | — |  |
 | `slots` | ActivitySlots | yes | — | Every lane this server admits work through. |
+| `budget` | object or null | no | — |  |
 | `updating` | object or null | no | — |  |
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
