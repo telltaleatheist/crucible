@@ -41,7 +41,13 @@ S2PRO_IDS = {
 DRAMA3_STOCK = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3" / "sglang_model.py.txt"
 DRAMA3_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_HOST_EMBED_SCRIPT
 DRAMA3_REL = "lib/python3.12/site-packages/sglang_omni/models/fishaudio_drama3/sglang_model.py"
-DRAMA3_IDS = {envpatches.SGLANG_OMNI_DRAMA3_HOST_EMBED.id}
+VOCODER_STOCK = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3" / "stages.py.txt"
+VOCODER_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_DECODE_ONLY_VOCODER_SCRIPT
+VOCODER_REL = "lib/python3.12/site-packages/sglang_omni/models/fishaudio_drama3/stages.py"
+DRAMA3_IDS = {
+    envpatches.SGLANG_OMNI_DRAMA3_HOST_EMBED.id,
+    envpatches.SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER.id,
+}
 
 
 def s2pro_stock(rel: str) -> str:
@@ -61,6 +67,8 @@ def make_020_env(root: Path, *, s2pro: dict[str, str] | None = None) -> Path:
     drama3.parent.mkdir(parents=True, exist_ok=True)
     with open(drama3, "w", encoding="utf-8", newline="") as handle:
         handle.write(DRAMA3_STOCK.read_text(encoding="utf-8"))
+    with open(env / VOCODER_REL, "w", encoding="utf-8", newline="") as handle:
+        handle.write(VOCODER_STOCK.read_text(encoding="utf-8"))
     return env
 
 
@@ -223,6 +231,7 @@ def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) 
         envpatches.STALL_GUARD_SCRIPT,
         envpatches.S2PRO_SM86_SCRIPT,
         envpatches.DRAMA3_HOST_EMBED_SCRIPT,
+        envpatches.DRAMA3_DECODE_ONLY_VOCODER_SCRIPT,
     ])
     every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
     assert {rows[i] for i in every} == {"applied"}
@@ -290,6 +299,58 @@ def test_drama3_host_embed_refuses_a_drifted_anchor_and_writes_nothing(tmp_path:
     assert done.returncode == 2 and "ANCHOR_NOT_FOUND" in done.stderr
     assert target.read_text(encoding="utf-8") == drifted
     assert not Path(str(target) + ".orig").exists()
+
+
+# ---------------------------------------------------------------- the decode-only vocoder
+
+
+def run_vocoder_patch(env: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(VOCODER_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+
+
+def test_decode_only_vocoder_drops_the_encode_half_before_moving_the_codec(
+    tmp_path: Path,
+) -> None:
+    env = make_020_env(tmp_path)
+    done = run_vocoder_patch(env)
+    assert done.returncode == 0, done.stderr
+    body = (env / VOCODER_REL).read_text(encoding="utf-8")
+    compile(body, "stages.py", "exec")
+    assert body.count(envpatches.DRAMA3_DECODE_ONLY_VOCODER_TAG) == 1
+    vocoder = body[body.index("def create_vocoder_executor("):]
+    order = [
+        'codec = load_codec(resolve_codec_directory(codec_path), "cpu")',
+        "codec.encoder = torch.nn.Identity()",
+        "codec.quantizer.pre_module = torch.nn.Identity()",
+        "codec.quantizer.downsample = torch.nn.Identity()",
+        "codec.fold_weight_norm()",
+        "codec.to(torch_device)",
+    ]
+    assert [vocoder.index(line) for line in order] == sorted(
+        vocoder.index(line) for line in order
+    )
+    # The preprocessing stage keeps its whole codec: it encodes references.
+    preprocessing = body[: body.index("def create_vocoder_executor(")]
+    assert "codec = load_codec(codec_directory, resolved_device)" in preprocessing
+    snapshot = Path(str(env / VOCODER_REL) + ".orig")
+    assert snapshot.read_text(encoding="utf-8") == VOCODER_STOCK.read_text(encoding="utf-8")
+    again = run_vocoder_patch(env)
+    assert again.returncode == 0 and "ALREADY_PATCHED " in again.stdout
+    assert (env / VOCODER_REL).read_text(encoding="utf-8") == body
+
+
+def test_decode_only_vocoder_refuses_another_version(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    init = env / "lib/python3.12/site-packages/sglang_omni/__init__.py"
+    init.write_text('__version__ = "0.2.1"\n', encoding="utf-8")
+    done = run_vocoder_patch(env)
+    assert done.returncode == 2 and "VERSION_MISMATCH" in done.stderr
+    assert (env / VOCODER_REL).read_text(encoding="utf-8") == VOCODER_STOCK.read_text(
+        encoding="utf-8"
+    )
 
 
 # ---------------------------------------------------------------- the recipe

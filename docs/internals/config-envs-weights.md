@@ -645,6 +645,17 @@ factory's device stays None, which resolves to the current CUDA card. Running th
 stages on the CPU takes `--preprocessing.factory.device cpu --vocoder.factory.device
 cpu`.
 
+**The Drama 3 decode-only vocoder** (`patch_sglang_omni_drama3_decode_only_vocoder.py`,
+sglang-omni 0.2.0 only, row `sglang-omni-drama3-decode-only-vocoder`, CRU-55). The
+vocoder stage loaded the whole 1.87 GB fp32 Fish codec, but it only decodes. The patch
+loads it on the CPU, swaps the encoder, `quantizer.pre_module` and
+`quantizer.downsample` for `nn.Identity` (1.06 GiB), and then moves it to the stage's
+device. Decode is bit-identical (checked on the CPU), and the 704 MiB that's left is
+all the vocoder needs. It doesn't make an fp32 vocoder fit on the 3090 Ti, though: a
+non-streaming decode runs the whole clip at once at ~5 MB of fp32 activations per
+frame, so a 10 s clip needs ~1 GiB and the 2048-frame cap needs ~10 GiB. On the PC
+the vocoder stays on the CPU, which caps the aggregate at ~1.1x realtime.
+
 The four mlx-lm 0.31.3 patches (`llm` env, mlx-darwin only).
 `MlxLmEngine.start` refuses `llm_env_unpatched` unless all four report `applied`:
 

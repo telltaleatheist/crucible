@@ -595,6 +595,30 @@ SGLANG_OMNI_DRAMA3_HOST_EMBED = EnvPatch(
     versions=("0.2.0",),
 )
 
+DRAMA3_DECODE_ONLY_VOCODER_SCRIPT = "patch_sglang_omni_drama3_decode_only_vocoder.py"
+DRAMA3_DECODE_ONLY_VOCODER_TAG = (
+    "# PATCH (crucible drama3-decode-only-vocoder v1, "
+    "envs/tts/patches/patch_sglang_omni_drama3_decode_only_vocoder.py)"
+)
+SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER = EnvPatch(
+    id="sglang-omni-drama3-decode-only-vocoder",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/stages.py",
+    marker=DRAMA3_DECODE_ONLY_VOCODER_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_DECODE_ONLY_VOCODER_SCRIPT,
+    why=(
+        "sglang-omni 0.2.0's Drama 3 vocoder stage loads the whole 1.87 GB fp32 Fish "
+        "codec onto its device although it only decodes; the encoder, pre_module and "
+        "downsample (1.06 GiB) serve reference encoding, which preprocessing does "
+        "with its own codec. The patch drops them before moving the codec, so the "
+        "fp32 vocoder fits on the 3090 Ti beside Drama 3 int4 (CRU-55); decode is "
+        "bit-identical"
+    ),
+    versions=("0.2.0",),
+)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -609,6 +633,7 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER,
     SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER,
     SGLANG_OMNI_DRAMA3_HOST_EMBED,
+    SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER,
 )
 
 
@@ -851,7 +876,10 @@ __all__ = [
     "REGISTRY",
     "REPAIRABLE",
     "DRAMA3_HOST_EMBED_SCRIPT",
+    "DRAMA3_DECODE_ONLY_VOCODER_SCRIPT",
+    "DRAMA3_DECODE_ONLY_VOCODER_TAG",
     "DRAMA3_HOST_EMBED_TAG",
+    "SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER",
     "SGLANG_OMNI_DRAMA3_HOST_EMBED",
     "SGLANG_OMNI_STALL_GUARD_MODEL",
     "SGLANG_OMNI_STALL_GUARD_MODEL_RUNNER",
