@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from crucible import cli, jobenv, pairing
 from crucible.config import config_path, load_config
 from crucible.errors import NoViableBackend
 from crucible.interfaces import InterfaceError
-from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING
+from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING, engine_unavailable
 
 from .conftest import FAKE_BACKEND
 
@@ -348,6 +349,12 @@ def test_this_build_ships_a_tts_recipe_for_every_env_a_voice_can_need(
     home: Path, viable: None
 ) -> None:
     for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+        unavailable = engine_unavailable(engine, "cuda-linux")
+        if unavailable is not None:
+            # No env on purpose (Drama 3 on the PC): the env lookup names why, in words.
+            with pytest.raises(jobenv.EnvError, match=re.escape(unavailable)):
+                jobenv.tts_env(engine, "cuda-linux")
+            continue
         assert jobenv.recipe_for(jobenv.tts_env(engine, "cuda-linux")).is_file()
     mac = {
         jobenv.recipe_for(jobenv.tts_env(engine, "mlx-darwin"))
