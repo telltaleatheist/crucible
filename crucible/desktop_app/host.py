@@ -71,8 +71,10 @@ class LocalHost:
 
     def _service_install(self) -> None:
         argv = [sys.executable, "-m", "crucible.cli", "service", "install"]
+        # CRU-51: no console window, even when this window runs under python.exe.
         done = subprocess.run(argv, capture_output=True, text=True, timeout=SERVICE_INSTALL_SECONDS,
-                              env=dict(os.environ, CRUCIBLE_HOME=str(self.home)))
+                              env=dict(os.environ, CRUCIBLE_HOME=str(self.home)),
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if done.returncode != 0:
             said = (done.stderr or done.stdout).strip().splitlines()[-3:]
             raise HostRefusal(

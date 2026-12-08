@@ -263,7 +263,40 @@ class Host:
             log(f"guest release: no guest to carry (owner={self.context.presence.owner.value})")
             self.decide_engine()
             return
+        self._publish_host_pointer()
         self._carry_guest()
+
+    def _publish_host_pointer(self) -> None:
+        """Tell the guest which windowless Python this host runs (CRU-51), so its Update now
+        starts the update helper through pythonw.exe (no console window) rather than
+        powershell.exe (crucible/selfupdate.py, HOST_RECORD). A failure is logged and the
+        guest falls back to its old launch."""
+        import base64
+        import json
+
+        from ..selfupdate import HOST_RECORD
+        from ..wsl import GUEST_HOME, guest_shell_argv
+
+        context = self.context
+        pythonw = Path(sys.executable).with_name("pythonw.exe")
+        record = {
+            "pythonw": str(pythonw),
+            "record": str(context.home / "installation.json"),
+            "release": VERSION,
+        }
+        data = base64.b64encode(json.dumps(record).encode("utf-8")).decode("ascii")
+        script = (f'mkdir -p "{GUEST_HOME}" && printf %s {data} | base64 -d '
+                  f'> "{GUEST_HOME}/{HOST_RECORD}"')
+        try:
+            done = context.runner.run(guest_shell_argv(context.watcher.distro, script),
+                                      timeout_s=60.0)
+        except Exception as exc:
+            context.log.write(f"host pointer: not written ({type(exc).__name__}: {exc})")
+            return
+        if done.ok:
+            context.log.write(f"host pointer: the guest's {HOST_RECORD} names {pythonw}")
+        else:
+            context.log.write(f"host pointer: not written: {done.output_tail()}")
 
     def _carry_guest(self) -> None:
         context = self.context

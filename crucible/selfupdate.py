@@ -206,9 +206,57 @@ def _helper(state_dir: Path, name: str) -> Path:
     return copy
 
 
+# CRU-51: where the Windows host tells its guest which windowless Python it runs. The host
+# writes it at every start (crucible/host/app.py, Host._publish_host_pointer).
+HOST_RECORD = "host-installation.json"
+
+# Run by the host's pythonw.exe (a windowless program, so starting it from WSL opens no
+# console): it starts update-window.ps1 with CREATE_NO_WINDOW, in %TEMP% and with the output
+# files the PowerShell launch used, then exits; the helper outlives it.
+WINDOWLESS_LAUNCH = (
+    "import os, subprocess, sys\n"
+    "out, err = sys.argv[1], sys.argv[2]\n"
+    "subprocess.Popen(['powershell.exe', *sys.argv[3:]], creationflags=0x08000000,\n"
+    "                 cwd=os.environ.get('TEMP') or None, stdin=subprocess.DEVNULL,\n"
+    "                 stdout=open(out, 'ab'), stderr=open(err, 'ab'), close_fds=True)\n"
+)
+
+
+def host_record(home: Path) -> dict[str, Any] | None:
+    """What the Windows host wrote about itself into this guest (HOST_RECORD); None when it
+    wrote nothing (an older host) or the file does not read."""
+    import json
+
+    try:
+        found = json.loads((Path(home) / HOST_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("pythonw"), str) else None
+
+
+def _linux_path(windows_path: str) -> str:
+    import subprocess
+
+    done = subprocess.run(["wslpath", "-u", windows_path], capture_output=True, text=True,
+                          timeout=10)
+    if done.returncode != 0:
+        raise updatekit.UpdateRefused(
+            f"cannot name {windows_path} for WSL: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def _say(line: str) -> None:
+    import sys
+
+    print(f"crucible: {line}", file=sys.stderr)
+
+
 def installer_command(state_dir: Path, version: str, file: Path, *,
                       wsl: bool | None = None, winpath: Callable[[Path], str] = _wslpath,
-                      port: int = 7100) -> list[str]:
+                      port: int = 7100,
+                      record: Callable[[Path], "dict[str, Any] | None"] = host_record,
+                      linuxpath: Callable[[str], str] = _linux_path,
+                      say: Callable[[str], None] = _say) -> list[str]:
     """How this machine installs `file` (the release's own installer), through a helper that
     shows the person it is updating (CRU-46):
     - a PC (this server in WSL): update-window.ps1, started as a hidden Windows process so it
@@ -221,9 +269,24 @@ def installer_command(state_dir: Path, version: str, file: Path, *,
     if wsl if wsl is not None else in_wsl():
         helper = winpath(_helper(state_dir, WINDOW_HELPER))
         script, log = winpath(file), winpath(state_dir / INSTALL_OUTPUT)
-        quoted = [f"'{part}'" for part in (
-            "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper, "-Installer", script,
-            "-Release", version, "-Log", log, "-Port", str(port))]
+        arguments = ("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", helper,
+                     "-Installer", script, "-Release", version, "-Log", log, "-Port", str(port))
+        host = record(state_dir.parent)
+        if host is not None:
+            # CRU-51: a console program started from WSL gets a console window of its own,
+            # which took Owen out of his game; the host's pythonw.exe has none, and it starts
+            # the helper with CREATE_NO_WINDOW. The helper shows its own progress window.
+            return [linuxpath(host["pythonw"]), "-c", WINDOWLESS_LAUNCH,
+                    f"{log}.window", f"{log}.window.err", *arguments]
+        why = (f"no {HOST_RECORD} from the Windows host in {state_dir.parent} (a host older "
+               "than CRU-51), so the update starts through powershell.exe, which may flash a "
+               "console window")
+        say(why)
+        try:
+            updatekit.install.append_log(state_dir, "note", release=f"v{version}", why=why)
+        except OSError:
+            pass
+        quoted = [f"'{part}'" for part in arguments]
         return [
             "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
             "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP "

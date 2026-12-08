@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Nothing Crucible starts on a PC opens a console window (CRU-51).** Console windows had been taking the focus away from whatever was in front, a game included.
+  - **Update now:** it used to start `powershell.exe` from WSL, and Windows gives such a program a console window of its own. It now starts the Windows host's own `pythonw.exe`, which has no console, and that starts the update helper with `CREATE_NO_WINDOW`. The helper's progress window still shows.
+  - **How the guest finds it:** the Windows host writes the path to its `pythonw.exe` into the guest at every start (`host-installation.json`). A guest without that file, because its host is older, falls back to the old launch and logs that it did.
+  - **Repair:** the window's Repair button also runs without a console now.
+
 ## 3.10.4 — 2026-12-07
 
 - **The side lane counts a voice the running job loaded itself (CRU-48).** Once the voice has finished loading and its engine has taken its memory, an RVC or transcription job can run beside that job. Before, only a voice that was already loaded when the job started counted. Separately, nothing runs beside the lane's job while an app holds an open queue session.
