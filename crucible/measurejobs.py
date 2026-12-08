@@ -191,8 +191,10 @@ def _asr_points(model: str) -> list[Point]:
 
 
 # CRU-48: an RVC voice re-voices the same clips; no retrieval index (0 is always allowed) and
-# no pitch shift, so the figure is the conversion's own.
-RVC_PARAMS = {"index_rate": 0.0, "protect_rate": 0.33, "n_semitones": 0}
+# no pitch shift, so the figure is the conversion's own. The clips are Opus, which holds no
+# 40 kHz: a voice that writes 40 kHz (deathstalker-rvc-v3) is asked for the input's rate.
+RVC_PARAMS = {"index_rate": 0.0, "protect_rate": 0.33, "n_semitones": 0,
+              "output_rate": "input"}
 
 
 def _rvc_points(model: str) -> list[Point]:
