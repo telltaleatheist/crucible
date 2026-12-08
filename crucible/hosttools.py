@@ -877,3 +877,154 @@ def ensure_llama_server(
         f"({target.stat().st_size / 1e6:.1f} MB unpacked from a "
         f"{build.bytes / 1e6:.1f} MB download; sha256 {build.sha256[:12]}...)"
     )
+
+
+# audio.cpp's server, which serves Fish Audio Drama 3 on the Mac (CRU-54). Upstream's own
+# Metal release build, pinned by sha256 and placed as it ships: the archive holds
+# audiocpp_server, audiocpp_cli and audiocpp_gguf at its root, each linking only system
+# frameworks (otool -L), so nothing beside them is needed. The server is what the drama3
+# narrator starts; audiocpp_gguf is the converter a fine-tune's per-voice GGUF is built
+# with. v0.9.7 renders byte-identical WAVs to a source build of main@12fdf0fc (same seed,
+# same request, owens-mac-studio 2026-12-08).
+AUDIOCPP_PROGRAMS: tuple[str, ...] = ("audiocpp_server", "audiocpp_gguf")
+
+AUDIOCPP_STAMP_NAME = "audiocpp.json"
+
+AUDIOCPP_BUILDS: dict[str, ToolBuild] = {
+    "darwin-arm64": ToolBuild(
+        version="v0.9.7-metal",
+        url=(
+            "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.7/"
+            "audio-v0.9.7-bin-macos-arm64-metal.tar.gz"
+        ),
+        sha256="10a56675e169c68a3c61fbf87d9243e3cb549352e74babc919cdf93ab86f215f",
+        bytes=42_090_031,
+        root=".",
+        provenance=(
+            "0xShug0/audio.cpp v0.9.7 (tag object fec88ae2319534ccb5c2e42e6f7ef35ca9d3ff9c, "
+            "`audiocpp_server --version`: git b913f2e4 2026-11-30, Release, apple-clang "
+            "21) release asset audio-v0.9.7-bin-macos-arm64-metal.tar.gz, upstream's own "
+            "CI build with the fish_drama3 community model (#916) compiled in; MIT"
+        ),
+    ),
+}
+
+
+def audiocpp_build(platform_key: str | None = None) -> ToolBuild | None:
+    return AUDIOCPP_BUILDS.get(host_platform() if platform_key is None else platform_key)
+
+
+def audiocpp_stamp(home: Path) -> Path:
+    return home / TOOLS_DIR_NAME / AUDIOCPP_STAMP_NAME
+
+
+def audiocpp_path(home: Path, program: str = "audiocpp_server") -> Path:
+    return home / TOOLS_DIR_NAME / "bin" / program
+
+
+def audiocpp_placed(home: Path, build: ToolBuild) -> bool:
+    try:
+        record = json.loads(audiocpp_stamp(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(record, dict) or record.get("sha256") != build.sha256:
+        return False
+    return all(audiocpp_path(home, name).is_file() for name in AUDIOCPP_PROGRAMS)
+
+
+def _place_root_members(archive: Path, root: str, bin_dir: Path, names: tuple[str, ...]) -> None:
+    """Each of `names`, a regular file directly under `<root>/` of a .tar.gz, placed in
+    `bin_dir`. Every one is checked present before any is written, and each lands by
+    rename, so a refused archive leaves the old programs in place."""
+    with tarfile.open(archive, "r:gz") as bundle:
+        by_name = {
+            m.name: m for m in bundle.getmembers()
+            if m.isfile() and m.name.startswith(f"{root}/")
+        }
+        wanted = {name: by_name.get(f"{root}/{name}") for name in names}
+        missing = sorted(name for name, member in wanted.items() if member is None)
+        if missing:
+            raise KeyError(f"{missing} not in the archive")
+        for name, member in wanted.items():
+            partial = bin_dir / f".{name}.partial"
+            try:
+                source = bundle.extractfile(member)
+                if source is None:
+                    raise KeyError(f"{member.name} is not a file")
+                with source, partial.open("wb") as handle:
+                    shutil.copyfileobj(source, handle, _CHUNK_BYTES)
+                partial.chmod(0o755)
+                os.replace(partial, bin_dir / name)
+            finally:
+                partial.unlink(missing_ok=True)
+
+
+def ensure_audiocpp(
+    home: Path,
+    *,
+    on_line: Callable[[str], None] | None = None,
+    on_wait: Callable[[str], None] | None = None,
+    fetch: Callable[[str, Path], str] | None = None,
+) -> str:
+    build = audiocpp_build()
+    if build is None:
+        raise HostToolError(
+            "tool_unpinned",
+            f"there is no pinned audio.cpp build for {host_platform()}; Crucible "
+            f"places it for {sorted(AUDIOCPP_BUILDS)} only, and Fish Audio Drama 3 "
+            "has no engine on this machine without it",
+        )
+    tools = home / TOOLS_DIR_NAME
+    bin_dir = tools / "bin"
+    target = audiocpp_path(home)
+    if audiocpp_placed(home, build):
+        return f"audio.cpp: {build.version} already at {target}"
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".audiocpp-", dir=str(tools)))
+    started = time.monotonic()
+    try:
+        archive = staging / build.url.rsplit("/", 1)[-1]
+        if on_line is not None:
+            on_line(f"fetching {archive.name} ({build.bytes / 1e6:.0f} MB to download)")
+        measured = _fetcher(fetch, on_wait)(build.url, archive)
+        if measured != build.sha256:
+            raise HostToolError(
+                "tool_sha_mismatch",
+                f"{archive.name} hashed {measured}, and Crucible pins "
+                f"{build.sha256}. Nothing is placed: these are not the bytes of "
+                f"audio.cpp {build.version}",
+            )
+        try:
+            _place_root_members(archive, build.root, bin_dir, AUDIOCPP_PROGRAMS)
+        except (tarfile.TarError, KeyError, OSError) as exc:
+            raise HostToolError(
+                "tool_unpack_failed",
+                f"{archive.name} matched its sha256, but {list(AUDIOCPP_PROGRAMS)} "
+                f"could not be taken out of it: {type(exc).__name__}: {exc}",
+            ) from None
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+    audiocpp_stamp(home).write_text(
+        json.dumps(
+            {
+                "tool": "audio.cpp",
+                "programs": list(AUDIOCPP_PROGRAMS),
+                "version": build.version,
+                "platform": host_platform(),
+                "url": build.url,
+                "sha256": build.sha256,
+                "provenance": build.provenance,
+                "seconds": round(time.monotonic() - started, 1),
+                "placed": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return (
+        f"audio.cpp: {build.version} placed at {target} "
+        f"({target.stat().st_size / 1e6:.1f} MB; sha256 {build.sha256[:12]}...)"
+    )
