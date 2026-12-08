@@ -303,6 +303,8 @@ def _may_try_beside(request: JobRequest, ctx: AdmissionContext) -> bool:
         bool(getattr(ctx.config, "side_lane", False))
         and request.type in SIDE_TYPES
         and request.session is None
+        # An open queue session's client has the server to itself; nothing slips in beside.
+        and ctx.sessions.current() is None
         and not ctx.store.lane_free
         and ctx.store.side_free
         and ctx.store.running is not None

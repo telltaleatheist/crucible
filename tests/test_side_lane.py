@@ -61,10 +61,12 @@ def test_a_job_on_a_resident_preallocated_model_grows_by_nothing(monkeypatch: An
                             resident_at_start="sigma")
     residency = SimpleNamespace(warming=None, is_resident=lambda kind, model: True)
     assert sidelane.on_the_lane(store, residency, None, "cuda-linux").growth_bytes == 0
-    store.resident_at_start = None  # it loaded the voice itself: unknown growth
+    store.resident_at_start = None  # the job loaded the voice itself, and it is loaded now
+    assert sidelane.on_the_lane(store, residency, None, "cuda-linux").growth_bytes == 0
+    residency.warming = "sigma"  # still loading: its growth is not known yet
     assert sidelane.on_the_lane(store, residency, None, "cuda-linux").growth_bytes is None
-    residency.warming = "sigma"
-    store.resident_at_start = "sigma"
+    residency.warming = None
+    monkeypatch.setattr(sidelane, "_served_here", lambda home, model: False)
     assert sidelane.on_the_lane(store, residency, None, "cuda-linux").growth_bytes is None
 
 

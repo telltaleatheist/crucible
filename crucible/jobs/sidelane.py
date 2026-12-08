@@ -11,9 +11,10 @@ may now run on the *side lane*, beside the job on the lane, when every one of th
 - the side lane is on (`[jobs] side_lane`, on by default) and free;
 - both jobs have a peak measured on this machine (crucible/measurejobs.py): a job with no
   measured peak never runs beside another. The job on the lane is either such a worker (it
-  may still grow to its measured peak, so all of it is counted) or a job on a model that was
-  already resident when it started and whose engine took its memory at load (a chat model
-  or a voice: what is free now already has it);
+  may still grow to its measured peak, so all of it is counted) or a job on a model that is
+  resident and done loading, that has served here, and whose engine took its memory at load
+  (a chat model or a voice: what is free now already has it);
+- no queue session is open: its client has the server to itself;
 - what is free on the card now (on a Mac, the memory available now), less what the job on
   the lane may still take and a margin, holds the side job's measured peak plus one
   per-process allowance (the GPU runtime's own context, measured on this machine:
@@ -138,9 +139,10 @@ def on_the_lane(store: Any, residency: Any, home: Any, backend: str) -> OnTheLan
     else:
         effect = CARD_EFFECTS.get(job.type)
         kind = None if effect is None else effect.makes_resident
+        # On the card and done loading: its engine took its memory at load (whether it was
+        # resident when the job started or the job loaded it), so what is free now has it.
         resident_already = (
             kind in PREALLOCATED_KINDS and job.model is not None
-            and store.resident_at_start == job.model
             and residency.warming is None
             and residency.is_resident(kind, job.model)
             and _served_here(home, job.model)

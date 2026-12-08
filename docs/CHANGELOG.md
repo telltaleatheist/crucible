@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **The side lane counts a voice the running job loaded itself (CRU-48).** Once the voice has finished loading and its engine has taken its memory, an RVC or transcription job can run beside that job. Before, only a voice that was already loaded when the job started counted. Separately, nothing runs beside the lane's job while an app holds an open queue session.
+
 ## 3.10.3 — 2026-12-07
 
 - **A Mac now measures RVC and transcription workers (CRU-48).** These workers are never resident, so their memory was never read, and the measurement came back empty. On a Mac the figure is now how far available memory fell while the job ran.
