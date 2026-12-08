@@ -27,6 +27,8 @@ from .classnames import (
 )
 from .errors import ConfigError
 from .narratorengines import (
+    DRAMA3,
+    DRAMA3_MAX_NUM_SEQS,
     ESTIMATE_BASES,
     NARRATOR_ENGINE_SAMPLING,
     SERVING_ENVS,
@@ -1045,6 +1047,19 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                     "narrator's launcher refuses anything else by name"
                 )
             mem_fraction = float(mem_fraction)
+        if engine == DRAMA3:
+            if block["max_num_seqs"] != DRAMA3_MAX_NUM_SEQS:
+                raise ConfigError(
+                    f"{where}: max_num_seqs must be {DRAMA3_MAX_NUM_SEQS}, got "
+                    f"{block['max_num_seqs']}. audiocpp_server serves one session at a "
+                    "time; it has no batching to widen"
+                )
+            for lever in ("mem_fraction", "serving_env"):
+                if block.get(lever) is not None:
+                    raise ConfigError(
+                        f"{where}: {lever} is not a Drama 3 lever. {lever} configures "
+                        "sglang-omni, and Drama 3 on the Mac runs in audiocpp_server"
+                    )
         context_length = _tts_engine_lever(where, block, "context_length")
         if context_length is not None and context_length <= 0:
             raise ConfigError(

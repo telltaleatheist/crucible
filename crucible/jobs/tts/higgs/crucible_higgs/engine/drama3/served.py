@@ -45,6 +45,8 @@ THREADS_ENV = 'DRAMA3_THREADS'
 #: A JSON object of session options laid over SESSION_DEFAULTS, for measuring one lever
 #: at a time without a code change (CRU-54's optimization pass). Unset is the defaults.
 SESSION_OPTIONS_ENV = 'DRAMA3_SESSION_OPTIONS'
+#: `[tts.drama3] context_length` (Crucible writes it for every engine under this name).
+CONTEXT_LENGTH_ENV = 'HIGGS_CONTEXT_LENGTH'
 
 MODEL_ID = 'drama-3'
 FAMILY = 'fish_drama3'
@@ -99,6 +101,7 @@ def session_options(cache_dir: Optional[str] = None) -> dict:
     """SESSION_DEFAULTS, the persistent cache roots when Crucible named one, and then
     DRAMA3_SESSION_OPTIONS over the top."""
     options = dict(SESSION_DEFAULTS)
+    options['fish_drama3.context_length'] = context_length()
     if cache_dir:
         # Encoded reference VQ codes survive a restart: a book's reference is encoded once.
         options['fish_drama3.reference_cache_dir'] = cache_dir
@@ -112,6 +115,18 @@ def session_options(cache_dir: Optional[str] = None) -> dict:
             raise ValueError(f'{SESSION_OPTIONS_ENV} must be a JSON object of session options.')
         options.update(extra)
     return options
+
+
+def context_length() -> int:
+    """The context the server is started with: `[tts.drama3] context_length` when Crucible
+    names one, else DEFAULT_CONTEXT_LENGTH."""
+    raw = (os.environ.get(CONTEXT_LENGTH_ENV) or '').strip()
+    if not raw:
+        return DEFAULT_CONTEXT_LENGTH
+    value = int(raw)
+    if value < 1:
+        raise ValueError(f'{CONTEXT_LENGTH_ENV}={raw}: a context is at least 1 frame.')
+    return value
 
 
 def threads() -> int:

@@ -18,6 +18,7 @@ from typing import Any
 
 from .config import Config, rewrite_config, tts_engine_record
 from .errors import ConfigError
+from .narratorengines import HIGGS_V3, declared_tts_footprints
 
 LEVER_KEYS: tuple[str, ...] = (
     "memory_bytes_estimate",
@@ -42,6 +43,14 @@ def set_levers(config: Config, engine: str, patch: dict[str, Any]) -> Path:
     """Write `patch` into `[tts.<engine>]` (None removes an optional key) and keep the
     rest of the table and every other engine's as they were."""
     current = config.engine_footprint(engine)
+    if current is None and engine != HIGGS_V3:
+        # An engine added after a box's `crucible init` (Drama 3): its table starts from the
+        # numbers this build declares for the box's backend, and nothing else changes until
+        # then. Higgs's table is init's alone, and a box without one is refused by name.
+        current = next(
+            (e for e in declared_tts_footprints(config.backend_kind) if e.engine == engine),
+            None,
+        )
     if current is None:
         raise ConfigError(
             f"{UNSET}: this config states no [tts.{engine}] table, so there is nothing "
@@ -66,6 +75,8 @@ def set_levers(config: Config, engine: str, patch: dict[str, Any]) -> Path:
     footprints = tuple(
         written if entry.engine == engine else entry for entry in config.tts_engines
     )
+    if all(entry.engine != engine for entry in config.tts_engines):
+        footprints = (*footprints, written)
     return rewrite_config(config, tts_engines=footprints)
 
 

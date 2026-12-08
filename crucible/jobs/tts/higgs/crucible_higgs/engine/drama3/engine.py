@@ -318,7 +318,8 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
     config = Drama3Config(
         voice=resolved, gguf_path=gguf_path,
         sampling=getattr(resolved, 'sampling', None),
-        max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS)
+        max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
+        context_tokens=served.context_length())
     log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {gguf_path}, sampling "
         f'{config.applied_sampling()}', flush=True)
     return config

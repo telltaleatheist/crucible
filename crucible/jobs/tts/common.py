@@ -445,6 +445,14 @@ def _serving_width(manifest: VoiceManifest, serving_width: int | None) -> int | 
     return min(serving_width, manifest.serving.max_num_seqs)
 
 
+def _drama3_context_length() -> int | None:
+    """`[tts.drama3] context_length` on this box, or None (the worker's own 4096)."""
+    from ...voicecatalog import machine_footprint_of
+
+    footprint = machine_footprint_of(DRAMA3)
+    return None if footprint is None else footprint.context_length
+
+
 def _build_narrator(
     home: Path,
     manifest: VoiceManifest,
@@ -468,7 +476,11 @@ def _build_narrator(
         serving_stack=jobenv.tts_env(manifest.narrator_engine, spec.backend).serving_stack,
         max_num_seqs=_serving_width(manifest, serving_width),
         mem_fraction=None if serving is None else serving.mem_fraction,
-        context_length=None if serving is None else serving.context_length,
+        context_length=(
+            _drama3_context_length()
+            if manifest.narrator_engine == DRAMA3
+            else None if serving is None else serving.context_length
+        ),
         stall_guard=None if serving is None else serving.stall_guard_env,
         voices=voices,
         mlx_total_bytes=(

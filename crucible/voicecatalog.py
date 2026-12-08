@@ -7,7 +7,7 @@ from typing import Any
 from . import voicerefs, voicerepo
 from .config import crucible_home, tts_engine_footprints
 from .errors import ConfigError
-from .narratorengines import HIGGS_V3, NARRATOR_ENGINE_SAMPLING
+from .narratorengines import DRAMA3, HIGGS_V3, NARRATOR_ENGINE_SAMPLING
 from .voices import (
     MANIFEST_OVERRIDE,
     MANIFEST_REPO,
@@ -105,8 +105,39 @@ def engine_voices() -> dict[str, VoiceManifest]:
         except OSError as exc:
             raise VoiceError(f"could not read {path}: {exc}") from exc
         machine_serving = machine_serving_of(engine) if engine == HIGGS_V3 else None
-        found.update(parse_engine_base(text, path, engine, machine_serving))
+        rows = parse_engine_base(text, path, engine, machine_serving)
+        if engine == DRAMA3:
+            rows = {voice_id: _sized_here(row) for voice_id, row in rows.items()}
+        found.update(rows)
     return found
+
+
+def _sized_here(manifest: VoiceManifest) -> VoiceManifest:
+    """A Drama 3 row sized by this box's `[tts.drama3]` footprint, as a pinned Higgs voice is
+    by `[tts.higgs-v3]` (voicerepo.merge): the memory figure is the BOX's. A box that states
+    none keeps the figure the row declares."""
+    footprint = machine_footprint_of(DRAMA3)
+    if footprint is None:
+        return manifest
+    backends = {
+        arm: replace(
+            spec,
+            memory_bytes_estimate=footprint.memory_bytes_estimate,
+            estimate_basis=footprint.estimate_basis,
+            estimate_note=footprint.estimate_note,
+        )
+        for arm, spec in manifest.backends.items()
+    }
+    return replace(manifest, backends=backends)
+
+
+def machine_footprint_of(engine: str) -> Any:
+    """This box's `[tts.<engine>]` footprint, or None when it states none or its config
+    does not read (whatever reads the config for real refuses a bad one by name)."""
+    try:
+        return tts_engine_footprints(crucible_home()).get(engine)
+    except ConfigError:
+        return None
 
 
 def machine_serving_of(engine: str) -> dict[str, Any] | None:

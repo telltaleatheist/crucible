@@ -47,6 +47,7 @@ What each model's trainers and users say it expects, every claim cited and marke
 | LTX-2.5 Distilled: how to prompt it | `ltx-2.5-distilled` | [/v1/prompting/ltx-2.5-distilled.md](/v1/prompting/ltx-2.5-distilled.md) |
 | LTX-2.3 Dub-It: how to prompt it | `ltx-2.3-dubit` | [/v1/prompting/ltx-2.3-dubit.md](/v1/prompting/ltx-2.3-dubit.md) |
 | Higgs TTS v3: how to feed it text | every voice it serves | [/v1/prompting/higgs-v3.md](/v1/prompting/higgs-v3.md) |
+| Drama 3: how to feed it text, and rendering it vs Higgs (app guide) | every voice it serves | [/v1/prompting/drama3.md](/v1/prompting/drama3.md) |
 | Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it | `qwen3.5-0.8b`, `qwen3.5-2b`, `qwen3.5-4b`, `qwen3.5-4b-8bit`, `qwen3.5-9b`, `qwen3.5-9b-vl` | [/v1/prompting/qwen3.5.md](/v1/prompting/qwen3.5.md) |
 | Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it | `qwen3.8-27b-4bit`, `qwen3.8-27b-4bit-vl`, `qwen3.8-27b-8bit` | [/v1/prompting/qwen3.8-27b.md](/v1/prompting/qwen3.8-27b.md) |
 | Qwen3 Embedding 8B: how to use it | `qwen3-embedding-8b` | [/v1/prompting/qwen3-embedding-8b.md](/v1/prompting/qwen3-embedding-8b.md) |
@@ -1017,7 +1018,7 @@ Open the one streaming session this server will hold at a time, inside a queue s
 
 *Door:* token + `X-Crucible-Api: 1`
 
-**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md).
+**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md); [Drama 3: how to feed it text, and rendering it vs Higgs (app guide)](/v1/prompting/drama3.md).
 
 **Body** (`application/json`)
 
@@ -1849,7 +1850,7 @@ Starts narrator with a TTS voice and leaves it resident, for `tts` jobs and seri
 
 *Model:* A voice id (GET /v1/voices; each row gives its `kind` and `takes`), e.g. `deathstalker`.
 
-**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md).
+**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md); [Drama 3: how to feed it text, and rendering it vs Higgs (app guide)](/v1/prompting/drama3.md).
 
 **Params**
 
@@ -1905,7 +1906,7 @@ Renders a batch of text chunks with a TTS voice, one FLAC per chunk. It loads th
 
 *Model:* A voice id (GET /v1/voices), e.g. `deathstalker`. For Higgs a voice is the merged checkpoint, so the voice id is the model.
 
-**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md).
+**How to prompt it:** [Higgs TTS v3: how to feed it text](/v1/prompting/higgs-v3.md); [Drama 3: how to feed it text, and rendering it vs Higgs (app guide)](/v1/prompting/drama3.md).
 
 **Params**
 

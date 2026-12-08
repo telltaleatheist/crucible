@@ -109,6 +109,28 @@ def check_export(document: dict[str, Any]) -> tuple[str, ...]:
     return tuple(flags)
 
 
+def band_pace(document: dict[str, Any]) -> dict[str, Any]:
+    """The voice's `[voice.pace]` from voice.json's `band_chars`: the packer's safe band, as a
+    Higgs fine-tune states it. `null` or absent says none (an empty pace; the packer then
+    uses its own default). A list `[min, max]` or an object with `min`/`max` (or
+    `safe_min_chars`/`safe_max_chars`) is the band."""
+    band = document.get("band_chars")
+    if band is None:
+        return {}
+    low = high = None
+    if isinstance(band, (list, tuple)) and len(band) == 2:
+        low, high = band
+    elif isinstance(band, dict):
+        low = band.get("safe_min_chars", band.get("min"))
+        high = band.get("safe_max_chars", band.get("max"))
+    ok = all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (low, high))
+    if not ok or low >= high:
+        raise FusedInstallError(
+            f"voice.json's band_chars is {band!r}; it is null, or [min, max] / "
+            "{min, max} in whole characters with min below max")
+    return {"safe_min_chars": low, "safe_max_chars": high}
+
+
 def _base(config: Config, document: dict[str, Any]) -> tuple[Path, str, str]:
     stated = document["bases"].get("mlx-darwin")
     manifest = engine_voices().get(BASE_VOICE)
@@ -184,7 +206,7 @@ def install(
         "narrator_engine": DRAMA3,
         "language": "en",
         "sample_rate": 44100,
-        "pace": {},
+        "pace": band_pace(document),
         "backends": {"mlx-darwin": {
             "path": str(directory),
             "identity": f"{revision[:12]}+{sha[:12]}",

@@ -12,6 +12,11 @@ HIGGS_V3 = "higgs-v3"
 # under the same worker as Higgs: crucible_higgs.engine.drama3.
 DRAMA3 = "drama3"
 
+# Drama 3's `[tts.drama3]` levers that are not free: audiocpp_server runs one session
+# (CRU-54), and the default context is what the Mac was proven at.
+DRAMA3_MAX_NUM_SEQS = 1
+DRAMA3_CONTEXT_LENGTH = 4096
+
 VOICES_PULL_COMMAND = "crucible voices pull"
 
 # DRAMA3: audio.cpp's own defaults for fish_drama3 (model_specs/fish_drama3.json at v0.9.7),
@@ -170,6 +175,32 @@ def declared_tts_footprints(backend_kind: str) -> tuple[EngineFootprint, ...]:
         )
     if backend_kind == MLX_DARWIN:
         return (
+            EngineFootprint(
+                engine=DRAMA3,
+                memory_bytes_estimate=32_000_000_000,
+                estimate_basis="declared",
+                estimate_note=(
+                    "Crucible's own measuring on owens-mac-studio (M1 Ultra, 64 GiB), "
+                    "Crucible 3.11.8, audio.cpp v0.9.7 Metal, every expert layer on the "
+                    "GPU, context 4096: 28.44 GiB at 4.3 s of speech and 28.47 GiB at "
+                    "21.3 s (`crucible measure --kind tts drama3-zeroshot`, 2026-12-08), "
+                    "plus margin. A measured run above this still governs."
+                ),
+                max_num_seqs=DRAMA3_MAX_NUM_SEQS,
+                max_num_seqs_note=(
+                    "1: audiocpp_server serves one session at a time. It has no "
+                    "continuous batching, and its parallel slots need the model to "
+                    "advertise a capacity, which no audio.cpp model does (v0.9.7, "
+                    "CRU-54, 2026-12-08). Fixed: the config refuses any other number."
+                ),
+                context_length=DRAMA3_CONTEXT_LENGTH,
+                context_length_note=(
+                    "4096 acoustic frames, the context CRU-52 proved on owens-mac-studio "
+                    "(RTF 0.66-0.86, peak 34.6-37.0 GiB RSS). A reference clip costs "
+                    "about 21.5 frames a second of it, and a chunk's own frames come "
+                    "out of the rest."
+                ),
+            ),
             EngineFootprint(
                 engine=HIGGS_V3,
                 memory_bytes_estimate=12_133_000_000,
