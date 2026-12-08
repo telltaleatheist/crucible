@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.10.3 — 2026-12-07
+
 - **A Mac now measures RVC and transcription workers (CRU-48).** These workers are never resident, so their memory was never read, and the measurement came back empty. On a Mac the figure is now how far available memory fell while the job ran.
 
 ## 3.10.2 — 2026-12-07
