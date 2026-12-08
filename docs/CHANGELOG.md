@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.10.1 — 2026-12-07
+
 - **What is on the card, and what each part counts for (CRU-48, step C).**
   - `GET /v1/activity` has a `budget`. It counts the resident model, every running job (on the lane or beside it) at its peak measured here, and the per-process allowance against the card's room.
   - The window's Activity page shows the same under Memory ("On the card", "Two jobs at once").
