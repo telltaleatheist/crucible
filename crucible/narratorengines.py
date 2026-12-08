@@ -28,6 +28,16 @@ NARRATOR_ENGINE_EDGES: dict[str, dict[str, bool | float]] = {
 
 DOCUMENT_READERS: frozenset[str] = frozenset({HIGGS_V3})
 
+# The OTHER cuda-linux envs an engine may be served from, chosen per machine by
+# `[tts.<engine>] serving_env` (with a serving_env_note). Unset is the engine's own env,
+# `tts-<engine>`, so nothing moves until somebody states the choice. Each name is the
+# env's suffix (`tts-<engine>-<name>`) and its recipe's stem (`<name>-cuda-linux`).
+# sgl020 (CRU-53): sglang-omni 0.2.0, the engine the Fish models run on, under the v3 stall
+# guard; Higgs stays on its 0.1.4 env (the rollback) until an A/B proves it.
+SERVING_ENVS: dict[str, tuple[str, ...]] = {
+    HIGGS_V3: ("sgl020",),
+}
+
 ESTIMATE_BASES: frozenset[str] = frozenset({"measured", "declared"})
 
 
@@ -55,6 +65,8 @@ class EngineFootprint:
     mem_fraction_note: str | None = None
     context_length: int | None = None
     context_length_note: str | None = None
+    serving_env: str | None = None
+    serving_env_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -68,6 +80,7 @@ class EngineFootprint:
         for key in (
             "mem_fraction", "mem_fraction_note",
             "context_length", "context_length_note",
+            "serving_env", "serving_env_note",
         ):
             value = getattr(self, key)
             if value is not None:

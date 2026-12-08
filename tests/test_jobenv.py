@@ -18,7 +18,7 @@ from crucible.jobenv import (
     require_env,
     tts_env,
 )
-from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING
+from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING, SERVING_ENVS
 
 from .conftest import write_env_stamp
 
@@ -28,6 +28,11 @@ def tts_specs() -> list[jobenv.EnvSpec]:
     for engine in sorted(NARRATOR_ENGINE_SAMPLING):
         for backend in sorted(BACKEND_HEADLINE_PACKAGE):
             spec = tts_env(engine, backend)
+            seen.setdefault(spec.recipe_name, spec)
+        # the engine's other envs, which a setting or `--narrator-engine <engine>-<env>`
+        # picks (CRU-53: higgs-v3 on sgl020)
+        for name in SERVING_ENVS.get(engine, ()):
+            spec = tts_env(engine, "cuda-linux", name)
             seen.setdefault(spec.recipe_name, spec)
     return list(seen.values())
 

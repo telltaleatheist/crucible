@@ -1,0 +1,314 @@
+"""Higgs on sglang-omni 0.2.0 (CRU-53): the v3 stall guard and the S2-Pro SM86 patch as env
+patches, the sgl020 recipe, and the dormant `[tts.higgs-v3] serving_env` that picks the env.
+
+Nothing here loads a model: the patches are applied to the stock files of the 0.2.0 wheel
+(tests/fixtures/sglang_omni_0.2.0_*), and the sampler's behaviour on both editions is
+tests/test_stall_guard_sampler.py's.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from crucible import envpatches, jobenv
+from crucible.config import load_config, tts_engine_record
+from crucible.errors import ConfigError
+from crucible.narratorengines import HIGGS_V3, declared_tts_footprints
+
+from .conftest import configure_box
+from .test_stall_guard import FILES, make_env, package_of, run_script, stock, texts
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+S2PRO_FIXTURES = FIXTURES / "sglang_omni_0.2.0_fishaudio_s2_pro"
+S2PRO_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.S2PRO_SM86_SCRIPT
+S2PRO_FILES = {
+    "engine_builder.py": "engine_builder.py",
+    "fish_speech/models/text2semantic/audio_decoder.py": "audio_decoder.py",
+}
+SGL020 = jobenv.tts_env(HIGGS_V3, "cuda-linux", "sgl020")
+SGL020_PINS = jobenv.recipe_pins(jobenv.recipe_for(SGL020))
+V3_IDS = {p.id for p in envpatches.STALL_GUARD_PATCHES if p.versions == ("0.2.0",)}
+S2PRO_IDS = {
+    envpatches.SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER.id,
+    envpatches.SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER.id,
+}
+
+
+def s2pro_stock(rel: str) -> str:
+    return (S2PRO_FIXTURES / f"{S2PRO_FILES[rel]}.txt").read_text(encoding="utf-8")
+
+
+def make_020_env(root: Path, *, s2pro: dict[str, str] | None = None) -> Path:
+    env = make_env(root, version="0.2.0")
+    package = env / "lib" / "python3.12" / "site-packages" / "sglang_omni" / "models"
+    for rel in S2PRO_FILES:
+        target = package / "fishaudio_s2_pro" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        body = s2pro_stock(rel) if s2pro is None or rel not in s2pro else s2pro[rel]
+        with open(target, "w", encoding="utf-8", newline="") as handle:
+            handle.write(body)
+    return env
+
+
+def s2pro_texts(env: Path) -> dict[str, str]:
+    package = env / "lib" / "python3.12" / "site-packages" / "sglang_omni" / "models"
+    return {
+        rel: (package / "fishaudio_s2_pro" / rel).read_text(encoding="utf-8")
+        for rel in S2PRO_FILES
+    }
+
+
+def by_id(rows: list[dict[str, Any]]) -> dict[str, str]:
+    return {row["id"]: row["status"] for row in rows}
+
+
+def real_runner(argv: list[str]) -> Any:
+    return subprocess.run(
+        [sys.executable, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, timeout=60,
+    )
+
+
+# ---------------------------------------------------------------- the v3 stall guard
+
+
+def test_v3_applies_to_the_020_stock_files_and_keeps_snapshots(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.2.0")
+    done = run_script(env)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("PATCHED ") == 3
+    after = texts(env)
+    for name in FILES:
+        assert envpatches.STALL_GUARD_TAG_V3 in after[name]
+        assert envpatches.STALL_GUARD_TAG not in after[name]
+        compile(after[name], name, "exec")
+        snapshot = Path(str(package_of(env) / name) + ".orig")
+        assert snapshot.read_text(encoding="utf-8") == stock(name, "0.2.0")
+    assert "STALL_GUARD_PATCH_VERSION = 3\n" in after["sampler.py"]
+
+
+def test_v3_is_idempotent(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.2.0")
+    assert run_script(env).returncode == 0
+    once = {name: (package_of(env) / name).read_bytes() for name in FILES}
+    again = run_script(env)
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.count("ALREADY_PATCHED ") == 3
+    assert {name: (package_of(env) / name).read_bytes() for name in FILES} == once
+
+
+def test_v3_creates_the_pool_state_before_the_fused_reset_reads_it(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.2.0")
+    assert run_script(env).returncode == 0
+    sampler = texts(env)["sampler.py"]
+    made = sampler.index("self.stall_ring = torch.full(")
+    assert made < sampler.index("        self.reset_row(0)\n")
+    reset = sampler.index("    def reset_row(self, row: int) -> None:")
+    emptied = sampler.index("self.stall_ring[row].fill_(STALL_RING_EMPTY)", reset)
+    assert emptied < sampler.index("if reset_sampler_row(", reset), (
+        "the guard must be emptied before the fused reset returns early"
+    )
+
+
+def test_v3_refuses_a_drifted_020_anchor_and_writes_nothing(tmp_path: Path) -> None:
+    drifted = stock("sampler.py", "0.2.0").replace(
+        "    codes_BN = sample_independent_batched(\n",
+        "    codes_BN = sample_independent_batched_v2(\n",
+    )
+    env = make_env(tmp_path, version="0.2.0", texts={"sampler.py": drifted})
+    done = run_script(env)
+    assert done.returncode == 2
+    assert "ANCHOR_NOT_FOUND" in done.stderr
+    assert not list(package_of(env).glob("*.orig"))
+
+
+def test_the_0_1_4_edition_is_not_written_into_a_020_env(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.2.0")
+    rows = by_id(envpatches.check("tts", env, SGL020_PINS))
+    assert {rows[i] for i in V3_IDS} == {"missing"}
+    assert run_script(env).returncode == 0
+    rows = by_id(envpatches.check("tts", env, SGL020_PINS))
+    assert {rows[i] for i in V3_IDS} == {"applied"}
+    v2 = {p.id for p in envpatches.STALL_GUARD_PATCHES if p.versions == ("0.1.4",)}
+    assert {rows[i] for i in v2} == {"not_applicable"}
+
+
+def test_narrator_patches_a_020_env_with_v3(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.2.0")
+    envpatches.ensure_applied(
+        envpatches.STALL_GUARD_PATCHES, env, Path(sys.executable),
+        scripts_dir=envpatches.TTS_SCRIPTS_DIR, runner=real_runner,
+    )
+    assert all(envpatches.STALL_GUARD_TAG_V3 in body for body in texts(env).values())
+    assert envpatches.installed_version(env, "sglang-omni") == "0.2.0"
+
+
+def test_narrator_refuses_an_sglang_omni_with_no_edition(tmp_path: Path) -> None:
+    env = make_env(tmp_path, version="0.3.0")
+    with pytest.raises(envpatches.PatchError) as caught:
+        envpatches.ensure_applied(
+            envpatches.STALL_GUARD_PATCHES, env, Path(sys.executable),
+            scripts_dir=envpatches.TTS_SCRIPTS_DIR, runner=real_runner,
+        )
+    assert "VERSION_MISMATCH" in str(caught.value)
+    assert "sglang-omni 0.3.0" in str(caught.value)
+
+
+# ---------------------------------------------------------------- the S2-Pro SM86 patch
+
+
+def test_s2pro_sm86_takes_86_in_both_gates(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    done = subprocess.run(
+        [sys.executable, str(S2PRO_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    after = s2pro_texts(env)
+    builder = after["engine_builder.py"]
+    assert '    86: "flashinfer",  ' + envpatches.S2PRO_SM86_TAG + "\n    89:" in builder
+    decoder = after["fish_speech/models/text2semantic/audio_decoder.py"]
+    assert "    if sm_version in (86, 89, 100, 120):  " + envpatches.S2PRO_SM86_TAG in decoder
+    for rel, body in after.items():
+        compile(body, rel, "exec")
+        snapshot = Path(
+            str(env / "lib/python3.12/site-packages/sglang_omni/models/fishaudio_s2_pro" / rel)
+            + ".orig"
+        )
+        assert snapshot.read_text(encoding="utf-8") == s2pro_stock(rel)
+    again = subprocess.run(
+        [sys.executable, str(S2PRO_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+    assert again.returncode == 0 and again.stdout.count("ALREADY_PATCHED ") == 2
+    assert s2pro_texts(env) == after
+
+
+def test_s2pro_sm86_refuses_another_version(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    init = env / "lib/python3.12/site-packages/sglang_omni/__init__.py"
+    init.write_text('__version__ = "0.2.1"\n', encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, str(S2PRO_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+    assert done.returncode == 2 and "VERSION_MISMATCH" in done.stderr
+    assert s2pro_texts(env) == {rel: s2pro_stock(rel) for rel in S2PRO_FILES}
+
+
+def test_the_registry_applies_both_020_patches_and_neither_to_0_1_4(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    ran: list[str] = []
+
+    def runner(argv: list[str]) -> Any:
+        ran.append(Path(argv[1]).name)
+        return real_runner(argv)
+
+    rows = by_id(envpatches.apply("tts", env, Path(sys.executable), SGL020_PINS, runner=runner))
+    assert sorted(ran) == sorted([envpatches.STALL_GUARD_SCRIPT, envpatches.S2PRO_SM86_SCRIPT])
+    assert {rows[i] for i in V3_IDS | S2PRO_IDS} == {"applied"}
+    old = jobenv.recipe_pins(jobenv.recipe_for(jobenv.tts_env(HIGGS_V3, "cuda-linux", None)))
+    assert {by_id(envpatches.check("tts", env, old))[i] for i in V3_IDS | S2PRO_IDS} == {
+        "not_applicable"
+    }
+
+
+# ---------------------------------------------------------------- the recipe
+
+
+def test_the_sgl020_recipe_pins_020_and_a_compiler_that_matches_its_runtime() -> None:
+    assert SGL020.recipe_name == "sgl020-cuda-linux"
+    assert SGL020_PINS["sglang-omni"] == "0.2.0"
+    runtime = SGL020_PINS["nvidia-cuda-runtime"].split(".")[:2]
+    for compiler in ("nvidia-cuda-nvcc", "nvidia-cuda-crt", "nvidia-nvvm"):
+        assert SGL020_PINS[compiler] == "13.0.88"
+        assert SGL020_PINS[compiler].split(".")[:2] == runtime, compiler
+    assert jobenv.recipe_archive_bytes(jobenv.recipe_for(SGL020)) == 5_310_000_000
+
+
+# ---------------------------------------------------------------- the env and the setting
+
+
+def test_the_engine_names_its_own_env_unless_told_otherwise() -> None:
+    own = jobenv.tts_env(HIGGS_V3, "cuda-linux", None)
+    assert (own.key, own.recipe_name) == ("tts-higgs-v3", "higgs-v3-cuda-linux")
+    assert (SGL020.key, SGL020.recipe_name) == ("tts-higgs-v3-sgl020", "sgl020-cuda-linux")
+    assert SGL020.serving_stack == "sglang-omni" and SGL020.python_version == "3.12"
+    assert jobenv.install_command(SGL020) == (
+        "crucible install tts --narrator-engine higgs-v3-sgl020"
+    )
+    with pytest.raises(jobenv.EnvError):
+        jobenv.tts_env(HIGGS_V3, "cuda-linux", "sgl999")
+    assert jobenv.SMOKE_IMPORT[SGL020.key] == jobenv.SMOKE_IMPORT["tts-higgs-v3"]
+
+
+def test_every_env_lists_both_higgs_envs() -> None:
+    keys = [spec.key for spec in jobenv.every_env("cuda-linux")]
+    assert keys.count("tts-higgs-v3") == 1 and keys.count("tts-higgs-v3-sgl020") == 1
+
+
+def test_install_names_the_other_env_outright() -> None:
+    assert jobenv.split_serving_env("higgs-v3-sgl020") == (HIGGS_V3, "sgl020")
+    assert jobenv.split_serving_env("higgs-v3") is None
+    assert "higgs-v3-sgl020" in jobenv.tts_env_names()
+    from crucible.cli.common import _env_spec
+
+    assert _env_spec("tts", "higgs-v3-sgl020", "cuda-linux") == SGL020
+
+
+def _footprint(**levers: Any) -> Any:
+    (declared,) = declared_tts_footprints("cuda-linux")
+    return dataclasses.replace(declared, **levers)
+
+
+def test_the_default_is_the_0_1_4_env(home: Path) -> None:
+    configure_box(home)
+    assert jobenv.tts_env(HIGGS_V3, "cuda-linux").key == "tts-higgs-v3"
+
+
+def test_the_setting_moves_higgs_to_the_020_env(home: Path) -> None:
+    configure_box(home, tts_engines=(_footprint(
+        serving_env="sgl020", serving_env_note="the A/B against 0.1.4, CRU-53"),))
+    assert jobenv.tts_env(HIGGS_V3, "cuda-linux") == SGL020
+    footprint = load_config(home).engine_footprint(HIGGS_V3)
+    assert footprint.serving_env == "sgl020"
+    assert footprint.to_dict()["serving_env_note"].startswith("the A/B")
+    # the Mac's one tts env has nothing to choose between
+    assert jobenv.tts_env(HIGGS_V3, "mlx-darwin").key == "tts"
+
+
+def test_the_setting_carries_a_note_and_names_a_real_env() -> None:
+    block = _footprint().to_dict()
+    with pytest.raises(ConfigError) as caught:
+        tts_engine_record(HIGGS_V3, {**block, "serving_env": "sgl020"})
+    assert "serving_env carries no note" in str(caught.value)
+    with pytest.raises(ConfigError) as caught:
+        tts_engine_record(
+            HIGGS_V3, {**block, "serving_env": "sgl999", "serving_env_note": "x"}
+        )
+    assert "'sgl999' is not an env higgs-v3 can be served from" in str(caught.value)
+    found = tts_engine_record(
+        HIGGS_V3, {**block, "serving_env": "sgl020", "serving_env_note": "x"}
+    )
+    assert found.serving_env == "sgl020"
+
+
+def test_settings_can_set_and_clear_it(home: Path) -> None:
+    from crucible import ttslevers
+
+    configure_box(home)
+    config = load_config(home)
+    ttslevers.set_levers(
+        config, HIGGS_V3, {"serving_env": "sgl020", "serving_env_note": "proving it"}
+    )
+    assert jobenv.tts_env(HIGGS_V3, "cuda-linux") == SGL020
+    ttslevers.set_levers(
+        load_config(home), HIGGS_V3, {"serving_env": None, "serving_env_note": None}
+    )
+    assert jobenv.tts_env(HIGGS_V3, "cuda-linux").key == "tts-higgs-v3"

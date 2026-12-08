@@ -1,8 +1,8 @@
 """`[tts.<engine>]`: what narrator's engine costs on this machine and how it is started.
 
 `memory_bytes_estimate` (with `estimate_basis` and, for a declared number, its
-`estimate_note`), `max_num_seqs` and its note, and the optional `mem_fraction` and
-`context_length` with theirs. A voice reads them when it loads (voicerepo.merge), so a
+`estimate_note`), `max_num_seqs` and its note, and the optional `mem_fraction`,
+`context_length` and `serving_env` with theirs. A voice reads them when it loads (voicerepo.merge), so a
 voice already on the card keeps the numbers it was started with until it loads again;
 Settings shows those and offers the reload.
 
@@ -29,6 +29,8 @@ LEVER_KEYS: tuple[str, ...] = (
     "mem_fraction_note",
     "context_length",
     "context_length_note",
+    "serving_env",
+    "serving_env_note",
 )
 
 UNSET = "engine_footprint_unset"

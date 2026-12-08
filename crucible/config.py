@@ -26,7 +26,12 @@ from .classnames import (
     SELECTABLE_CLASSES,
 )
 from .errors import ConfigError
-from .narratorengines import ESTIMATE_BASES, NARRATOR_ENGINE_SAMPLING, EngineFootprint
+from .narratorengines import (
+    ESTIMATE_BASES,
+    NARRATOR_ENGINE_SAMPLING,
+    SERVING_ENVS,
+    EngineFootprint,
+)
 from .tomltable import check_table
 from .upstreamrecord import UPSTREAM_FIELD, UPSTREAM_NAMES, UpstreamRecord
 
@@ -941,6 +946,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "mem_fraction_note": str,
     "context_length": int,
     "context_length_note": str,
+    "serving_env": str,
+    "serving_env_note": str,
 }
 
 
@@ -1043,6 +1050,13 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
             raise ConfigError(
                 f"{where}: context_length must be positive, got {context_length}"
             )
+        serving_env = _tts_engine_lever(where, block, "serving_env")
+        if serving_env is not None and serving_env not in SERVING_ENVS.get(engine, ()):
+            raise ConfigError(
+                f"{where}: serving_env {serving_env!r} is not an env {engine} can be "
+                f"served from; leave it out for its own env (tts-{engine}), or name "
+                f"one of {list(SERVING_ENVS.get(engine, ()))}"
+            )
         found.append(
             EngineFootprint(
                 engine=engine,
@@ -1055,6 +1069,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 mem_fraction_note=block.get("mem_fraction_note"),
                 context_length=context_length,
                 context_length_note=block.get("context_length_note"),
+                serving_env=serving_env,
+                serving_env_note=block.get("serving_env_note"),
             )
         )
     return tuple(found)

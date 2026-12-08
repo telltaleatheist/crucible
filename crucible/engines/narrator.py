@@ -333,7 +333,7 @@ class NarratorEngine(SubprocessEngine):
     def _require_patched(self, env_dir: Path) -> None:
         try:
             envpatches.ensure_applied(
-                envpatches.TTS_PATCHES,
+                envpatches.STALL_GUARD_PATCHES,
                 env_dir,
                 self._python,
                 scripts_dir=envpatches.TTS_SCRIPTS_DIR,

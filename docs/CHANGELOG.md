@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Higgs can be served from sglang-omni 0.2.0, behind a setting that is off (CRU-53).** Nothing changes until `[tts.higgs-v3] serving_env = "sgl020"` (with a `serving_env_note`) is set: Higgs stays on its 0.1.4 env.
+  - **The env:** `crucible install tts --narrator-engine higgs-v3-sgl020` builds `tts-higgs-v3-sgl020` from the new `sgl020-cuda-linux` recipe, the engine the Fish models run on. Its CUDA compiler is pinned to the runtime's 13.0, without which flashinfer cannot build its kernels on a 3090 Ti.
+  - **The stall guard:** a v3 edition of the guard for 0.2.0's code, picked by the installed version; 0.2.0 has no stall handling of its own. The 0.1.4 env keeps v2, byte for byte.
+  - **S2-Pro on a 3090 Ti:** an env patch lets 0.2.0 start Fish Audio S2-Pro on an SM86 card, which it refuses by default.
+
 ## 3.10.5 — 2026-12-07
 
 - **Nothing Crucible starts on a PC opens a console window (CRU-51).** Console windows had been taking the focus away from whatever was in front, a game included.

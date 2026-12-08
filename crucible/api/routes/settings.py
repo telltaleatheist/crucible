@@ -256,8 +256,10 @@ def register(routers: Routers, ctx: AppContext) -> None:
     async def put_tts_engine(request: Request, engine: str) -> dict[str, Any]:
         """Change `[tts.<engine>]` with an object of its keys: `memory_bytes_estimate`,
         `estimate_basis`, `estimate_note`, `max_num_seqs`, `max_num_seqs_note`,
-        `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note`
-        (null removes an optional one). Checked by the config's own rules: a number
+        `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note`,
+        `serving_env`, `serving_env_note` (null removes an optional one; an unset
+        `serving_env` serves the engine from its own env, and `sgl020` moves Higgs to
+        sglang-omni 0.2.0). Checked by the config's own rules: a number
         carries its note, and a refusal is `tts_lever_invalid` naming the rule. A voice
         reads them when it loads, so a voice on the card keeps its numbers until it
         loads again (`tts_engines[].resident`). Answers the full settings document.

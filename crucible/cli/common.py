@@ -180,9 +180,15 @@ def _env_spec(
             "share a venv — each pins its own serving stack against its own "
             "torch — and there is no default"
         )
+    serving = jobenv.split_serving_env(narrator_engine)
+    if serving is not None:
+        # `higgs-v3-sgl020`: that engine's other env, named outright, so it can be
+        # built (and proven) while the machine's setting still serves the engine's own.
+        engine, serving_env = serving
+        return jobenv.tts_env(engine, backend_kind, serving_env)
     if narrator_engine not in NARRATOR_ENGINE_SAMPLING:
         raise jobenv.EnvError(
-            f"{narrator_engine!r} is not one of narrator's engines; they are "
-            f"{sorted(NARRATOR_ENGINE_SAMPLING)}"
+            f"{narrator_engine!r} is not one of narrator's engines or their envs; they "
+            f"are {sorted(jobenv.tts_env_names())}"
         )
     return jobenv.tts_env(narrator_engine, backend_kind)

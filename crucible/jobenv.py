@@ -17,7 +17,7 @@ from .audiomodels import engines_on as audio_engines_on
 from .backend import CUDA_LINUX, MLX_DARWIN
 from .errors import CrucibleError
 from .jobtypes import ENVS, FAMILIES, LLM_ENV
-from .narratorengines import HIGGS_V3
+from .narratorengines import HIGGS_V3, SERVING_ENVS
 from .videomodels import engines_on as video_engines_on
 
 RECIPES_DIR_ENV = "CRUCIBLE_RECIPES_DIR"
@@ -51,6 +51,7 @@ CUDA_LINUX_SERVING_STACK: dict[str, str] = {
 
 RECIPE_PYTHON: dict[str, str] = {
     "higgs-v3-cuda-linux": "3.12",
+    "sgl020-cuda-linux": "3.12",
 }
 
 AUDIO_JOB_TYPE = "audio"
@@ -149,6 +150,11 @@ SMOKE_IMPORT: dict[str, dict[str, str]] = {
         MLX_DARWIN: SCORE_SMOKE_IMPORT,
     },
     "tts-higgs-v3": {CUDA_LINUX: HIGGS_WORKER_SMOKE_IMPORT},
+    **{
+        f"tts-{engine}-{name}": {CUDA_LINUX: HIGGS_WORKER_SMOKE_IMPORT}
+        for engine, names in SERVING_ENVS.items()
+        for name in names
+    },
     "tts": {MLX_DARWIN: HIGGS_WORKER_SMOKE_IMPORT},
     **{
         f"{AUDIO_JOB_TYPE}-{engine}": {
@@ -226,17 +232,79 @@ def llm_env(backend_kind: str) -> EnvSpec:
     )
 
 
-def tts_env(narrator_engine: str, backend_kind: str) -> EnvSpec:
+class _Setting:
+    """`tts_env`'s default for `serving_env`: read it from this machine's config."""
+
+
+FROM_SETTING: Any = _Setting()
+
+
+def selected_serving_env(narrator_engine: str, home: Path | None = None) -> str | None:
+    """`[tts.<engine>] serving_env` in this machine's config, or None (the engine's own
+    env). A machine with no config, or none readable, has stated no choice, so it is
+    None too: whatever reads the config for real refuses a bad one by name."""
+    from .config import tts_engine_footprints
+
+    try:
+        footprint = tts_engine_footprints(home).get(narrator_engine)
+    except CrucibleError:
+        return None
+    return None if footprint is None else footprint.serving_env
+
+
+def tts_env_names() -> tuple[str, ...]:
+    """What `--narrator-engine` takes: each engine (the env its setting picks) and each
+    of its other envs by name (`higgs-v3-sgl020`, that env whatever the setting says)."""
+    from .narratorengines import NARRATOR_ENGINE_SAMPLING
+
+    names: list[str] = []
+    for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+        names.append(engine)
+        names += [f"{engine}-{name}" for name in SERVING_ENVS.get(engine, ())]
+    return tuple(names)
+
+
+def split_serving_env(name: str) -> tuple[str, str] | None:
+    """`higgs-v3-sgl020` -> ("higgs-v3", "sgl020"); None for anything that is not an
+    engine's other env."""
+    for engine, names in SERVING_ENVS.items():
+        for serving_env in names:
+            if name == f"{engine}-{serving_env}":
+                return engine, serving_env
+    return None
+
+
+def tts_env(
+    narrator_engine: str, backend_kind: str, serving_env: Any = FROM_SETTING
+) -> EnvSpec:
+    """The env a narrator engine runs in. On cuda-linux it is `tts-<engine>` from the
+    `<engine>-cuda-linux` recipe, unless `serving_env` names one of
+    narratorengines.SERVING_ENVS[engine]: then `tts-<engine>-<name>` from the
+    `<name>-cuda-linux` recipe (CRU-53: Higgs on sglang-omni 0.2.0). Left out, it is
+    what `[tts.<engine>] serving_env` says on this machine; None is the engine's own."""
     if backend_kind not in BACKEND_HEADLINE_PACKAGE:
         raise EnvError(
             f"{backend_kind!r} is not a Crucible backend; the backends are "
             f"{sorted(BACKEND_HEADLINE_PACKAGE)}"
         )
     if backend_kind == "cuda-linux":
-        recipe_name = f"{narrator_engine}-{backend_kind}"
+        if serving_env is FROM_SETTING:
+            serving_env = selected_serving_env(narrator_engine)
+        if serving_env is None:
+            recipe_name = f"{narrator_engine}-{backend_kind}"
+            key = f"tts-{narrator_engine}"
+        elif serving_env in SERVING_ENVS.get(narrator_engine, ()):
+            recipe_name = f"{serving_env}-{backend_kind}"
+            key = f"tts-{narrator_engine}-{serving_env}"
+        else:
+            raise EnvError(
+                f"{narrator_engine!r} cannot be served from {serving_env!r}; its envs "
+                f"are its own (tts-{narrator_engine}) and "
+                f"{list(SERVING_ENVS.get(narrator_engine, ()))}"
+            )
         return EnvSpec(
             job_type="tts",
-            key=f"tts-{narrator_engine}",
+            key=key,
             recipe_name=recipe_name,
             headline=TTS_HEADLINE_PACKAGE[backend_kind],
             serving_stack=CUDA_LINUX_SERVING_STACK.get(narrator_engine),
@@ -344,7 +412,15 @@ def every_env(backend_kind: str) -> tuple[EnvSpec, ...]:
     if backend_kind == CUDA_LINUX:
         from .narratorengines import NARRATOR_ENGINE_SAMPLING
 
-        specs += [tts_env(engine, backend_kind) for engine in sorted(NARRATOR_ENGINE_SAMPLING)]
+        # Every env an engine can be served from, whichever this machine's setting
+        # picks: the one not chosen is the rollback (or the one being proven), and
+        # sync, repair and the doctor keep it current all the same.
+        for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+            specs.append(tts_env(engine, backend_kind, None))
+            specs += [
+                tts_env(engine, backend_kind, name)
+                for name in SERVING_ENVS.get(engine, ())
+            ]
     else:
         specs.append(tts_env("", backend_kind))
     if audio_engines_on(backend_kind):

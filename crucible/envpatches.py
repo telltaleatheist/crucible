@@ -28,10 +28,21 @@ class EnvPatch:
     script: str
     why: str
     creates: bool = False
+    # The distribution's versions the patch is written for (CRU-52); empty = any. A recipe
+    # that pins another version does not get it: each Higgs stall-guard edition has its
+    # own sglang-omni's anchors (v2 0.1.4, v3 0.2.0).
+    versions: tuple[str, ...] = ()
 
 
 class PatchError(RuntimeError):
     ...
+
+
+def _applies(patch: EnvPatch, recipe_pins: dict[str, str]) -> bool:
+    if patch.distribution not in recipe_pins:
+        return False
+    pinned = recipe_pins[patch.distribution]
+    return not patch.versions or not pinned or pinned in patch.versions
 
 
 def script_path(patch: EnvPatch, scripts_dir: Path) -> Path:
@@ -58,7 +69,7 @@ def apply_patches(
     run = runner if runner is not None else _run_script
     ran: set[str] = set()
     for patch in patches:
-        if patch.distribution not in recipe_pins:
+        if not _applies(patch, recipe_pins):
             continue
         if patch.script in ran:
             continue
@@ -106,6 +117,20 @@ def site_packages(env_dir: Path) -> Path | None:
     return None
 
 
+def installed_version(env_dir: Path, distribution: str) -> str | None:
+    """The version of `distribution` installed in this env, read from its dist-info
+    directory's name (`sglang_omni-0.2.0.dist-info`); None when there is none."""
+    packages = site_packages(env_dir)
+    if packages is None:
+        return None
+    wanted = distribution.lower().replace("-", "_").replace(".", "_")
+    for info in sorted(packages.glob("*.dist-info")):
+        name, _, version = info.name.removesuffix(".dist-info").rpartition("-")
+        if name.lower().replace("-", "_").replace(".", "_") == wanted and version:
+            return version
+    return None
+
+
 def check_patches(
     env_dir: Path,
     recipe_pins: dict[str, str],
@@ -122,6 +147,17 @@ def check_patches(
                     NOT_APPLICABLE,
                     f"this env's recipe does not install {patch.distribution}, so "
                     f"{patch.rel_path} is not here to patch",
+                )
+            )
+            continue
+        if not _applies(patch, recipe_pins):
+            rows.append(
+                _row(
+                    patch,
+                    NOT_APPLICABLE,
+                    f"this env pins {patch.distribution} "
+                    f"{recipe_pins[patch.distribution]}; {patch.id} is written for "
+                    f"{', '.join(patch.versions)}",
                 )
             )
             continue
@@ -459,8 +495,13 @@ STALL_GUARD_TAG_FAMILY = "# PATCH (crucible stall-guard "
 STALL_GUARD_TAG = (
     STALL_GUARD_TAG_FAMILY + "v2, envs/tts/patches/patch_sglang_omni_stall_guard.py)"
 )
+# The same guard on sglang-omni 0.2.0's code (CRU-53): one applier, which picks the
+# edition by the installed version; the module docstring says which anchors moved.
+STALL_GUARD_TAG_V3 = (
+    STALL_GUARD_TAG_FAMILY + "v3, envs/tts/patches/patch_sglang_omni_stall_guard.py)"
+)
 STALL_GUARD_WHY = (
-    "stock sglang-omni 0.1.4 has no way out of a Higgs runaway silence: "
+    "stock sglang-omni (0.1.4 and 0.2.0) has no way out of a Higgs runaway silence: "
     "codebook 0 repeats a silence code frame after frame and top-k 50 / top-p "
     "0.95 cut every exit token, so the state is absorbing. The patch reads "
     "HIGGS_STALL_GUARD (which Crucible sets from the voice's "
@@ -470,27 +511,80 @@ STALL_GUARD_WHY = (
 )
 
 
-def _stall_guard_patch(rel: str) -> EnvPatch:
+def _stall_guard_patch(rel: str, *, edition: str = "", tag: str = STALL_GUARD_TAG,
+                       version: str = "0.1.4") -> EnvPatch:
+    stem = rel.removesuffix('.py').replace('_', '-')
     return EnvPatch(
-        id=f"sglang-omni-stall-guard-{rel.removesuffix('.py').replace('_', '-')}",
+        id=f"sglang-omni-stall-guard-{edition}{stem}",
         distribution="sglang-omni",
         rel_path=f"sglang_omni/models/higgs_tts/{rel}",
         marker=STALL_GUARD_TAG_FAMILY,
         absent_marker=None,
-        stale_marker=STALL_GUARD_TAG,
+        stale_marker=tag,
         script=STALL_GUARD_SCRIPT,
         why=STALL_GUARD_WHY,
+        versions=(version,),
     )
+
+
+def _stall_guard_v3_patch(rel: str) -> EnvPatch:
+    return _stall_guard_patch(rel, edition="v3-", tag=STALL_GUARD_TAG_V3, version="0.2.0")
 
 
 SGLANG_OMNI_STALL_GUARD_SAMPLER = _stall_guard_patch("sampler.py")
 SGLANG_OMNI_STALL_GUARD_MODEL = _stall_guard_patch("model.py")
 SGLANG_OMNI_STALL_GUARD_MODEL_RUNNER = _stall_guard_patch("model_runner.py")
+SGLANG_OMNI_STALL_GUARD_V3_SAMPLER = _stall_guard_v3_patch("sampler.py")
+SGLANG_OMNI_STALL_GUARD_V3_MODEL = _stall_guard_v3_patch("model.py")
+SGLANG_OMNI_STALL_GUARD_V3_MODEL_RUNNER = _stall_guard_v3_patch("model_runner.py")
 
-TTS_PATCHES: tuple[EnvPatch, ...] = (
+S2PRO_SM86_SCRIPT = "patch_sglang_omni_s2pro_sm86.py"
+S2PRO_SM86_TAG = (
+    "# PATCH (crucible s2pro-sm86 v1, envs/tts/patches/patch_sglang_omni_s2pro_sm86.py)"
+)
+S2PRO_SM86_WHY = (
+    "sglang-omni 0.2.0 refuses to start Fish Audio S2-Pro on an SM86 card (the RTX "
+    "3090 Ti): its Fast-AR decoder is gated on a list of validated GPU generations, "
+    "not on a hardware feature, and SM86 runs the flashinfer path SM89 does (a "
+    "word-perfect render on owens-pc, CRU-52). The patch adds SM86 to both copies "
+    "of that list"
+)
+
+
+def _s2pro_sm86_patch(rel: str, stem: str) -> EnvPatch:
+    return EnvPatch(
+        id=f"sglang-omni-s2pro-sm86-{stem}",
+        distribution="sglang-omni",
+        rel_path=f"sglang_omni/models/fishaudio_s2_pro/{rel}",
+        marker=S2PRO_SM86_TAG,
+        absent_marker=None,
+        stale_marker=None,
+        script=S2PRO_SM86_SCRIPT,
+        why=S2PRO_SM86_WHY,
+        versions=("0.2.0",),
+    )
+
+
+SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER = _s2pro_sm86_patch(
+    "engine_builder.py", "engine-builder"
+)
+SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER = _s2pro_sm86_patch(
+    "fish_speech/models/text2semantic/audio_decoder.py", "audio-decoder"
+)
+
+STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
     SGLANG_OMNI_STALL_GUARD_MODEL_RUNNER,
+    SGLANG_OMNI_STALL_GUARD_V3_SAMPLER,
+    SGLANG_OMNI_STALL_GUARD_V3_MODEL,
+    SGLANG_OMNI_STALL_GUARD_V3_MODEL_RUNNER,
+)
+
+TTS_PATCHES: tuple[EnvPatch, ...] = (
+    *STALL_GUARD_PATCHES,
+    SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER,
+    SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER,
 )
 
 
@@ -653,7 +747,21 @@ def ensure_applied(
     scripts_dir: Path,
     runner: Any = None,
 ) -> None:
-    pins = {patch.distribution: "" for patch in patches}
+    # The version actually installed picks the edition (the stall guard has one per
+    # sglang-omni); an env with no dist-info to read leaves every patch in.
+    pins = {
+        patch.distribution: installed_version(env_dir, patch.distribution) or ""
+        for patch in patches
+    }
+    for distribution, version in pins.items():
+        mine = [patch for patch in patches if patch.distribution == distribution]
+        if not any(_applies(patch, pins) for patch in mine):
+            raise PatchError(
+                f"VERSION_MISMATCH: {env_dir} holds {distribution} {version}, and none "
+                f"of {[patch.id for patch in mine]} is written for it (they are for "
+                f"{sorted({v for patch in mine for v in patch.versions})}); a server "
+                "out of it would run without them"
+            )
     rows = check_patches(env_dir, pins, patches=patches)
     if all(row["status"] == APPLIED for row in rows):
         return
@@ -721,9 +829,18 @@ __all__ = [
     "SGLANG_OMNI_STALL_GUARD_MODEL",
     "SGLANG_OMNI_STALL_GUARD_MODEL_RUNNER",
     "SGLANG_OMNI_STALL_GUARD_SAMPLER",
+    "SGLANG_OMNI_STALL_GUARD_V3_MODEL",
+    "SGLANG_OMNI_STALL_GUARD_V3_MODEL_RUNNER",
+    "SGLANG_OMNI_STALL_GUARD_V3_SAMPLER",
+    "SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER",
+    "SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER",
+    "S2PRO_SM86_SCRIPT",
+    "S2PRO_SM86_TAG",
+    "STALL_GUARD_PATCHES",
     "STALL_GUARD_SCRIPT",
     "STALL_GUARD_TAG",
     "STALL_GUARD_TAG_FAMILY",
+    "STALL_GUARD_TAG_V3",
     "TTS_PATCHES",
     "TTS_SCRIPTS_DIR",
     "SELF_APPLIED_LLM_PATCHES",
@@ -736,6 +853,7 @@ __all__ = [
     "check_patches",
     "ensure_applied",
     "ensure_cuda_toolkit_links",
+    "installed_version",
     "patched_job_types",
     "patches_for",
     "repair",

@@ -177,6 +177,16 @@ only when they are non-empty.
   A declared number must carry a note and a measured number must not.
   `mem_fraction` and `context_length` are machine facts here because
   `[voice.serving]` is refused in a repo manifest.
+
+  `serving_env` (with `serving_env_note`, cuda-linux) picks which env the engine is
+  served from. Unset is the engine's own, `tts-<engine>` from `<engine>-cuda-linux`.
+  A name from `narratorengines.SERVING_ENVS[engine]` is `tts-<engine>-<name>` from
+  `<name>-cuda-linux`: for higgs-v3, `sgl020` is sglang-omni 0.2.0 (CRU-53), the
+  engine the Fish models run on, under the v3 stall guard. `jobenv.tts_env` reads it,
+  so a render, the doctor and install-on-submit all follow it; a voice on the card
+  keeps its server until it loads again. `crucible install tts --narrator-engine
+  higgs-v3-sgl020` builds that env whatever the setting says, and env sync, repair
+  and the doctor keep both envs current, so the one not chosen is the rollback.
 - `[server] advertise`, `tailscale_advertise` and `lan_advertise` are authorities
   (`host[:port]`), not URLs, and a scheme is refused. These are addresses that
   forward to this server from outside it; for example, `tailscale serve` on Windows
@@ -565,12 +575,22 @@ reference reinstall, and, when the plan is `nothing`, still repairs a row that i
 `missing` or `stale` (`envpatches.repair`), so `crucible install <type>` is always
 enough to bring a patch in.
 
-**The sglang-omni 0.1.4 stall guard** (`tts` env, cuda-linux only, selected by the
+**The sglang-omni stall guard** (`tts` env, cuda-linux only, selected by the
 `sglang-omni` pin; `not_applicable` on the Mac). One script,
 `patch_sglang_omni_stall_guard.py`, edits three files under
-`sglang_omni/models/higgs_tts/` and reports three rows
-(`sglang-omni-stall-guard-sampler`, `-model`, `-model-runner`). The contract it
-implements is in `internals/voices.md` (Serving):
+`sglang_omni/models/higgs_tts/` and reports three rows per edition. It has two
+editions of one contract, picked by the installed version: v2 for 0.1.4
+(`sglang-omni-stall-guard-sampler`, `-model`, `-model-runner`) and v3 for 0.2.0
+(`sglang-omni-stall-guard-v3-*`). Each `EnvPatch` names its version
+(`EnvPatch.versions`), so a recipe pinning the other one reads `not_applicable`, and
+`ensure_applied` (narrator's start) reads the version off the env's dist-info and
+refuses `VERSION_MISMATCH` for a version with no edition. v3 makes the same edits
+at four moved anchors: the pool's buffers are made before 0.2.0's `reset_row(0)`
+in `__init__`; `reset_row` empties the guard first, because 0.2.0's fused Triton
+reset (`reset_kernels.py`) returns before the generic path; `sample_independent_batched`
+lost its underscore; and so did the shadow buffers (`cg_active_*`). 0.2.0 has no
+stall handling of its own. The contract it implements is in `internals/voices.md`
+(Serving):
 
 - `sampler.py`: `HIGGS_STALL_GUARD` parsed at import (`STALL_GUARD`,
   `STALL_RING_WIDTH`); the pool's `stall_run [max_bs]` and
@@ -587,15 +607,25 @@ implements is in `internals/voices.md` (Serving):
 
 Off (`"off"` or unset) allocates the buffers and touches nothing else: no
 gather/scatter, no penalty. The tests run the patched sampler on CPU against the
-stock 0.1.4 files in `tests/fixtures/sglang_omni_0.1.4_higgs_tts/` and prove a
-render that never stalls draws exactly what stock draws, guard on or off. Nothing
-has been measured on a GPU yet.
+stock files of both versions (`tests/fixtures/sglang_omni_0.1.4_higgs_tts/`,
+`..._0.2.0_higgs_tts/`; every behaviour test runs on both editions, 0.2.0's with its
+fused reset taken) and prove a render that never stalls draws exactly what stock
+draws, guard on or off. v3 has not been measured on a GPU yet.
 
 Versioning: every edited file carries `# PATCH (crucible stall-guard v<N>, ...)`.
-The table's marker is the version-free prefix and its `stale_marker` the current
+The table's marker is the version-free prefix and its `stale_marker` the edition's
 tag, so a file with an older version reports `stale`; the script then re-derives
-it from its `.orig` snapshot. Bump `VERSION` in the script and `STALL_GUARD_TAG`
-in `envpatches.py` together. `NarratorEngine.start` (served arm) applies it
+it from its `.orig` snapshot. A new edition is a new `EDITIONS` entry in the script
+and its rows in `envpatches.py`, together.
+
+**The S2-Pro SM86 whitelist** (`patch_sglang_omni_s2pro_sm86.py`, sglang-omni 0.2.0
+only, rows `sglang-omni-s2pro-sm86-engine-builder` and `-audio-decoder`). 0.2.0
+refuses Fish Audio S2-Pro on an SM86 card because its Fast-AR decoder is gated on a
+list of validated GPU generations; the patch adds SM86 to the flashinfer path SM89
+takes, in both copies of that list. Proven by one word-perfect render on owens-pc
+(CRU-52). The sgl020 recipe pins nvidia-cuda-nvcc, -crt and nvidia-nvvm to 13.0.88,
+the runtime's minor version, because flashinfer JIT-builds its SM86 kernels with
+them. `NarratorEngine.start` (served arm) applies it
 itself before narrator starts, so a deploy that installs a new wheel and never
 runs `crucible install` still gets it on the next load; `crucible env patch tts`
 and doctor's `tts_patches` rows cover the rest.

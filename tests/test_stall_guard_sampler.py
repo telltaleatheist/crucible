@@ -14,7 +14,7 @@ from .test_stall_guard import (
     BOC_ID,
     DEFAULT_ENV,
     EOC_ID,
-    FIXTURES,
+    FIXTURES_FOR,
     MALFORMED,
     N,
     V,
@@ -47,11 +47,27 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     def multinomial_with_seed(logprobs: Any, seeds: Any, positions: Any) -> Any:
         return torch.zeros((logprobs.shape[0], 1), dtype=torch.long)
 
+    def reset_sampler_row(
+        delay_count: Any, eoc_countdown: Any, generation_done: Any, last_codes: Any,
+        seeds: Any, step_count: Any, row: int, no_seed: int,
+    ) -> bool:
+        # 0.2.0's fused Triton reset as a CUDA pool takes it: its six fields, one
+        # launch, and True, so the caller RETURNS before its generic path. The guard's
+        # own state is not among the six, which is what v3's reset edit is for.
+        delay_count[row] = 0
+        eoc_countdown[row] = -1
+        generation_done[row] = False
+        last_codes[row] = 0
+        seeds[row] = no_seed
+        step_count[row] = 0
+        return True
+
     modules: dict[str, types.ModuleType] = {}
     for name in (
         "sgl_kernel", "sglang", "sglang.srt", "sglang.srt.layers",
         "sglang.srt.layers.sampler", "sglang_omni", "sglang_omni.models",
         "sglang_omni.models.higgs_tts", "sglang_omni.models.higgs_tts.utils",
+        "sglang_omni.models.higgs_tts.reset_kernels", "sglang_omni.platforms",
     ):
         modules[name] = types.ModuleType(name)
     modules["sgl_kernel"].top_k_renorm_prob = top_k_renorm
@@ -59,17 +75,25 @@ def _stub_modules() -> dict[str, types.ModuleType]:
     modules["sglang.srt.layers.sampler"].multinomial_with_seed = multinomial_with_seed
     modules["sglang_omni.models.higgs_tts.utils"].BOC_ID = BOC_ID
     modules["sglang_omni.models.higgs_tts.utils"].EOC_ID = EOC_ID
+    modules["sglang_omni.models.higgs_tts.reset_kernels"].reset_sampler_row = reset_sampler_row
+    modules["sglang_omni.platforms"].current_platform = types.SimpleNamespace(
+        device_type="cuda"
+    )
     return modules
 
 
-@pytest.fixture
+# Every behaviour test runs on both editions: v2 on sglang-omni 0.1.4's sampler and v3
+# on 0.2.0's (CRU-53), which must behave identically.
+@pytest.fixture(params=["0.1.4", "0.2.0"])
 def load_sampler(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Callable[..., Any]]:
+    version = request.param
     for name, module in _stub_modules().items():
         monkeypatch.setitem(sys.modules, name, module)
-    patched = make_env(tmp_path / "patched")
+    patched = make_env(tmp_path / "patched", version=version)
     assert run_script(patched).returncode == 0
+    stock_sampler = FIXTURES_FOR[version] / "sampler.py.txt"
     counter = [0]
 
     def load(guard: str | None, *, stock_file: bool = False) -> Any:
@@ -79,7 +103,7 @@ def load_sampler(
             monkeypatch.setenv("HIGGS_STALL_GUARD", guard)
         counter[0] += 1
         name = f"_stall_sampler_{counter[0]}"
-        path = (FIXTURES / "sampler.py.txt") if stock_file else package_of(patched) / "sampler.py"
+        path = stock_sampler if stock_file else package_of(patched) / "sampler.py"
         spec = importlib.util.spec_from_loader(name, loader=None)
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, name, module)
@@ -408,13 +432,22 @@ def test_an_engaged_row_starts_clean_after_ten_frames_off_its_ring(load_sampler:
     assert state.stall_ring[0].tolist() == [-1, -1, -1, 500 + S.STALL_ESCAPE_FRAMES - 1]
 
 
-def test_the_patched_model_files_carry_the_shadow_state(tmp_path: Path) -> None:
-    env = make_env(tmp_path)
+@pytest.mark.parametrize(
+    "version, shadow", [("0.1.4", "_cg_active"), ("0.2.0", "cg_active")]
+)
+def test_the_patched_model_files_carry_the_shadow_state(
+    tmp_path: Path, version: str, shadow: str
+) -> None:
+    env = make_env(tmp_path, version=version)
     assert run_script(env).returncode == 0
     after = texts(env)
-    assert "self._cg_active_stall_ring = torch.full(" in after["model.py"]
-    assert "stall_run=self._cg_active_stall_run[:batch_size]," in after["model.py"]
-    assert "model._cg_active_stall_ring[:bs] = pool.stall_ring[rows_t]" in after["model_runner.py"]
-    assert "pool.stall_ring[rows_t] = model._cg_active_stall_ring[:n_real]" in after[
+    assert f"self.{shadow}_stall_ring = torch.full(" in after["model.py"]
+    assert f"stall_run=self.{shadow}_stall_run[:batch_size]," in after["model.py"]
+    assert f"model.{shadow}_stall_ring[:bs] = pool.stall_ring[rows_t]" in after["model_runner.py"]
+    assert f"pool.stall_ring[rows_t] = model.{shadow}_stall_ring[:n_real]" in after[
         "model_runner.py"
     ]
+    # every shadow buffer the runner gathers and scatters is one the model made
+    for name in ("stall_run", "stall_ring", "stall_away"):
+        assert f"self.{shadow}_{name} = torch." in after["model.py"]
+        assert after["model_runner.py"].count(f"model.{shadow}_{name}[") == 2

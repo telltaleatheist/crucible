@@ -136,7 +136,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `PUT /v1/settings/jobs/{job_type}` | Turn a job type on or off with `{"enabled": true \| false}`, as `crucible jobs enable\|disable` does and with the same refusals: `job_type_undecided` (no capability record), `job_type_cannot_hold` (the card cannot hold it) and `env_not_built` (install it instead). |
 | `PUT /v1/settings/llm/concurrency` | Set how many requests one chat model runs at once on this server, with `{"model": id, "width": n}`, or `{"model": id, "width": null}` for what its manifest states. |
 | `POST /v1/settings/token/rotate` | Replace this server's bearer token with a new one, at once. |
-| `PUT /v1/settings/tts/{engine}` | Change `[tts.<engine>]` with an object of its keys: `memory_bytes_estimate`, `estimate_basis`, `estimate_note`, `max_num_seqs`, `max_num_seqs_note`, `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note` (null removes an optional one). |
+| `PUT /v1/settings/tts/{engine}` | Change `[tts.<engine>]` with an object of its keys: `memory_bytes_estimate`, `estimate_basis`, `estimate_note`, `max_num_seqs`, `max_num_seqs_note`, `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note`, `serving_env`, `serving_env_note` (null removes an optional one; an unset `serving_env` serves the engine from its own env, and `sgl020` moves Higgs to sglang-omni 0.2.0). |
 | `POST /v1/settings/upstreams/{name}/test` | List what an upstream serves, using the body's `key` or `url` when given, else the stored record. |
 | `GET /v1/setup` | Everything an app needs to be pointed at this server in one read, including its token and pairing lines, and `network`: whether other devices can reach it (`reachable`, `urls`), said as a `sentence`, and when they cannot, `how` to open it, the one `command` that does (when one exists) and what that `changes`. |
 | `GET /v1/tasks` | The last few tasks, newest first. |
@@ -423,7 +423,7 @@ Replace this server's bearer token with a new one, at once. Every app paired wit
 
 ### `PUT /v1/settings/tts/{engine}`
 
-Change `[tts.<engine>]` with an object of its keys: `memory_bytes_estimate`, `estimate_basis`, `estimate_note`, `max_num_seqs`, `max_num_seqs_note`, `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note` (null removes an optional one). Checked by the config's own rules: a number carries its note, and a refusal is `tts_lever_invalid` naming the rule. A voice reads them when it loads, so a voice on the card keeps its numbers until it loads again (`tts_engines[].resident`). Answers the full settings document.
+Change `[tts.<engine>]` with an object of its keys: `memory_bytes_estimate`, `estimate_basis`, `estimate_note`, `max_num_seqs`, `max_num_seqs_note`, `mem_fraction`, `mem_fraction_note`, `context_length`, `context_length_note`, `serving_env`, `serving_env_note` (null removes an optional one; an unset `serving_env` serves the engine from its own env, and `sgl020` moves Higgs to sglang-omni 0.2.0). Checked by the config's own rules: a number carries its note, and a refusal is `tts_lever_invalid` naming the rule. A voice reads them when it loads, so a voice on the card keeps its numbers until it loads again (`tts_engines[].resident`). Answers the full settings document.
 
 *Door:* token + `X-Crucible-Api: 1`
 

@@ -34,8 +34,18 @@ N = 8
 V = 1026
 
 
-def stock(name: str) -> str:
-    return (FIXTURES / f"{name}.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
+# The stock files of each sglang-omni the guard has an edition for (v2 0.1.4, v3 0.2.0),
+# copied out of the wheels pip installs. A version with none (0.1.5 in a refusal test)
+# gets 0.1.4's files.
+FIXTURES_FOR: dict[str, Path] = {
+    "0.1.4": FIXTURES,
+    "0.2.0": FIXTURES.parent / "sglang_omni_0.2.0_higgs_tts",
+}
+
+
+def stock(name: str, version: str = "0.1.4") -> str:
+    folder = FIXTURES_FOR.get(version, FIXTURES)
+    return (folder / f"{name}.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
 
 
 def make_env(root: Path, version: str = "0.1.4", texts: dict[str, str] | None = None) -> Path:
@@ -45,8 +55,10 @@ def make_env(root: Path, version: str = "0.1.4", texts: dict[str, str] | None = 
     package.mkdir(parents=True)
     with open(site / "sglang_omni" / "__init__.py", "w", encoding="utf-8", newline="") as h:
         h.write(f'# SPDX\n__version__ = "{version}"\n')
+    # what pip leaves, and what narrator reads to pick the guard's edition
+    (site / f"sglang_omni-{version}.dist-info").mkdir()
     for name in FILES:
-        body = stock(name) if texts is None or name not in texts else texts[name]
+        body = stock(name, version) if texts is None or name not in texts else texts[name]
         with open(package / name, "w", encoding="utf-8", newline="") as handle:
             handle.write(body)
     (env / "bin").mkdir()
@@ -66,6 +78,18 @@ def run_script(env: Path) -> subprocess.CompletedProcess:
 
 def texts(env: Path) -> dict[str, str]:
     return {name: (package_of(env) / name).read_text(encoding="utf-8") for name in FILES}
+
+
+V2_IDS = {
+    patch.id for patch in envpatches.STALL_GUARD_PATCHES if patch.versions == ("0.1.4",)
+}
+
+
+def v2_statuses(rows: list[dict[str, Any]]) -> list[str]:
+    """The 0.1.4 edition's rows; on a 0.1.4 recipe every other tts patch (the v3 guard,
+    the S2-Pro SM86 whitelist) is not_applicable, which `not_applicable` asserts."""
+    assert {r["status"] for r in rows if r["id"] not in V2_IDS} <= {"not_applicable"}
+    return [r["status"] for r in rows if r["id"] in V2_IDS]
 
 
 # ---------------------------------------------------------------- the env value
@@ -348,7 +372,7 @@ def test_the_patch_applies_to_the_stock_files_and_keeps_snapshots(tmp_path: Path
         snapshot = Path(str(package_of(env) / name) + ".orig")
         assert snapshot.read_text(encoding="utf-8") == stock(name)
     rows = envpatches.check("tts", env, TTS_PINS)
-    assert [row["status"] for row in rows] == ["applied"] * 3
+    assert v2_statuses(rows) == ["applied"] * 3
 
 
 def test_the_patch_is_idempotent(tmp_path: Path) -> None:
@@ -372,7 +396,7 @@ def test_a_drifted_anchor_is_refused_and_nothing_is_written(tmp_path: Path) -> N
     assert "ANCHOR_NOT_FOUND" in done.stderr
     assert texts(env) == {**{n: stock(n) for n in FILES}, "model_runner.py": drifted}
     assert not list(package_of(env).glob("*.orig"))
-    statuses = [row["status"] for row in envpatches.check("tts", env, TTS_PINS)]
+    statuses = v2_statuses(envpatches.check("tts", env, TTS_PINS))
     assert statuses == ["missing"] * 3
 
 
@@ -390,10 +414,10 @@ def test_a_reinstalled_package_gets_the_patch_again(tmp_path: Path) -> None:
     for name in FILES:
         with open(package_of(env) / name, "w", encoding="utf-8", newline="") as handle:
             handle.write(stock(name))
-    assert {r["status"] for r in envpatches.check("tts", env, TTS_PINS)} == {"missing"}
+    assert set(v2_statuses(envpatches.check("tts", env, TTS_PINS))) == {"missing"}
     done = run_script(env)
     assert done.returncode == 0, done.stderr
-    assert {r["status"] for r in envpatches.check("tts", env, TTS_PINS)} == {"applied"}
+    assert set(v2_statuses(envpatches.check("tts", env, TTS_PINS))) == {"applied"}
 
 
 def test_an_older_version_is_reported_stale_and_rederived_from_the_snapshot(
@@ -406,7 +430,7 @@ def test_an_older_version_is_reported_stale_and_rederived_from_the_snapshot(
     for name in FILES:
         with open(package_of(env) / name, "w", encoding="utf-8", newline="") as handle:
             handle.write(current[name].replace(envpatches.STALL_GUARD_TAG, older))
-    assert {r["status"] for r in envpatches.check("tts", env, TTS_PINS)} == {"stale"}
+    assert set(v2_statuses(envpatches.check("tts", env, TTS_PINS))) == {"stale"}
     done = run_script(env)
     assert done.returncode == 0, done.stderr
     assert texts(env) == current
@@ -415,12 +439,18 @@ def test_an_older_version_is_reported_stale_and_rederived_from_the_snapshot(
 def test_the_table_and_the_script_name_the_same_strings() -> None:
     namespace: dict[str, Any] = {"__name__": "applier"}
     exec(compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec"), namespace)
-    assert namespace["TAG"] == envpatches.STALL_GUARD_TAG
+    assert namespace["tag_for"](2) == envpatches.STALL_GUARD_TAG
+    assert namespace["tag_for"](3) == envpatches.STALL_GUARD_TAG_V3
     assert namespace["TAG_FAMILY"] == envpatches.STALL_GUARD_TAG_FAMILY
-    assert namespace["EXPECTED_VERSION"] == TTS_PINS["sglang-omni"]
-    assert {p.rel_path for p in envpatches.TTS_PATCHES} == {
-        f"{namespace['PACKAGE_REL']}/{name}" for name in FILES
-    }
+    assert namespace["EDITIONS"] == {"0.1.4": 2, "0.2.0": 3}
+    assert TTS_PINS["sglang-omni"] == "0.1.4"
+    for version, tag in (("0.1.4", envpatches.STALL_GUARD_TAG),
+                         ("0.2.0", envpatches.STALL_GUARD_TAG_V3)):
+        edition = [p for p in envpatches.STALL_GUARD_PATCHES if p.versions == (version,)]
+        assert {p.stale_marker for p in edition} == {tag}
+        assert {p.rel_path for p in edition} == {
+            f"{namespace['PACKAGE_REL']}/{name}" for name in FILES
+        }
 
 
 def test_the_patch_is_selected_by_the_recipe() -> None:
@@ -440,7 +470,7 @@ def test_registry_apply_runs_the_script_once_for_three_files(tmp_path: Path) -> 
 
     rows = envpatches.apply("tts", env, Path(sys.executable), TTS_PINS, runner=runner)
     assert len(ran) == 1
-    assert [row["status"] for row in rows] == ["applied"] * 3
+    assert v2_statuses(rows) == ["applied"] * 3
 
 
 def test_install_with_nothing_to_do_still_repairs_a_missing_patch(
@@ -487,7 +517,7 @@ def test_narrator_applies_the_patch_itself_before_it_starts_the_server(
     )
     engine.start(tmp_path, "probe", 0, [])
     assert started == [True]
-    assert {r["status"] for r in envpatches.check("tts", env, TTS_PINS)} == {"applied"}
+    assert set(v2_statuses(envpatches.check("tts", env, TTS_PINS))) == {"applied"}
 
 
 def test_narrator_refuses_a_server_it_cannot_patch(
@@ -516,6 +546,7 @@ def test_narrator_refuses_a_server_it_cannot_patch(
         engine.start(tmp_path, "probe", 0, [])
     assert "tts_env_unpatched" in str(caught.value)
     assert "VERSION_MISMATCH" in str(caught.value)
+    assert "sglang-omni 0.1.5" in str(caught.value)
 
 
 # ---------------------------------------------------------------- the row

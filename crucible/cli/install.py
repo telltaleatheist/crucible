@@ -22,7 +22,6 @@ from ..backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN, Backend
 from ..classnames import PACKAGE_NAMES
 from ..config import Config
 from ..jobenv import INSTALLABLE_JOB_TYPES, SMOKE_IMPORT
-from ..narratorengines import NARRATOR_ENGINE_SAMPLING
 from . import common
 from .capability import _capability_step, _measure_step
 from .common import _env_spec, _fail
@@ -563,10 +562,12 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     install.add_argument(
         "--narrator-engine",
         default=None,
-        choices=sorted(NARRATOR_ENGINE_SAMPLING),
+        choices=sorted(jobenv.tts_env_names()),
         help=(
             "which tts env to build; required for 'tts' because cuda-linux "
-            "names one venv per narrator engine, and refused for 'llm'"
+            "names one venv per narrator engine, and refused for 'llm'. An engine "
+            "builds the env its [tts.<engine>] serving_env picks; <engine>-<env> "
+            "(higgs-v3-sgl020) builds that env whatever the setting says"
         ),
     )
     install.add_argument(
