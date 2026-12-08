@@ -47,7 +47,9 @@ VOCODER_REL = "lib/python3.12/site-packages/sglang_omni/models/fishaudio_drama3/
 DRAMA3_IDS = {
     envpatches.SGLANG_OMNI_DRAMA3_HOST_EMBED.id,
     envpatches.SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER.id,
+    envpatches.SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER.id,
 }
+WINDOWED_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT
 
 
 def s2pro_stock(rel: str) -> str:
@@ -232,6 +234,7 @@ def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) 
         envpatches.S2PRO_SM86_SCRIPT,
         envpatches.DRAMA3_HOST_EMBED_SCRIPT,
         envpatches.DRAMA3_DECODE_ONLY_VOCODER_SCRIPT,
+        envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT,
     ])
     every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
     assert {rows[i] for i in every} == {"applied"}
@@ -347,6 +350,88 @@ def test_decode_only_vocoder_refuses_another_version(tmp_path: Path) -> None:
     init = env / "lib/python3.12/site-packages/sglang_omni/__init__.py"
     init.write_text('__version__ = "0.2.1"\n', encoding="utf-8")
     done = run_vocoder_patch(env)
+    assert done.returncode == 2 and "VERSION_MISMATCH" in done.stderr
+    assert (env / VOCODER_REL).read_text(encoding="utf-8") == VOCODER_STOCK.read_text(
+        encoding="utf-8"
+    )
+
+
+# ---------------------------------------------------------------- the windowed vocoder
+
+
+def run_windowed_patch(env: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(WINDOWED_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+
+
+def test_windowed_vocoder_builds_on_the_decode_only_vocoder(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    for run in (run_vocoder_patch, run_windowed_patch):
+        done = run(env)
+        assert done.returncode == 0, done.stderr
+    body = (env / VOCODER_REL).read_text(encoding="utf-8")
+    compile(body, "stages.py", "exec")
+    assert body.count(envpatches.DRAMA3_DECODE_ONLY_VOCODER_TAG) == 1
+    # The class, the device move and the executor's branch each carry the tag.
+    assert body.count(envpatches.DRAMA3_WINDOWED_VOCODER_TAG) == 3
+    vocoder = body[body.index("def create_vocoder_executor("):]
+    assert "    decode_window_frames: int | None = None,\n" in vocoder
+    assert "    decode_window_context_frames: int = 16,\n" in vocoder
+    assert "    decode_window_latents_device: str | None = None,\n" in vocoder
+    # With the latents on the host only the conv half ever reaches the card.
+    move = vocoder[vocoder.index("    latent_device = ("):]
+    assert move.index("codec.quantizer.upsample.to(torch_device)") < move.index(
+        "        codec.to(torch_device)\n"
+    )
+    assert "latent_device=latent_device," in vocoder
+    # Off unless asked for, and only on an accelerator; upstream's graph decoder stays
+    # the fallback.
+    assert (
+        'if decode_window_frames is not None and torch_device.type != "cpu":'
+        in vocoder
+    )
+    assert "    elif window_cuda_graphs:\n" in vocoder
+    order_of = [
+        "decode_window = WindowedCodecDecoder(",
+        "elif isinstance(decode_window, WindowedCodecDecoder):",
+        "decode_window.check_fits(",
+        "max_padded_frames_per_decode = 0",
+    ]
+    assert [vocoder.index(line) for line in order_of] == sorted(
+        vocoder.index(line) for line in order_of
+    )
+    assert body.index("class WindowedCodecDecoder:") < body.index(
+        "def create_vocoder_executor("
+    )
+    again = run_windowed_patch(env)
+    assert again.returncode == 0 and "ALREADY_PATCHED " in again.stdout
+    assert (env / VOCODER_REL).read_text(encoding="utf-8") == body
+
+
+def test_windowed_vocoder_keeps_the_stock_snapshot(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    assert run_vocoder_patch(env).returncode == 0
+    assert run_windowed_patch(env).returncode == 0
+    snapshot = Path(str(env / VOCODER_REL) + ".orig")
+    assert snapshot.read_text(encoding="utf-8") == VOCODER_STOCK.read_text(encoding="utf-8")
+
+
+def test_windowed_vocoder_refuses_without_the_decode_only_vocoder(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    done = run_windowed_patch(env)
+    assert done.returncode == 2 and "NEEDS_DECODE_ONLY" in done.stderr
+    assert (env / VOCODER_REL).read_text(encoding="utf-8") == VOCODER_STOCK.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_windowed_vocoder_refuses_another_version(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    init = env / "lib/python3.12/site-packages/sglang_omni/__init__.py"
+    init.write_text('__version__ = "0.2.1"\n', encoding="utf-8")
+    done = run_windowed_patch(env)
     assert done.returncode == 2 and "VERSION_MISMATCH" in done.stderr
     assert (env / VOCODER_REL).read_text(encoding="utf-8") == VOCODER_STOCK.read_text(
         encoding="utf-8"

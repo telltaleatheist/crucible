@@ -656,6 +656,50 @@ non-streaming decode runs the whole clip at once at ~5 MB of fp32 activations pe
 frame, so a 10 s clip needs ~1 GiB and the 2048-frame cap needs ~10 GiB. On the PC
 the vocoder stays on the CPU, which caps the aggregate at ~1.1x realtime.
 
+**The Drama 3 windowed vocoder** (`patch_sglang_omni_drama3_windowed_vocoder.py`,
+sglang-omni 0.2.0 only, row `sglang-omni-drama3-windowed-vocoder`, CRU-57). It lets
+the vocoder run on the 3090 Ti with a small, fixed activation footprint. Windowing the
+raw codes, which is what upstream's streaming windows do, isn't exact. The quantizer's
+`post_module` is an 8-layer, window-128 causal transformer whose reach is far longer
+than any practical overlap: 16, 32 and 64 frames of left context gave 11.7, 12.0 and
+15.4 dB SNR against a whole-clip decode of the same codes. So the patch splits the
+decode:
+- The codebooks and `post_module` run over the whole clip, at a few KB per frame.
+- The causal conv part (`quantizer.upsample` and the decoder) runs in windows of
+  `--vocoder.factory.decode_window_frames` new frames, after
+  `--vocoder.factory.decode_window_context_frames` (default 16) frames of left context
+  whose output is dropped. This part holds nearly all of the ~5 MB/frame of
+  activations, and its receptive field is ~10.6 frames.
+
+The output matches a whole-clip CPU fp32 decode to float rounding (119.6 dB SNR,
+worst seam 114 dB). With `window_cuda_graphs` on, the fixed-length conv window is one
+CUDA graph. Right padding is harmless because every layer is causal. At startup the
+stage decodes one 2048-frame request and refuses to start if that doesn't fit its
+`--vocoder.gpu_memory_fraction` share. Non-streaming requests decode one at a time;
+streaming windows go through the same decoder. Without `decode_window_frames`,
+nothing changes. `--vocoder.factory.decode_window_latents_device cpu` keeps the
+codebooks and `post_module` (456 MiB) on the host in fp32, and only the conv half
+(286 MiB) goes to the card. The patch builds on the decode-only patch and refuses
+without it.
+
+On the PC, the int4 base serves with `--vocoder.process pipeline` (the vocoder shares
+the engine's process and CUDA context, which saves ~0.45 GB), fp32, window 16, CUDA
+graph, and `--tts_engine.gpu_memory_fraction 0.865`. The engine's fraction counts only
+its own load, not the vocoder's, so making room for the vocoder means lowering it.
+Measured (CRU-57):
+- aggregate 3.7x, 5.7x and 9.2x realtime at widths 1, 2 and 4, up from ~0.8x, 0.9x
+  and 1.0x;
+- per-stream RTF 0.27 to 0.42;
+- at least 783 MiB free, with WDDM shared flat;
+- KV 14,040 tokens.
+
+The launcher is `E:\claude-files\keep\crucible\cru57\serve_drama3_pc_gpuvocoder.sh`.
+The bf16 fused overlay does not fit with any vocoder on the card. Its engine loads
+21.44 GiB, which leaves ~0.33 GiB of KV at 0.92. Even with conv-only fp32 (~0.5 GiB),
+mrr 2 and a 2.2k-token KV, the card dropped to ~510 MiB free. `cpu_offload_gb` fails
+while loading the bf16 overlay (sglang's GemmaRMSNorm weight loader writes to an
+on-card buffer from a host param). So bf16 stays on the CPU vocoder.
+
 The four mlx-lm 0.31.3 patches (`llm` env, mlx-darwin only).
 `MlxLmEngine.start` refuses `llm_env_unpatched` unless all four report `applied`:
 

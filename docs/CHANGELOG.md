@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 int4 on the PC can run its vocoder on the card, at about 9x realtime across 4 streams instead of about 1x (CRU-57).** A new env patch for sglang-omni 0.2.0, `sglang-omni-drama3-windowed-vocoder`, decodes the codec in small windows. The codebooks and the codec's transformer run over the whole clip. The conv half runs in windows with 16 frames of left context, matching a whole-clip decode to float rounding. It is off unless `--vocoder.factory.decode_window_frames` is set. Measured with the vocoder in the engine's process, fp32, at engine fraction 0.865: 3.7x, 5.7x and 9.2x realtime at widths 1, 2 and 4, at least 0.78 GB free, no spill. Crucible's drama3 backend doesn't use it yet. A bf16 fused fine-tune leaves no room for it, so those keep the CPU vocoder.
+
 - **`crucible voices install-fused` accepts a relative export path (CRU-54).** The installed `crucible` command changes to the Crucible home before it starts, so a relative path was read from there. It is now read from the directory you ran it in. If the export still isn't found, the error asks for an absolute path.
 
 ## 3.11.11 — 2026-12-08

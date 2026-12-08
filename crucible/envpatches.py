@@ -619,6 +619,32 @@ SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER = EnvPatch(
     versions=("0.2.0",),
 )
 
+DRAMA3_WINDOWED_VOCODER_SCRIPT = "patch_sglang_omni_drama3_windowed_vocoder.py"
+DRAMA3_WINDOWED_VOCODER_TAG = (
+    "# PATCH (crucible drama3-windowed-vocoder v1, "
+    "envs/tts/patches/patch_sglang_omni_drama3_windowed_vocoder.py)"
+)
+SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER = EnvPatch(
+    id="sglang-omni-drama3-windowed-vocoder",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/stages.py",
+    marker=DRAMA3_WINDOWED_VOCODER_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_WINDOWED_VOCODER_SCRIPT,
+    why=(
+        "sglang-omni 0.2.0's Drama 3 vocoder decodes a whole non-streaming clip at "
+        "once, ~5 MB of fp32 activations per frame (~10 GiB at the 2048-frame cap), "
+        "so on the 3090 Ti it can't run on the card beside the engine and the CPU "
+        "caps throughput at ~1.2x realtime (CRU-55). The patch runs the codebooks "
+        "and post_module transformer over the whole clip and the causal conv part "
+        "in small windows with 16 frames of left context, matching a whole-clip "
+        "decode to float rounding (CRU-57). Off unless "
+        "--vocoder.factory.decode_window_frames is set"
+    ),
+    versions=("0.2.0",),
+)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -634,6 +660,7 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER,
     SGLANG_OMNI_DRAMA3_HOST_EMBED,
     SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER,
+    SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER,
 )
 
 
