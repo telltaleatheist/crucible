@@ -1,4 +1,4 @@
-VERSION = "3.11.8"
+VERSION = "3.11.10"
 
 from .protocol import API_HEADER, API_VERSION
 
