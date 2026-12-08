@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.10.2 — 2026-12-07
+
 - **The per-process allowance is measured on a Mac too (CRU-48).** An empty RVC worker now starts PyTorch on Metal, which is how RVC and transcription workers run there. Before, it tried MLX in an env that has none, so the measurement failed.
 - **`crucible card` says 0.00 GB when nothing is counted**, instead of "not measured".
 
