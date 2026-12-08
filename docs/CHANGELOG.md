@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.10.5 — 2026-12-07
+
 - **Nothing Crucible starts on a PC opens a console window (CRU-51).** Console windows had been taking the focus away from whatever was in front, a game included.
   - **Update now:** it used to start `powershell.exe` from WSL, and Windows gives such a program a console window of its own. It now starts the Windows host's own `pythonw.exe`, which has no console, and that starts the update helper with `CREATE_NO_WINDOW`. The helper's progress window still shows.
   - **How the guest finds it:** the Windows host writes the path to its `pythonw.exe` into the guest at every start (`host-installation.json`). A guest without that file, because its host is older, falls back to the old launch and logs that it did.
