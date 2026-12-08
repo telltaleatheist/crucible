@@ -245,6 +245,8 @@ class MlxBatchedBackend:
             future = result.request.tag
             in_flight[:] = [row for row in in_flight if row is not result.request]
             self.stats['rows'] += 1
+            self.stats['steps'] = batcher.steps
+            self.stats['row_steps'] = batcher.row_steps
             if not future.done():
                 future.set_result(result)
 
