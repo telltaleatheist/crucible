@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **What is on the card, and what each part counts for (CRU-48, step C).**
+  - `GET /v1/activity` has a `budget`. It counts the resident model, every running job (on the lane or beside it) at its peak measured here, and the per-process allowance against the card's room.
+  - The window's Activity page shows the same under Memory ("On the card", "Two jobs at once").
+  - The new `crucible card` command prints it.
+- **Measuring an RVC voice asks for the input's sample rate**, because Opus can't hold the 40 kHz some voices write (448e40e0).
+
 ## 3.9.0 — 2026-12-07
 
 - **Two jobs can run at once when they fit (CRU-48, step B).** An RVC or ASR job can now run beside the job already running instead of waiting for it. Owen, 2026-12-07: "if the user wants to load two models at once, and theyll both fit at the same time, they should be able to".

@@ -9,6 +9,7 @@ from . import (
     app_cmd,
     audio_cmd,
     capability,
+    card_cmd,
     common,
     doctor,
     init,
@@ -71,6 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     api_cmd.add_parser(subparsers)
     measure_cmd.add_parser(subparsers)
+    card_cmd.add_parser(subparsers)
     pair.add_pair_parser(subparsers)
     return parser
 

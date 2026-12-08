@@ -138,7 +138,7 @@ def draw_activity(page: Page, view: screens.ActivityView, actions: Actions) -> N
     draw_queue(page, view, actions)
     memory = page.section("Memory")
     kept = (screens.Fact("Kept by", view.session.title),) if view.session else ()
-    page.facts(memory, (view.loaded,) + kept)
+    page.facts(memory, (view.loaded,) + kept + view.card)
     history = page.section("Recent downloads and installs")
     if not view.tasks:
         page.empty(history, "None since Crucible last started.")

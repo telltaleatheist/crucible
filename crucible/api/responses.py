@@ -467,6 +467,9 @@ class Activity(_Open):
     catalog: ActivityCatalog
     session: SessionState | None
     slots: ActivitySlots
+    # CRU-48: what is on the card and what each part is counted at (the side lane's arithmetic):
+    # total_bytes, desktop_bytes, room_bytes, counted_bytes, allowance_bytes, unknown, items.
+    budget: dict[str, Any] | None = None
     # The deploy hold (POST /v1/server/updating): who took it, for which release, until when.
     updating: dict[str, Any] | None = None
     running: list[ActivityJob]

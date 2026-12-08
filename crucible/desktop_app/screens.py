@@ -186,6 +186,34 @@ def resident_fact(activity: Mapping[str, Any] | None) -> Fact:
     return Fact("Loaded", words + (f", about {size}" if size else "") + (f", held by {held}" if held else ""))
 
 
+def budget_fact(activity: Mapping[str, Any] | None) -> Fact | None:
+    """What is on the card and what each part counts for (CRU-48), in one line."""
+    budget = (activity or {}).get("budget")
+    if not isinstance(budget, Mapping):
+        return None
+    parts = []
+    for item in budget.get("items") or []:
+        size = size_text(item.get("bytes"))
+        name = item.get("id") or item.get("type") or "?"
+        if item.get("what") == "job":
+            name = f"{item.get('type')} {name}" + (" (beside)" if item.get("lane") == "side" else "")
+        parts.append(f"{name} {size}" if size else f"{name} (not measured)")
+    room = size_text(budget.get("room_bytes"))
+    counted = size_text(budget.get("counted_bytes")) or "nothing"
+    words = f"{counted} of {room}" if room else counted
+    return Fact("On the card", words + (": " + ", ".join(parts) if parts else ""))
+
+
+def side_lane_fact(activity: Mapping[str, Any] | None) -> Fact | None:
+    side = ((activity or {}).get("slots") or {}).get("side")
+    if not isinstance(side, Mapping):
+        return None
+    if not side.get("on"):
+        return Fact("Two jobs at once", "Off")
+    return Fact("Two jobs at once", "One job running beside the other" if side.get("busy")
+                else "On, when an RVC or transcription job fits beside the running one")
+
+
 def job_progress(job: Mapping[str, Any]) -> Progress:
     progress = job.get("progress")
     fraction = max(0.0, min(1.0, float(progress))) if isinstance(progress, (int, float)) else None
@@ -647,17 +675,21 @@ class ActivityView:
     session: SessionLine | None
     tasks: tuple[TaskLine, ...]
     queue: tuple[QueueLine, ...] = ()
+    # CRU-48: what the card holds and what it counts for, and whether two jobs may run.
+    card: tuple[Fact, ...] = ()
 
 
 def activity_view(activity: Any, tasks: Any, watch: Progress | None, queue: Any = None,
                   now: datetime | None = None) -> ActivityView:
     work = activity_work(activity if isinstance(activity, Mapping) else None)
     session = session_line(activity, now)
+    read = activity if isinstance(activity, Mapping) else None
     return ActivityView(
         work=((watch,) if watch is not None else ()) + work,
-        loaded=resident_fact(activity if isinstance(activity, Mapping) else None),
+        loaded=resident_fact(read),
         session=session, tasks=task_lines(tasks),
         queue=queue_lines(queue, None if session is None else session.session_id, now),
+        card=tuple(fact for fact in (budget_fact(read), side_lane_fact(read)) if fact),
     )
 
 

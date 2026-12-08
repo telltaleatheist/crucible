@@ -218,6 +218,49 @@ def _slots_section(ctx: AppContext) -> dict[str, Any]:
     }
 
 
+def _budget_section(ctx: AppContext) -> dict[str, Any]:
+    """What is on the card and what it is counted at (CRU-48): the resident model at what
+    unloading it gives back (its measured load or its estimate), each running job at its peak
+    measured here (null where none is), one per-process allowance for each job beside the
+    lane's, and the room the card has for all of it (its size less the desktop's share).
+    The arithmetic the side lane places by; no probe, so it costs nothing to read."""
+    from ... import measurejobs
+    from ...jobs.sidelane import SIDE_TYPES
+
+    home, kind = ctx.config.home, ctx.backend.kind
+    store, residency = ctx.store, ctx.residency
+    total = int(ctx.backend.gpu.vram_bytes)
+    desktop = int(getattr(ctx.config, "desktop_allowance_bytes", 0) or 0)
+    allowance = measurejobs.read_allowance(home, kind)
+    items: list[dict[str, Any]] = []
+    resident = residency.resident
+    if resident is not None:
+        items.append({"what": "resident", "kind": resident.kind, "id": resident.id,
+                      "bytes": residency.reclaimable_bytes() or None})
+    side = store.side_running
+    for job in store.running_jobs():
+        peak = None
+        if job.type in SIDE_TYPES and job.model is not None:
+            found = measurejobs.read(home, job.type, job.model, kind)
+            peak = None if found is None else found.get("total_bytes")
+        items.append({"what": "job", "lane": "side" if job is side else "lane",
+                      "job_id": job.id, "type": job.type, "id": job.model,
+                      "bytes": peak})
+    if side is not None and allowance is not None:
+        items.append({"what": "allowance", "id": "one more process on the GPU",
+                      "bytes": allowance})
+    counted = sum(int(item["bytes"] or 0) for item in items)
+    return {
+        "total_bytes": total,
+        "desktop_bytes": desktop,
+        "room_bytes": max(0, total - desktop),
+        "counted_bytes": counted,
+        "allowance_bytes": allowance,
+        "unknown": [item["id"] for item in items if item["bytes"] is None],
+        "items": items,
+    }
+
+
 def _updating_section(ctx: AppContext) -> dict[str, Any] | None:
     holding = ctx.updating.current()
     return None if holding is None else holding.to_dict()
@@ -250,6 +293,7 @@ def activity_body(ctx: AppContext) -> dict[str, Any]:
             None if queue_session is None else ctx.sessions.state(queue_session)
         ),
         "slots": _slots_section(ctx),
+        "budget": _budget_section(ctx),
         "updating": _updating_section(ctx),
         "running": [_activity_row(store, job) for job in store.running_jobs()],
         "queued": [_activity_row(store, job) for job in queued],
