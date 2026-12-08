@@ -67,6 +67,13 @@ INTERPRETERS: dict[tuple[str, str], StandalonePython] = {
         asset="cpython-3.12.14+20260901-x86_64-unknown-linux-gnu-install_only.tar.gz",
         sha256="936c246dfdbbfa7cb22dd01814a21f582a892689fae96b06071a5e433baffa22",
     ),
+    # tts-drama3-mlx (CRU-60): mlx-audio 0.6.8 and its pins were proven on 3.12.
+    (MLX_DARWIN, "3.12"): StandalonePython(
+        python_version="3.12.14",
+        release="20260901",
+        asset="cpython-3.12.14+20260901-aarch64-apple-darwin-install_only.tar.gz",
+        sha256="3ee3ee547cedfeb7c2b16b2b7156039f7b470bb8f857e226fd3d2eb11db83c76",
+    ),
 }
 
 INTERPRETERS_DIRNAME = "interpreters"
