@@ -1,6 +1,6 @@
 {
   "name": "storyboard",
-  "version": "3.11.20+b1886435aea6",
+  "version": "3.11.22+b1886435aea6",
   "job_types": [
     {
       "type": "asr",

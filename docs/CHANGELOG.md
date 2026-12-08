@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.22 — 2026-12-08
+
 - **`crucible install tts --narrator-engine drama3-mlx` works on a Mac: Crucible pins Python 3.12 for mlx-darwin (CRU-60).** The batched Drama 3 env is built on 3.12, the version its mlx-audio 0.6.8 pins were proven on; 3.11 refused it with `interpreter_not_pinned`.
 
 ## 3.11.20 — 2026-12-08
