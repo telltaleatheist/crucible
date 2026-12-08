@@ -50,3 +50,9 @@ def test_activity_carries_the_budget(client: TestClient, auth: dict[str, str]) -
     budget = client.get("/v1/activity", headers=auth).json()["budget"]
     assert budget["room_bytes"] == budget["total_bytes"] - budget["desktop_bytes"]
     assert budget["items"] == [] and budget["counted_bytes"] == 0
+
+
+def test_nothing_counted_reads_as_zero_not_as_unmeasured() -> None:
+    line = card_lines({"budget": {"counted_bytes": 0, "room_bytes": 23_000_000_000},
+                       "slots": {}})[0]
+    assert line.startswith("card: 0.00 GB counted of 23.00 GB room")

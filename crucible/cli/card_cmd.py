@@ -27,7 +27,8 @@ def card_lines(activity: dict[str, Any]) -> list[str]:
     budget = activity.get("budget") or {}
     side = (activity.get("slots") or {}).get("side") or {}
     lines = [
-        f"card: {_size(budget.get('counted_bytes'))} counted of {_size(budget.get('room_bytes'))} "
+        f"card: {(budget.get('counted_bytes') or 0) / 1e9:.2f} GB counted of "
+        f"{_size(budget.get('room_bytes'))} "
         f"room ({_size(budget.get('total_bytes'))} in all, "
         f"{_size(budget.get('desktop_bytes'))} kept for the desktop)",
         f"side lane: {'on' if side.get('on') else 'off'}"

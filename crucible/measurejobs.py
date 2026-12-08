@@ -932,24 +932,52 @@ _ALLOWANCE_PROBE = {
         "print('ready', flush=True)\n"
         "sys.stdin.read()\n"
     ),
+    # A Mac's RVC and transcription workers start PyTorch on Metal (MPS), not MLX.
+    "torch-mps": (
+        "import sys, torch\n"
+        "torch.zeros(1, device='mps').add_(1)\n"
+        "torch.mps.synchronize()\n"
+        "print('ready', flush=True)\n"
+        "sys.stdin.read()\n"
+    ),
 }
 ALLOWANCE_SETTLE_S = 3.0
 ALLOWANCE_READY_S = 120.0
 
 
+def _has(python: Path, module: str) -> bool:
+    import subprocess
+
+    try:
+        return subprocess.run(
+            [str(python), "-c", f"import importlib.util as u, sys; "
+                                f"sys.exit(0 if u.find_spec({module!r}) else 1)"],
+            capture_output=True, timeout=60,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def allowance_pythons(home: Path, backend: str) -> list[tuple[Path, str]]:
-    """The installed worker envs that can start the GPU runtime: (python, "torch"|"mlx")."""
+    """The installed worker envs that can start the GPU runtime, with the runtime each
+    starts: "torch" (CUDA), or on a Mac "torch-mps" where the env has PyTorch (the RVC
+    worker's runtime), else "mlx"."""
     from . import jobenv
 
-    runtime = "mlx" if backend == "mlx-darwin" else "torch"
     found = []
     for job_type in ("rvc", "align", "image", "segment", "score"):
         try:
             python = jobenv.env_python(home, jobenv.worker_env(job_type, backend))
         except Exception:
             continue
-        if python.is_file():
-            found.append((python, runtime))
+        if not python.is_file():
+            continue
+        if backend != "mlx-darwin":
+            found.append((python, "torch"))
+        elif _has(python, "torch"):
+            found.append((python, "torch-mps"))
+        elif _has(python, "mlx"):
+            found.append((python, "mlx"))
     return found
 
 
