@@ -162,9 +162,11 @@ def _reap_when_it_exits(process: "subprocess.Popen[Any]") -> None:
 
 
 def group_members(pgid: int, proc: Path = Path("/proc")) -> list[int]:
-    """The live processes in process group `pgid` (Linux /proc; [] elsewhere or unreadable).
-    A zombie is not counted: it holds nothing."""
+    """The live processes in process group `pgid` (Linux /proc; `ps` on macOS, which has no
+    /proc; [] elsewhere or unreadable). A zombie is not counted: it holds nothing."""
     found: list[int] = []
+    if sys.platform == "darwin" and not proc.is_dir():
+        return _ps_group_members(pgid)
     try:
         entries = list(proc.iterdir())
     except OSError:
@@ -180,6 +182,26 @@ def group_members(pgid: int, proc: Path = Path("/proc")) -> list[int]:
         fields = stat[stat.rfind(")") + 2:].split()
         if len(fields) >= 3 and fields[0] != "Z" and int(fields[2]) == pgid:
             found.append(int(entry.name))
+    return found
+
+
+def _ps_group_members(pgid: int) -> list[int]:
+    """`group_members` on macOS. A narrator's Drama 3 server is a child in its group (CRU-54),
+    and the measuring watch and the stop both need to see it."""
+    try:
+        listing = subprocess.run(
+            ["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True, text=True,
+            timeout=10, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found: list[int] = []
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) < 3 or not fields[0].isdigit() or not fields[1].isdigit():
+            continue
+        if int(fields[1]) == pgid and not fields[2].startswith("Z"):
+            found.append(int(fields[0]))
     return found
 
 

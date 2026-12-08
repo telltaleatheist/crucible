@@ -694,7 +694,12 @@ class NarratorEngine(SubprocessEngine):
         process = self._process
         if process is None:
             return frozenset()
-        return super().pids | processes_launched_by(process.pid)
+        found = super().pids | processes_launched_by(process.pid)
+        if self._audiocpp_server is not None and process.poll() is None:
+            # Drama 3's audiocpp_server is a child in narrator's own group (it starts its own
+            # session, so the group id is its pid): what the measuring watch must count.
+            found |= frozenset(procgroup.group_members(process.pid))
+        return found
 
     @property
     def stop_budget_seconds(self) -> float:

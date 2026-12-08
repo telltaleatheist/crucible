@@ -14,6 +14,7 @@ notes.
   - **On the PC:** the voice list, a load and `crucible install tts --narrator-engine drama3` all say that Drama 3 is not available on this PC yet, and why.
   - **Measuring:** `crucible measure` can now measure a zero-shot voice, using a synthetic espeak-ng reference that ships with Crucible.
   - **Automatic pick:** the automatic tts pick never chooses a voice that needs a reference clip. Without this, the 40 GB Drama 3 row would have become the Mac's default voice.
+- **On a Mac, measuring a Drama 3 voice now counts its audio.cpp server, and its build is named correctly (CRU-54).** Crucible reads a narrator's process group with `ps` on macOS, which has no /proc. Before, only the narrator process itself was counted, which missed the ~37 GB server. The same lookup lets a Mac stop wait for anything left in the group. A measurement's build now names the audio.cpp pin instead of mlx-audio.
 
 - **Higgs can be served from sglang-omni 0.2.0, behind a setting that is off (CRU-53).** Nothing changes until `[tts.higgs-v3] serving_env = "sgl020"` (with a `serving_env_note`) is set: Higgs stays on its 0.1.4 env.
   - **The env:** `crucible install tts --narrator-engine higgs-v3-sgl020` builds `tts-higgs-v3-sgl020` from the new `sgl020-cuda-linux` recipe, the engine the Fish models run on. Its CUDA compiler is pinned to the runtime's 13.0, without which flashinfer cannot build its kernels on a 3090 Ti.

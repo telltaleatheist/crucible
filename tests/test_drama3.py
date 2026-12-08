@@ -328,3 +328,25 @@ def test_the_macs_automatic_voice_is_never_one_that_needs_a_reference(
         tts, "mlx-darwin", total_bytes=64 * 2**30, desktop_allowance_bytes=3 * 2**30,
         gpu_vendor="apple", chosen=None, audio_low_vram=False)
     assert decision.selected not in ("drama3-zeroshot", "zeroshot")
+
+
+def test_a_macs_group_members_come_from_ps(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import subprocess as sp
+
+    from crucible import procgroup
+
+    class Done:
+        stdout = "  10   10 Ss\n  11   10 S\n  12   10 Z\n  13   99 S\n bad line\n"
+
+    monkeypatch.setattr(procgroup.sys, "platform", "darwin")
+    monkeypatch.setattr(procgroup.subprocess, "run", lambda *a, **k: Done())
+    assert procgroup.group_members(10, proc=tmp_path / "no-proc") == [10, 11]
+    assert sp.run is not None
+
+
+def test_a_drama3_measurement_names_the_audiocpp_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    from crucible import hosttools, measurejobs
+
+    monkeypatch.setattr(hosttools, "host_platform", lambda: "darwin-arm64")
+    build = measurejobs.engine_build("tts", "drama3-zeroshot", "mlx-darwin")
+    assert build == "drama3 audio.cpp v0.9.7-metal 10a56675e169"

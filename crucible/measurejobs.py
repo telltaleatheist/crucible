@@ -786,6 +786,12 @@ def engine_build(kind: str, model: str, backend: str) -> str | None:
         return None
     if engine in _CHAT_ENGINES:
         return enginebuild.pinned(engine, backend)
+    if kind == KIND_TTS and engine == "drama3":
+        # Drama 3 runs in audio.cpp's pinned server, not in the tts env's packages (CRU-54).
+        from . import hosttools
+
+        build = hosttools.audiocpp_build()
+        return None if build is None else f"drama3 audio.cpp {build.version} {build.sha256[:12]}"
     try:
         env = _env_of(kind, engine, backend)
         if env is None:
