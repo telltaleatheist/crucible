@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.14 — 2026-12-08
+
 - **Drama 3 is configured like Higgs, so an app renders it by changing the voice id (CRU-59).** A Mac now has a `[tts.drama3]` table (`crucible init` writes it; the first `PUT /v1/settings/tts/drama3` starts it on a Mac without one) with `memory_bytes_estimate`, `max_num_seqs` (fixed at 1: audio.cpp serves one session) and `context_length` (4096 frames, passed to the server). `mem_fraction` and `serving_env` are refused for Drama 3. The table sizes the engine's own voices; a box with none keeps the numbers the voice states. A fused fine-tune's `voice.json` `band_chars` (`[min, max]`) becomes its `pace` safe band, and a fine-tune whose status is not `test` installs as an ordinary listed voice. A new guide, `GET /v1/prompting/drama3.md`, linked from `load-voice`, `tts` and `/v1/tts/stream`, says what is the same as Higgs and what differs: 44.1 kHz, `needs_reference`, no batching, no stall guard, tags and `<|speaker:N|>`.
 
 - **Drama 3 int4 on the PC can run its vocoder on the card, at about 9x realtime across 4 streams instead of about 1x (CRU-57).** A new env patch for sglang-omni 0.2.0, `sglang-omni-drama3-windowed-vocoder`, decodes the codec in small windows. The codebooks and the codec's transformer run over the whole clip. The conv half runs in windows with 16 frames of left context, matching a whole-clip decode to float rounding. It is off unless `--vocoder.factory.decode_window_frames` is set. Measured with the vocoder in the engine's process, fp32, at engine fraction 0.865: 3.7x, 5.7x and 9.2x realtime at widths 1, 2 and 4, at least 0.78 GB free, no spill. Crucible's drama3 backend doesn't use it yet. A bf16 fused fine-tune leaves no room for it, so those keep the CPU vocoder.
