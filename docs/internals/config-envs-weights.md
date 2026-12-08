@@ -700,6 +700,24 @@ mrr 2 and a 2.2k-token KV, the card dropped to ~510 MiB free. `cpu_offload_gb` f
 while loading the bf16 overlay (sglang's GemmaRMSNorm weight loader writes to an
 on-card buffer from a host param). So bf16 stays on the CPU vocoder.
 
+A fused fine-tune with its dense backbone at int8 does fit. The overlay replaces the
+base's `qweight/scales/qzeros/g_idx` under their own names with GPTQ 8-bit (symmetric,
+group 128, zero point 128). Its config keeps the dense targets with `dense.bits = 8`.
+No patch is needed: the Drama 3 quantization config builds the dense GPTQ-Marlin config
+from that block, and sglang maps (8, sym) to `uint8b128` (W8A16, SM80+). With ckpt 2100
+the engine loads 20.36 GiB, 0.3 GiB over int4.
+
+It serves at fraction 0.885 with the conv-only vocoder (`decode_window_frames 8`,
+`decode_window_context_frames 8`, `decode_window_latents_device cpu`, fp32) and decode
+graphs up to batch 4. Measured:
+- 2.97x, 4.47x and 6.10x realtime at widths 1, 2 and 4;
+- at least 1.07 GB free, no spill;
+- KV 13,066 tokens.
+
+The full GPU vocoder at 0.875 was no faster at width 4 (5.94x), with 0.70 GB free. So
+the width-4 gap to int4 is the engine, not the host half of the vocoder. The launcher
+is `E:\claude-files\keep\crucible\cru57\serve_drama3_pc_int8fused.sh`.
+
 The four mlx-lm 0.31.3 patches (`llm` env, mlx-darwin only).
 `MlxLmEngine.start` refuses `llm_env_unpatched` unless all four report `applied`:
 
