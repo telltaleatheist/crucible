@@ -362,6 +362,8 @@ def build_voice_engine(
     stall_guard: str | None,
     voices: "VoicesDocumentView | None",
     mlx_total_bytes: int | None,
+    audiocpp_server: Path | None = None,
+    drama3_cache_dir: Path | None = None,
 ) -> NarratorEngine:
     if narrator_engine not in NARRATOR_ENGINES:
         raise EngineError(
@@ -379,6 +381,8 @@ def build_voice_engine(
         stall_guard=stall_guard,
         voices=voices,
         mlx_total_bytes=mlx_total_bytes,
+        audiocpp_server=audiocpp_server,
+        drama3_cache_dir=drama3_cache_dir,
     )
 
 

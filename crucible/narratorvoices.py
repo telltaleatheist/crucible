@@ -7,7 +7,7 @@ from typing import Any
 
 from .backend import CUDA_LINUX, MLX_DARWIN
 from .errors import EngineError
-from .narratorengines import DOCUMENT_READERS
+from .narratorengines import DOCUMENT_READERS, DRAMA3, engine_unavailable
 from .voicereference import ClipEntry, VoiceReference, place
 from .voices import VoiceBackendSpec, VoiceManifest
 from .weights import PINNED
@@ -114,6 +114,9 @@ def not_served_here(manifest: VoiceManifest, backend_kind: str) -> str | None:
     /v1/voices listing and the load door read it, so a voice no load here can
     serve is never listed loadable.
     """
+    unavailable = engine_unavailable(manifest.narrator_engine, backend_kind)
+    if unavailable is not None:
+        return unavailable
     if _KIND_ON_THE_WIRE.get(manifest.kind) == "default" and backend_kind == CUDA_LINUX:
         return (
             f"a token voice loads on {MLX_DARWIN} only: narrator's served arm on "
@@ -133,6 +136,16 @@ def voice_entry(
     entry: dict[str, Any] = {"kind": kind}
     if kind in ("checkpoint", "clips"):
         entry["checkpointDir"] = str(weights_dir)
+    if manifest.narrator_engine == DRAMA3:
+        # The one GGUF of the directory this arm runs (voices.FILES_ENGINES): the server
+        # is started on a file, not a directory.
+        ggufs = [name for name in spec.files if name.endswith(".gguf")]
+        if len(ggufs) != 1:
+            raise NarratorVoicesError(
+                f"voice {manifest.id!r} is a {DRAMA3} voice whose {spec.backend} arm "
+                f"names {len(ggufs)} GGUF files; the server runs exactly one"
+            )
+        entry["ggufFile"] = ggufs[0]
     if clip is not None:
         entry["clips"] = [clip.to_dict()]
     if spec.max_chars is not None:
@@ -186,6 +199,9 @@ def _entry_kind(
             "its weights and a token voice's is in the engine; narrator would "
             "clone from the clip and ignore the weights this load names"
         )
+    unavailable = engine_unavailable(manifest.narrator_engine, spec.backend)
+    if unavailable is not None:
+        raise NarratorVoicesError(f"voice {manifest.id!r}: {unavailable}")
     if not_served_here(manifest, spec.backend) is not None:
         meant = (
             f"pulled at {spec.hf_repo}@{spec.revision[:12]}"

@@ -18,7 +18,11 @@ from crucible.jobenv import (
     require_env,
     tts_env,
 )
-from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING, SERVING_ENVS
+from crucible.narratorengines import (
+    NARRATOR_ENGINE_SAMPLING,
+    SERVING_ENVS,
+    engine_unavailable,
+)
 
 from .conftest import write_env_stamp
 
@@ -27,6 +31,8 @@ def tts_specs() -> list[jobenv.EnvSpec]:
     seen: dict[str, jobenv.EnvSpec] = {}
     for engine in sorted(NARRATOR_ENGINE_SAMPLING):
         for backend in sorted(BACKEND_HEADLINE_PACKAGE):
+            if engine_unavailable(engine, backend) is not None:
+                continue
             spec = tts_env(engine, backend)
             seen.setdefault(spec.recipe_name, spec)
         # the engine's other envs, which a setting or `--narrator-engine <engine>-<env>`
@@ -77,6 +83,11 @@ def test_the_engines_the_server_names_are_exactly_the_engines_with_a_recipe() ->
     assert named, "a build that names no narrator engine can serve no voice"
     for engine in named:
         for backend in sorted(BACKEND_HEADLINE_PACKAGE):
+            if engine_unavailable(engine, backend) is not None:
+                # Drama 3 on the PC (CRU-54): no env there, refused by name instead.
+                with pytest.raises(jobenv.EnvError, match="not available"):
+                    tts_env(engine, backend)
+                continue
             recipe = recipe_for(tts_env(engine, backend))
             assert recipe.is_file(), f"{engine} on {backend}: no {recipe.name}"
     assert {spec.recipe_name for spec in tts_specs()} == {

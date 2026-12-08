@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **Fish Audio Drama 3 is a narrator engine on the Mac (CRU-54).** A new voice, `drama3-zeroshot`, clones from a reference clip in the request, like Higgs's `zeroshot`. It runs in audio.cpp's server, which `crucible install tts` and `crucible env tools` now place on the Mac, and it uses Higgs's retake ladder, batch stream and pause cap.
+  - **Weights:** a pull fetches only the one 25.6 GB GGUF it runs from Jmica/Drama-3-GGUF. A voice block's new `files` key names that file.
+  - **On the PC:** the voice list, a load and `crucible install tts --narrator-engine drama3` all say that Drama 3 is not available on this PC yet, and why.
+  - **Measuring:** `crucible measure` can now measure a zero-shot voice, using a synthetic espeak-ng reference that ships with Crucible.
+  - **Automatic pick:** the automatic tts pick never chooses a voice that needs a reference clip. Without this, the 40 GB Drama 3 row would have become the Mac's default voice.
+
 - **Higgs can be served from sglang-omni 0.2.0, behind a setting that is off (CRU-53).** Nothing changes until `[tts.higgs-v3] serving_env = "sgl020"` (with a `serving_env_note`) is set: Higgs stays on its 0.1.4 env.
   - **The env:** `crucible install tts --narrator-engine higgs-v3-sgl020` builds `tts-higgs-v3-sgl020` from the new `sgl020-cuda-linux` recipe, the engine the Fish models run on. Its CUDA compiler is pinned to the runtime's 13.0, without which flashinfer cannot build its kernels on a 3090 Ti.
   - **The stall guard:** a v3 edition of the guard for 0.2.0's code, picked by the installed version; 0.2.0 has no stall handling of its own. The 0.1.4 env keeps v2, byte for byte.

@@ -240,6 +240,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
         refusal = _place_llama_server(config, args)
         if refusal is not None:
             return _fail(refusal)
+    if args.job_type == "tts" and backend.kind == MLX_DARWIN:
+        # Drama 3 runs in audio.cpp's server beside the tts env (CRU-54).
+        refusal = _place_audiocpp(config, args)
+        if refusal is not None:
+            return _fail(refusal)
     _measure_step(config, backend, gpu=not args.no_gpu_measure)
     return _capability_step(
         config,
@@ -259,6 +264,33 @@ def _ensure_llama_server(config: Config, args: argparse.Namespace) -> str | None
     found = llamacpp.cuda_linux_engine(config.home)
     if not found.installed:
         return f"llama-server was placed and still cannot start: {found.detail}"
+    return None
+
+
+def _place_audiocpp(config: Config, args: argparse.Namespace) -> str | None:
+    """audio.cpp's pinned server under tools/bin, which Drama 3 runs in (CRU-54), or why
+    not. `ensure_audiocpp` keeps a build whose stamp names the pin, so an update re-runs
+    this for nothing."""
+    if hosttools.audiocpp_build() is None:
+        print(
+            f"audio.cpp: no pinned build for {hosttools.host_platform()} (Crucible "
+            f"places it for {sorted(hosttools.AUDIOCPP_BUILDS)}); Drama 3 does not "
+            "load on this machine"
+        )
+        return None
+    try:
+        print(
+            hosttools.ensure_audiocpp(
+                config.home,
+                on_line=(lambda line: print(f"  {line}")) if args.verbose else None,
+                on_wait=print,
+            )
+        )
+    except hosttools.HostToolError as exc:
+        return (
+            f"the tts env is installed, but audio.cpp's server (Drama 3) is not: {exc}. "
+            "Installing again keeps the env and retries only audio.cpp"
+        )
     return None
 
 
@@ -492,6 +524,10 @@ def cmd_env_tools(args: argparse.Namespace) -> int:
         return _fail(refusal)
     if backend.kind == CUDA_LINUX and any(spec.job_type == "llm" for spec in installed):
         refusal = _place_llama_server(config, args)
+        if refusal is not None:
+            return _fail(refusal)
+    if backend.kind == MLX_DARWIN and any(spec.job_type == "tts" for spec in installed):
+        refusal = _place_audiocpp(config, args)
         if refusal is not None:
             return _fail(refusal)
     return common.EXIT_OK

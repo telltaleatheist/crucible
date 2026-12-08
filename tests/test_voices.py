@@ -134,7 +134,7 @@ def test_an_unknown_kind_is_refused() -> None:
 def test_an_unknown_narrator_engine_is_refused() -> None:
     message = refused(swap('narrator_engine = "higgs-v3"', 'narrator_engine = "xtts"'))
     assert "'xtts' is not one of narrator's engines" in message
-    assert "['higgs-v3']" in message
+    assert "['drama3', 'higgs-v3']" in message
 
 
 def test_a_zero_sample_rate_is_refused() -> None:
@@ -788,7 +788,12 @@ UNMEASURED_PACE = ("higgs-default", "zeroshot")
 
 
 def test_this_build_ships_the_voices_it_says_it_does() -> None:
-    assert sorted(load_all_voices()) == sorted(SHIPPED)
+    voices = load_all_voices()
+    # SHIPPED is Higgs's; Drama 3's one row is tests/test_drama3.py's (CRU-54).
+    higgs = sorted(v for v, m in voices.items() if m.narrator_engine == "higgs-v3")
+    assert higgs == sorted(SHIPPED)
+    drama3 = sorted(v for v, m in voices.items() if m.narrator_engine == "drama3")
+    assert drama3 == ["drama3-zeroshot"]
 
 
 @pytest.mark.parametrize("voice_id", sorted(SHIPPED))

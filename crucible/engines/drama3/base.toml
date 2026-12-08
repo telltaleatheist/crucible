@@ -1,0 +1,27 @@
+[voices."drama3-zeroshot"]
+id = "drama3-zeroshot"
+display = "Drama 3 zero-shot (clip from the request)"
+kind = "zeroshot"
+narrator_engine = "drama3"
+language = "en"
+sample_rate = 44100
+
+[voices."drama3-zeroshot".pace]
+target_chars = 300
+
+# No cuda-linux arm: Drama 3 does not fit the PC's card yet (narratorengines.
+# NARRATOR_ENGINE_UNAVAILABLE says so by name wherever the PC is asked for it).
+[voices."drama3-zeroshot".backends.mlx-darwin]
+hf_repo = "Jmica/Drama-3-GGUF"
+revision = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
+files = ["drama-3-backbone-8bit-F32-routers-BF16-embed-head-experts-Q4_K_S.gguf"]
+memory_bytes_estimate = 40_000_000_000
+estimate_basis = "declared"
+estimate_note = """audiocpp_server's peak resident size serving this file on \
+owens-mac-studio (M1 Ultra, 64 GiB), audio.cpp v0.9.7 Metal, every expert layer on the \
+GPU, context 4096: 34.6-37.0 GiB over four runs of a one-reference zero-shot line \
+(CRU-52/CRU-54, 2026-12-07/08), rounded up. Read with ps off the process, not through \
+Crucible's measuring, which is what replaces it."""
+max_chars = 300
+sampling = { temperature = 1.0, top_p = 0.9, top_k = 4097 }
+clips = "from-request"

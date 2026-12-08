@@ -36,7 +36,7 @@ from ..errors import ConfigError, NoViableBackend
 from ..jobenv import INSTALLER_FOR
 from ..jobs import ALL_JOB_TYPES, build_registry
 from ..memorybudget import gib_text
-from ..narratorengines import NARRATOR_ENGINE_SAMPLING
+from ..narratorengines import NARRATOR_ENGINE_SAMPLING, engines_on
 from . import common
 from .capability import _card_facts, _card_line
 from .common import EXIT_OK, EXIT_REFUSED, _env_spec, _fail
@@ -575,7 +575,7 @@ def check_worker_envs(host: Host) -> Section:
 
 def _cuda_toolkit_links(home: Path, backend_kind: str) -> list[dict[str, Any]]:
     links: list[dict[str, Any]] = []
-    for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+    for engine in engines_on(backend_kind):
         engine_env = jobenv.env_dir(home, jobenv.tts_env(engine, backend_kind))
         if envpatches.site_packages(engine_env) is None:
             continue
@@ -587,7 +587,7 @@ def _cuda_toolkit_links(home: Path, backend_kind: str) -> list[dict[str, Any]]:
 def _tts_patches(home: Path, backend_kind: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+    for engine in engines_on(backend_kind):
         spec = jobenv.tts_env(engine, backend_kind)
         if spec.key in seen:
             continue
@@ -607,7 +607,7 @@ def check_tts_envs(host: Host) -> Section:
         return Section("tts_envs", {})
     envs: dict[str, Any] = {}
     findings: list[Finding] = []
-    for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+    for engine in engines_on(backend.kind):
         envs[engine], found = _env_report(
             f"tts_env[{engine}]",
             config.home,
@@ -1341,7 +1341,7 @@ def _patchable_specs(job_type: str, backend_kind: str) -> list[jobenv.EnvSpec]:
     if job_type != "tts":
         return [_env_spec(job_type, None, backend_kind)]
     specs: dict[str, jobenv.EnvSpec] = {}
-    for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+    for engine in engines_on(backend_kind):
         spec = jobenv.tts_env(engine, backend_kind)
         specs.setdefault(spec.key, spec)
     return list(specs.values())

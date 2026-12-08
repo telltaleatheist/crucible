@@ -137,6 +137,40 @@ def _tts_points(model: str) -> list[Point]:
     ]
 
 
+# What a zero-shot voice is measured conditioned on (CRU-54): espeak-ng 1.52 (en-gb, 150 wpm)
+# reading the sentence below, 8.5 s at 22.05 kHz. Synthetic on purpose, so the package ships
+# nobody's voice; a reference costs context and time, not weights, and this one is the same
+# on every machine.
+MEASURE_REFERENCE = ASSETS / "reference-espeak.wav"
+MEASURE_REFERENCE_TRANSCRIPT = (
+    "The lighthouse keeper logs every vessel that passes, along with the weather, the tide "
+    "and anything unusual she sees from the lamp room."
+)
+
+
+def load_params_for(spec: "KindSpec", model: str) -> dict[str, Any]:
+    """The load job's params: the kind's own, plus the measuring reference when the model is a
+    zero-shot voice, whose load is refused without one (jobs/tts/common.require_reference)."""
+    params = dict(spec.load_params)
+    if spec.kind == KIND_TTS and _is_zeroshot_voice(model):
+        params["reference"] = {
+            "data": base64.b64encode(MEASURE_REFERENCE.read_bytes()).decode("ascii"),
+            "transcript": MEASURE_REFERENCE_TRANSCRIPT,
+            "name": "measure-espeak",
+        }
+    return params
+
+
+def _is_zeroshot_voice(model: str) -> bool:
+    from .voicecatalog import load_all_voices
+
+    try:
+        voice = load_all_voices().get(model)
+    except Exception:  # an unreadable catalog loads without one, and the load says why
+        return False
+    return voice is not None and voice.kind == "zeroshot"
+
+
 def _tts_seconds(done: dict[str, Any], events: list[tuple[float, str, dict[str, Any]]],
                  point: Point) -> float:
     return float(sum(data.get("seconds") or 0 for _, name, data in events if name == "chunk"))
@@ -376,9 +410,9 @@ def _point_run(
             drop.start()
         if spec.load is not None:
             step(f"load {model}")
+            params = load_params_for(spec, model)
             loaded = measure._bounded(
-                lambda: door.job({"type": spec.load, "model": model,
-                                  "params": spec.load_params}),
+                lambda: door.job({"type": spec.load, "model": model, "params": params}),
                 guard,
             )
         measure._raise_if(cancelled)

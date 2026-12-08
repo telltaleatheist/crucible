@@ -63,6 +63,7 @@ crucible = [
   "envs/**/*",
   "desktop_app/assets/*",
   "measure_assets/*.ogg",
+  "measure_assets/*.wav",
   "updatehelper/*",
 ]
 

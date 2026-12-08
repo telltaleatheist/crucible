@@ -130,7 +130,10 @@ class CapabilityClass:
         rest. A class with no goal keeps the catalog's order whole. A class with
         `first_families` ranks those families' models ahead of the rest (section 9)."""
         if self.goal is None:
-            return found
+            # A voice that loads only with a reference clip goes last (CRU-54): a pick of
+            # it fails every request that carries none. Drama 3's zero-shot row needs
+            # 40 GB and, largest first, would otherwise be the Mac's automatic voice.
+            return tuple(sorted(found, key=lambda c: c.needs_reference))
         for candidate in found:
             if candidate.params_b is None or candidate.bits is None:
                 missing = "params_b" if candidate.params_b is None else "bits"

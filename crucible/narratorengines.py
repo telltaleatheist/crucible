@@ -8,13 +8,50 @@ from .backend import CUDA_LINUX, MLX_DARWIN
 
 HIGGS_V3 = "higgs-v3"
 
+# Fish Audio Drama 3 (CRU-54), served by audio.cpp's audiocpp_server (hosttools.ensure_audiocpp)
+# under the same worker as Higgs: crucible_higgs.engine.drama3.
+DRAMA3 = "drama3"
+
 VOICES_PULL_COMMAND = "crucible voices pull"
 
+# DRAMA3: audio.cpp's own defaults for fish_drama3 (model_specs/fish_drama3.json at v0.9.7),
+# which match Fish's official Drama 3 Space: top_k 4097 keeps every candidate, so only
+# top_p filters; top_k 30 left takes stuck in long silences upstream.
 NARRATOR_ENGINE_SAMPLING: dict[str, dict[str, float]] = {
     HIGGS_V3: {"temperature": 0.8, "top_p": 0.95, "top_k": 50},
+    DRAMA3: {"temperature": 1.0, "top_p": 0.9, "top_k": 4097},
 }
 
 NARRATOR_ENGINES: frozenset[str] = frozenset(NARRATOR_ENGINE_SAMPLING)
+
+# Where an engine cannot run, and why, in words a user reads (the /v1/voices reason, the
+# load refusal and `crucible install tts`). An engine absent here runs on every backend.
+# Drama 3 on the PC (CRU-54, owens-pc RTX 3090 Ti, 2026-12-08): int4 on sglang-omni 0.2.0
+# holds 21.2 GiB after load and overshoots 23.1 GiB while loading, at any width, with CUDA
+# graphs off and the vocoder on the CPU; a leaner torch engine is being built for it.
+NARRATOR_ENGINE_UNAVAILABLE: dict[str, dict[str, str]] = {
+    DRAMA3: {
+        CUDA_LINUX: (
+            "Drama 3 is not available on this PC yet: its 35B model needs more GPU "
+            "memory than this machine's card has while it loads (measured 23.1 GiB on "
+            "a 24 GiB RTX 3090 Ti, 2026-12-08). It runs on the Mac today; a leaner "
+            "engine for this PC is being built"
+        ),
+    },
+}
+
+
+def engine_unavailable(narrator_engine: str, backend_kind: str) -> str | None:
+    """Why `narrator_engine` cannot run on `backend_kind`, or None when it can."""
+    return NARRATOR_ENGINE_UNAVAILABLE.get(narrator_engine, {}).get(backend_kind)
+
+
+def engines_on(backend_kind: str) -> tuple[str, ...]:
+    """The narrator engines that run on `backend_kind`, sorted."""
+    return tuple(
+        engine for engine in sorted(NARRATOR_ENGINE_SAMPLING)
+        if engine_unavailable(engine, backend_kind) is None
+    )
 
 # How each engine's chunks join, which is the model's own behaviour and what an assembler reads
 # (GET /v1/voices `edges`). `pads` False: it emits bare speech, and the assembler fades each
@@ -24,9 +61,11 @@ NARRATOR_ENGINES: frozenset[str] = frozenset(NARRATOR_ENGINE_SAMPLING)
 # import from here: it runs in the tts env.
 NARRATOR_ENGINE_EDGES: dict[str, dict[str, bool | float]] = {
     HIGGS_V3: {"pads": False, "fade_in_ms": 10.0, "fade_out_ms": 25.0},
+    # Drama 3: Higgs's windows, declared and not yet measured on Fish's 44.1 kHz codec.
+    DRAMA3: {"pads": False, "fade_in_ms": 10.0, "fade_out_ms": 25.0},
 }
 
-DOCUMENT_READERS: frozenset[str] = frozenset({HIGGS_V3})
+DOCUMENT_READERS: frozenset[str] = frozenset({HIGGS_V3, DRAMA3})
 
 # The OTHER cuda-linux envs an engine may be served from, chosen per machine by
 # `[tts.<engine>] serving_env` (with a serving_env_note). Unset is the engine's own env,

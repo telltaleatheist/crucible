@@ -4,11 +4,12 @@ from typing import Any
 
 from .. import ttsstream
 from ..errors import ApiError
-from ..narratorengines import HIGGS_V3
+from ..narratorengines import DRAMA3, HIGGS_V3
 from ..narratorvoices import take_sampling
 from ..voices import VoiceManifest
 
-STREAM_BATCH_WIDTH = {HIGGS_V3: 1}
+# DRAMA3: audiocpp_server runs one session at a time (no model advertises parallel slots).
+STREAM_BATCH_WIDTH = {HIGGS_V3: 1, DRAMA3: 1}
 
 
 def batch_width_for(narrator_engine: str) -> int:

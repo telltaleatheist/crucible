@@ -11,6 +11,7 @@ from ..client import transport
 from ..client.connection import Connection
 from ..config import config_path, crucible_home
 from ..errors import ConfigError
+from ..narratorengines import engine_unavailable
 from ..tomltable import REVISION_PATTERN
 from ..voicecatalog import (
     check_updates,
@@ -131,6 +132,9 @@ def _pull_one(config, backend, voice_id: str, *, force: bool) -> int:
         target = pull_target(config.home, manifest)
     except VoiceError as exc:
         return _fail(str(exc))
+    unavailable = engine_unavailable(target.narrator_engine, backend.kind)
+    if unavailable is not None:
+        return _fail(f"voice {voice_id!r}: {unavailable}")
     if not target.supports(backend.kind):
         return _fail(
             f"voice {voice_id!r} has no {backend.kind} block; "

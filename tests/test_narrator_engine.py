@@ -583,7 +583,7 @@ def test_an_engine_this_build_cannot_start_is_refused_by_name() -> None:
             mem_fraction=None, context_length=None,
             stall_guard=GUARD, voices=None, mlx_total_bytes=None)
     assert "unknown narrator engine 'higgs-v2'" in str(caught.value)
-    assert "['higgs-v3']" in str(caught.value)
+    assert "['drama3', 'higgs-v3']" in str(caught.value)
 
 
 def test_every_engine_a_manifest_may_name_is_one_this_build_can_start() -> None:

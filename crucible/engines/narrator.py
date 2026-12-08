@@ -12,7 +12,13 @@ from typing import Any, Callable, Iterator
 from .. import envpatches, procgroup, stallguard
 from ..accelerator import proc_entries
 from ..errors import EngineError, JobCancelled
-from ..narratorengines import HIGGS_V3, VOICES_PULL_COMMAND, VoicesDocumentView
+from ..narratorengines import (
+    DOCUMENT_READERS,
+    DRAMA3,
+    HIGGS_V3,
+    VOICES_PULL_COMMAND,
+    VoicesDocumentView,
+)
 from .base import SubprocessEngine, find_free_port
 
 WORKER_ROOT = Path(__file__).resolve().parent.parent / "jobs" / "tts" / "higgs"
@@ -29,6 +35,13 @@ MEM_FRACTION_VARIABLE = "HIGGS_SGL_MEM_FRACTION"
 CONTEXT_LENGTH_VARIABLE = "HIGGS_CONTEXT_LENGTH"
 
 STALL_GUARD_VARIABLE = stallguard.ENV_VARIABLE
+
+# Drama 3 (CRU-54): the audiocpp_server the worker starts, the port it binds, and the root
+# its reference and prefill caches persist under (crucible_higgs.engine.drama3).
+AUDIOCPP_SERVER_VARIABLE = "DRAMA3_AUDIOCPP_SERVER"
+DRAMA3_PORT_VARIABLE = "DRAMA3_PORT"
+DRAMA3_CACHE_DIR_VARIABLE = "DRAMA3_CACHE_DIR"
+DRAMA3_SERVER_LOG_VARIABLE = "DRAMA3_SERVER_LOG"
 
 STACK_ENV_PREFIX_VARIABLE: dict[str, str] = {
     "sglang-omni": "HIGGS_SGL_ENV",
@@ -215,6 +228,8 @@ class NarratorEngine(SubprocessEngine):
         stall_guard: str | None,
         voices: VoicesDocumentView | None,
         mlx_total_bytes: int | None,
+        audiocpp_server: Path | None = None,
+        drama3_cache_dir: Path | None = None,
     ) -> None:
         super().__init__(python=python, log_path=log_path)
         self._narrator_engine = narrator_engine
@@ -243,11 +258,11 @@ class NarratorEngine(SubprocessEngine):
                 f"{stall_guard!r}, but only {HIGGS_V3!r} reads it"
             )
         self._stall_guard = stall_guard
-        if narrator_engine == HIGGS_V3:
+        if narrator_engine in DOCUMENT_READERS:
             if voices is None:
                 raise EngineError(
                     f"cannot start {self.name} without a voices document: "
-                    "narrator resolves a Higgs v3 voice by name in the "
+                    f"narrator resolves a {narrator_engine} voice by name in the "
                     "NARRATOR_HIGGS_VOICES document and refuses a modelDir on the "
                     "load message, on the served arm and the MLX arm alike. "
                     "crucible/narratorvoices.py writes it from the voice "
@@ -256,10 +271,30 @@ class NarratorEngine(SubprocessEngine):
         elif voices is not None:
             raise EngineError(
                 f"{self.name} was given a voices document ({voices.path}), but "
-                f"only {HIGGS_V3!r} resolves a voice by name in one; any other "
-                "engine takes its weights on the load message"
+                f"only {sorted(DOCUMENT_READERS)} resolve a voice by name in one; "
+                "any other engine takes its weights on the load message"
             )
         self._voices = voices
+        if narrator_engine == DRAMA3:
+            if audiocpp_server is None:
+                raise EngineError(
+                    f"cannot start {self.name} without audio.cpp's server: Drama 3 "
+                    "runs in audiocpp_server, which `crucible install tts` places "
+                    "under tools/bin (hosttools.ensure_audiocpp)"
+                )
+            if not audiocpp_server.is_file():
+                raise EngineError(
+                    f"cannot start {self.name}: audio.cpp's server is not at "
+                    f"{audiocpp_server}. Run `crucible install tts --narrator-engine "
+                    f"{DRAMA3}` (or `crucible env tools`), which places it"
+                )
+        elif audiocpp_server is not None:
+            raise EngineError(
+                f"{self.name} was given audio.cpp's server ({audiocpp_server}), but "
+                f"only {DRAMA3!r} runs in it"
+            )
+        self._audiocpp_server = audiocpp_server
+        self._drama3_cache_dir = drama3_cache_dir
         if narrator_engine == HIGGS_V3 and serving_stack is not None:
             if max_num_seqs is None:
                 raise EngineError(
@@ -409,6 +444,15 @@ class NarratorEngine(SubprocessEngine):
             )
         if self._voices is not None:
             environment.update(self._voices.environment())
+        if self._audiocpp_server is not None:
+            environment[AUDIOCPP_SERVER_VARIABLE] = str(self._audiocpp_server)
+            environment[DRAMA3_PORT_VARIABLE] = str(find_free_port())
+            log_path = Path(self.log_path)
+            environment[DRAMA3_SERVER_LOG_VARIABLE] = str(
+                log_path.with_name(f"{log_path.stem}-audiocpp{log_path.suffix or '.log'}")
+            )
+            if self._drama3_cache_dir is not None:
+                environment[DRAMA3_CACHE_DIR_VARIABLE] = str(self._drama3_cache_dir)
         return environment
 
     def stdio(self, log_handle: Any) -> dict[str, Any]:

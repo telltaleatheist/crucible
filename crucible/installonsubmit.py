@@ -12,7 +12,7 @@ from .errors import ApiError
 from .jobenv import INSTALLABLE_JOB_TYPES, INSTALLER_FOR
 from .jobs import ALL_JOB_TYPES
 from .jobtypes import FAMILIES, spec_of
-from .narratorengines import NARRATOR_ENGINE_SAMPLING
+from .narratorengines import engines_on
 from .tasks import Task, TaskStore, env_installed
 from .installplan import live_decisions
 from .tasks.states import CANCELLED, FAILED, TERMINAL_STATES
@@ -318,8 +318,13 @@ class InstallOnSubmit:
                 voice = None
             if voice is not None:
                 return voice.narrator_engine
-        engines = sorted(NARRATOR_ENGINE_SAMPLING)
-        return engines[0] if len(engines) == 1 else None
+        engines = engines_on(self._backend.kind)
+        if len(engines) == 1:
+            return engines[0]
+        # One env serves every engine on mlx-darwin (jobenv.tts_env), so any engine
+        # names it there; on cuda-linux each engine has its own and none is a default.
+        envs = {jobenv.tts_env(engine, self._backend.kind).key for engine in engines}
+        return engines[0] if len(envs) == 1 else None
 
 
     def start(self, need: Need) -> ApiError:

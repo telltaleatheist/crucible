@@ -59,6 +59,9 @@ class Candidate:
     # The optional package the model is in (ModelManifest.package), held only where it
     # is installed.
     package: str | None = None
+    # A zero-shot voice (voices `kind = "zeroshot"`): it loads only with a reference clip,
+    # so a class's automatic pick takes it last (CapabilityClass.pick_order).
+    needs_reference: bool = False
 
     @classmethod
     def of(cls, manifest: Any, backend_kind: str, form: str | None = None) -> "Candidate":
@@ -92,6 +95,7 @@ class Candidate:
             serves_images="image" in getattr(spec, "serves", ()),
             family=getattr(manifest, "family", None),
             package=getattr(manifest, "package", None),
+            needs_reference=getattr(manifest, "kind", None) == "zeroshot",
         )
 
     @property

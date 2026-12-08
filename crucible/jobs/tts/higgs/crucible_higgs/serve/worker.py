@@ -1117,6 +1117,12 @@ class StreamServer:
         """
         widths = sorted({w for w in (min(WARMUP_RAMP_WIDTH, WARMUP_FULL_WIDTH),
                                      WARMUP_FULL_WIDTH) if w > 1})
+        # An engine that renders one chunk at a time (Drama 3's audiocpp_server runs
+        # one session) states its own batch widths, none, rather than paying 24
+        # serial renders for a batch shape it never has.
+        stated = getattr(self.orph, 'WARMUP_WIDTHS', None)
+        if stated is not None:
+            widths = sorted({int(w) for w in stated if int(w) > 1})
         shapes = ', '.join(str(w) for w in (1, *widths))
         send_response('status', {'message': f'Warming up voice (widths {shapes})...'})
         warm_texts = (

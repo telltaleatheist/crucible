@@ -73,10 +73,25 @@ def _higgs_v3_config(**kwargs):
     return higgs_v3_config_from_worker_kwargs(**kwargs)
 
 
+def _drama3_engine():
+    from .drama3 import Drama3Engine
+    return Drama3Engine
+
+
+def _drama3_config(**kwargs):
+    from .drama3 import drama3_config_from_worker_kwargs
+    return drama3_config_from_worker_kwargs(**kwargs)
+
+
 # id -> (engine class factory, config factory). Both are called with no imports
 # performed until then; see the module docstring.
+#
+# `drama3` (CRU-54): Fish Audio Drama 3 over audio.cpp's server, on one backend on
+# every platform it runs on (the Mac today); Crucible refuses it by name where it does
+# not run (crucible/narratorengines.py NARRATOR_ENGINE_UNAVAILABLE).
 ENGINES = {
     'higgs-v3': (_higgs_v3_engine, _higgs_v3_config),
+    'drama3': (_drama3_engine, _drama3_config),
 }
 
 

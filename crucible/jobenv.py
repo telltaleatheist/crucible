@@ -17,7 +17,7 @@ from .audiomodels import engines_on as audio_engines_on
 from .backend import CUDA_LINUX, MLX_DARWIN
 from .errors import CrucibleError
 from .jobtypes import ENVS, FAMILIES, LLM_ENV
-from .narratorengines import HIGGS_V3, SERVING_ENVS
+from .narratorengines import HIGGS_V3, SERVING_ENVS, engine_unavailable, engines_on
 from .videomodels import engines_on as video_engines_on
 
 RECIPES_DIR_ENV = "CRUCIBLE_RECIPES_DIR"
@@ -254,7 +254,9 @@ def selected_serving_env(narrator_engine: str, home: Path | None = None) -> str 
 
 def tts_env_names() -> tuple[str, ...]:
     """What `--narrator-engine` takes: each engine (the env its setting picks) and each
-    of its other envs by name (`higgs-v3-sgl020`, that env whatever the setting says)."""
+    of its other envs by name (`higgs-v3-sgl020`, that env whatever the setting says).
+    Every engine is named, including one this machine cannot run: `crucible install tts
+    --narrator-engine drama3` on the PC then says why rather than that it is unknown."""
     from .narratorengines import NARRATOR_ENGINE_SAMPLING
 
     names: list[str] = []
@@ -287,6 +289,9 @@ def tts_env(
             f"{backend_kind!r} is not a Crucible backend; the backends are "
             f"{sorted(BACKEND_HEADLINE_PACKAGE)}"
         )
+    unavailable = engine_unavailable(narrator_engine, backend_kind)
+    if unavailable is not None:
+        raise EnvError(unavailable)
     if backend_kind == "cuda-linux":
         if serving_env is FROM_SETTING:
             serving_env = selected_serving_env(narrator_engine)
@@ -410,12 +415,11 @@ def every_env(backend_kind: str) -> tuple[EnvSpec, ...]:
         if (job_type, backend_kind) in WORKER_HEADLINE_PACKAGE
     ]
     if backend_kind == CUDA_LINUX:
-        from .narratorengines import NARRATOR_ENGINE_SAMPLING
-
         # Every env an engine can be served from, whichever this machine's setting
         # picks: the one not chosen is the rollback (or the one being proven), and
-        # sync, repair and the doctor keep it current all the same.
-        for engine in sorted(NARRATOR_ENGINE_SAMPLING):
+        # sync, repair and the doctor keep it current all the same. An engine that
+        # does not run on this backend (Drama 3 on the PC) has no env here.
+        for engine in engines_on(backend_kind):
             specs.append(tts_env(engine, backend_kind, None))
             specs += [
                 tts_env(engine, backend_kind, name)

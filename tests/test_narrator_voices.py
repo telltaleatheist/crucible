@@ -276,7 +276,7 @@ def test_a_take_past_the_ladder_sends_no_sampling_key_at_all() -> None:
 
 
 def test_the_document_readers_are_the_rule_the_writer_refuses_from() -> None:
-    assert DOCUMENT_READERS == frozenset({"higgs-v3"})
+    assert DOCUMENT_READERS == frozenset({"higgs-v3", "drama3"})
     assert DOCUMENT_READERS >= set(NARRATOR_ENGINE_SAMPLING)
 
 

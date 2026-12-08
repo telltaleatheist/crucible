@@ -3,14 +3,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, cast
 
-from ... import accelerator, engines, jobenv, ttsplan, voicerepo, weights
+from ... import accelerator, engines, hosttools, jobenv, ttsplan, voicerepo, weights
 from ...backend import MLX_DARWIN
 from ...cardkinds import KIND_TTS
 from ...clock import utcnow
 from ...config import Config
 from ...engines import EngineError, NarratorEngine, find_free_port, start_engine
 from ...errors import ApiError
-from ...narratorengines import DOCUMENT_READERS, HIGGS_V3, NARRATOR_ENGINE_EDGES
+from ...narratorengines import (
+    DOCUMENT_READERS,
+    DRAMA3,
+    HIGGS_V3,
+    NARRATOR_ENGINE_EDGES,
+    engine_unavailable,
+)
 from ...narratorvoices import not_served_here, write_document
 from ...residency import (
     DEFAULT_READY_TIMEOUT_SECONDS,
@@ -197,6 +203,9 @@ def _unloadable_reason(
 def _backend_fields(
     config: Config, backend: Any, manifest: VoiceManifest
 ) -> dict[str, Any]:
+    unavailable = engine_unavailable(manifest.narrator_engine, backend.kind)
+    if unavailable is not None:
+        return {"backend_supported": False, "reason": unavailable}
     if not manifest.supports(backend.kind):
         return {
             "backend_supported": False,
@@ -304,6 +313,15 @@ def require_loadable(
 ) -> tuple[VoiceManifest, VoiceBackendSpec, Any]:
     backend_kind = backend.kind
     manifest = known_voice(voice_id)
+    unavailable = engine_unavailable(manifest.narrator_engine, backend_kind)
+    if unavailable is not None:
+        raise ApiError(
+            409,
+            "engine_not_available_here",
+            f"cannot load {voice_id!r}: {unavailable}",
+            {"voice": voice_id, "backend": backend_kind,
+             "engine": manifest.narrator_engine},
+        )
     if not manifest.supports(backend_kind):
         raise ApiError(
             400,
@@ -450,8 +468,14 @@ def _build_narrator(
         voices=voices,
         mlx_total_bytes=(
             accelerator.probe_unified_memory()[1]
-            if spec.backend == MLX_DARWIN
+            if spec.backend == MLX_DARWIN and manifest.narrator_engine == HIGGS_V3
             else None
+        ),
+        audiocpp_server=(
+            hosttools.audiocpp_path(home) if manifest.narrator_engine == DRAMA3 else None
+        ),
+        drama3_cache_dir=(
+            home / "cache" / DRAMA3 if manifest.narrator_engine == DRAMA3 else None
         ),
     )
 

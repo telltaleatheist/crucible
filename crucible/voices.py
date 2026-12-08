@@ -13,6 +13,7 @@ from .backend import CUDA_LINUX, MLX_DARWIN
 from .config import crucible_home
 from .errors import CrucibleError
 from .narratorengines import (
+    DRAMA3,
     ESTIMATE_BASES,
     HIGGS_V3,
     NARRATOR_ENGINE_SAMPLING,
@@ -111,8 +112,15 @@ _BACKEND_OPTIONAL: dict[str, type] = {
     "sampling_reason": str,
     "max_chars": int,
     "clips": object,
+    "files": list,
     **ARM_FACT_KEYS,
 }
+
+# Which engines take a `files` key, and why: a Drama 3 repo (Jmica/Drama-3-GGUF) publishes
+# several 13-46 GB quantizations of one model and an arm runs exactly one, so a pin names
+# that file and a pull fetches it alone (weights._snapshot's allow_patterns). A Higgs arm
+# serves the whole checkpoint directory, so a `files` key there would leave half of it out.
+FILES_ENGINES = frozenset({DRAMA3})
 
 _CLIP_REQUIRED: dict[str, type] = {
     "file": str,
@@ -177,6 +185,9 @@ class VoiceBackendSpec:
     clips: tuple[ReferenceClip, ...] | str | None
     max_chars_basis: str | None = None
     facts: ArmFacts = field(default_factory=ArmFacts)
+    # The arm's own files of its repo, when it runs only some of them (FILES_ENGINES);
+    # empty is the whole snapshot.
+    weight_files: tuple[str, ...] = ()
 
     @property
     def clips_from_request(self) -> bool:
@@ -200,7 +211,7 @@ class VoiceBackendSpec:
 
     @property
     def files(self) -> tuple[str, ...]:
-        return ()
+        return self.weight_files
 
     def to_dict(self) -> dict[str, Any]:
         clips: Any
@@ -231,6 +242,7 @@ class VoiceBackendSpec:
                 if self.facts.allowed_controls is None
                 else list(self.facts.allowed_controls)
             ),
+            "files": list(self.weight_files),
         }
 
 
@@ -1130,7 +1142,47 @@ def _check_backend(
         sampling_reason=reason,
         clips=_check_clips(where, block, voice["kind"]),
         facts=facts,
+        weight_files=_check_files(where, block, voice["narrator_engine"], source),
     )
+
+
+def _check_files(
+    where: str, block: dict[str, Any], narrator_engine: str, source: "_Source"
+) -> tuple[str, ...]:
+    declared = block.get("files")
+    if declared is None:
+        if narrator_engine in FILES_ENGINES and source.hf_repo is not None:
+            raise VoiceError(
+                f"{where}: a {narrator_engine} pin names no files. Its repo publishes "
+                "several quantizations of one model, tens of GB each, and an arm runs "
+                "exactly one: say which with files = [\"<name>.gguf\"]"
+            )
+        return ()
+    if narrator_engine not in FILES_ENGINES:
+        raise VoiceError(
+            f"{where}: states files, and a {narrator_engine} arm serves its whole "
+            "weights directory; naming some files would pull a directory missing the "
+            f"rest. Only {sorted(FILES_ENGINES)} arms name their files"
+        )
+    if (
+        not declared
+        or not all(isinstance(name, str) and name.strip() for name in declared)
+    ):
+        raise VoiceError(f"{where}: files must be a non-empty list of file names")
+    for name in declared:
+        if name.startswith("/") or "\\" in name or ".." in PurePosixPath(name).parts:
+            raise VoiceError(
+                f"{where}: files names {name!r}; a file is named by its path inside "
+                "the repo, relative and inside it"
+            )
+    if len(set(declared)) != len(declared):
+        raise VoiceError(f"{where}: files names a file twice")
+    if narrator_engine == DRAMA3 and sum(n.endswith(".gguf") for n in declared) != 1:
+        raise VoiceError(
+            f"{where}: a {DRAMA3} arm runs one GGUF, and files names "
+            f"{sum(n.endswith('.gguf') for n in declared)}"
+        )
+    return tuple(declared)
 
 
 def _check_estimate(where: str, block: dict[str, Any]) -> tuple[str, str | None]:
@@ -1225,6 +1277,8 @@ def _backend_document(spec: VoiceBackendSpec) -> dict[str, Any]:
     else:
         block["path"] = spec.path
         block["identity"] = spec.identity
+    if spec.weight_files:
+        block["files"] = list(spec.weight_files)
     block["memory_bytes_estimate"] = spec.memory_bytes_estimate
     block["estimate_basis"] = spec.estimate_basis
     if spec.estimate_note is not None:
