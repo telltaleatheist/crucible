@@ -8,6 +8,7 @@ notes.
 ## Unreleased
 
 - **On a Mac, measuring a Drama 3 voice now counts its audio.cpp server, and its build is named correctly (CRU-54).** Crucible reads a narrator's process group with `ps` on macOS, which has no /proc. Before, only the narrator process itself was counted, which missed the ~37 GB server. The same lookup lets a Mac stop wait for anything left in the group. A measurement's build now names the audio.cpp pin instead of mlx-audio.
+- **Fish Audio Drama 3 int4 fits on the PC's 3090 Ti (CRU-55).** A new env patch for sglang-omni 0.2.0, `sglang-omni-drama3-host-embed`, keeps Drama 3's 0.96 GiB input embedding table in host memory and only its 4097 candidate rows on the card. Outputs are unchanged. The other half is flags: `--preprocessing.factory.device cpu --vocoder.factory.device cpu` put those stages on the CPU, which `--*.gpu none` alone never did. Crucible doesn't serve Drama 3 on the PC yet.
 
 ## 3.11.2 — 2026-12-08
 

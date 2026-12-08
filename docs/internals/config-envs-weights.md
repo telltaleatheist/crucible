@@ -630,6 +630,21 @@ itself before narrator starts, so a deploy that installs a new wheel and never
 runs `crucible install` still gets it on the next load; `crucible env patch tts`
 and doctor's `tts_patches` rows cover the rest.
 
+**The Drama 3 host embedding** (`patch_sglang_omni_drama3_host_embed.py`, sglang-omni
+0.2.0 only, row `sglang-omni-drama3-host-embed`, CRU-55). Drama 3 int4 holds 20.0 GiB
+of weights on the card, and 0.96 GiB of that is the 252288-row input embedding. Decode
+only ever embeds the previous main token, which is one of the 4097 lm_head candidates
+(the semantic codes and EOS). The patch builds the backbone's `embed_tokens` as a
+`HostEmbedding`: the full table in host memory, plus the candidate rows (16 MiB) and a
+token-to-row map (1 MiB) on the card. A captured decode reads only the card table. An
+eager prefill gathers its other rows on the host and copies them over. The rows are
+the stock ones, so outputs don't change. On the 3090 Ti this is the margin between
+serving and spilling. The other half of the fit is flags, not patches: Drama 3's
+`--preprocessing.gpu none` / `--vocoder.gpu none` drop only the gpu pin, and the
+factory's device stays None, which resolves to the current CUDA card. Running those
+stages on the CPU takes `--preprocessing.factory.device cpu --vocoder.factory.device
+cpu`.
+
 The four mlx-lm 0.31.3 patches (`llm` env, mlx-darwin only).
 `MlxLmEngine.start` refuses `llm_env_unpatched` unless all four report `applied`:
 

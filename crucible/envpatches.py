@@ -572,6 +572,29 @@ SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER = _s2pro_sm86_patch(
     "fish_speech/models/text2semantic/audio_decoder.py", "audio-decoder"
 )
 
+DRAMA3_HOST_EMBED_SCRIPT = "patch_sglang_omni_drama3_host_embed.py"
+DRAMA3_HOST_EMBED_TAG = (
+    "# PATCH (crucible drama3-host-embed v1, "
+    "envs/tts/patches/patch_sglang_omni_drama3_host_embed.py)"
+)
+SGLANG_OMNI_DRAMA3_HOST_EMBED = EnvPatch(
+    id="sglang-omni-drama3-host-embed",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/sglang_model.py",
+    marker=DRAMA3_HOST_EMBED_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_HOST_EMBED_SCRIPT,
+    why=(
+        "sglang-omni 0.2.0 keeps Fish Audio Drama 3's whole 252288-row input embedding "
+        "(0.96 GiB) on the card, although decode only ever embeds one of the 4097 "
+        "lm_head candidates. On the 3090 Ti that is the margin between serving and "
+        "spilling into WDDM shared memory (CRU-55). The patch keeps the table in host "
+        "memory with the candidate rows on the card; outputs are the same rows"
+    ),
+    versions=("0.2.0",),
+)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -585,6 +608,7 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     *STALL_GUARD_PATCHES,
     SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER,
     SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER,
+    SGLANG_OMNI_DRAMA3_HOST_EMBED,
 )
 
 
@@ -826,6 +850,9 @@ __all__ = [
     "PatchSet",
     "REGISTRY",
     "REPAIRABLE",
+    "DRAMA3_HOST_EMBED_SCRIPT",
+    "DRAMA3_HOST_EMBED_TAG",
+    "SGLANG_OMNI_DRAMA3_HOST_EMBED",
     "SGLANG_OMNI_STALL_GUARD_MODEL",
     "SGLANG_OMNI_STALL_GUARD_MODEL_RUNNER",
     "SGLANG_OMNI_STALL_GUARD_SAMPLER",

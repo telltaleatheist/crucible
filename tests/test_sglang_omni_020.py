@@ -38,6 +38,10 @@ S2PRO_IDS = {
     envpatches.SGLANG_OMNI_S2PRO_SM86_ENGINE_BUILDER.id,
     envpatches.SGLANG_OMNI_S2PRO_SM86_AUDIO_DECODER.id,
 }
+DRAMA3_STOCK = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3" / "sglang_model.py.txt"
+DRAMA3_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_HOST_EMBED_SCRIPT
+DRAMA3_REL = "lib/python3.12/site-packages/sglang_omni/models/fishaudio_drama3/sglang_model.py"
+DRAMA3_IDS = {envpatches.SGLANG_OMNI_DRAMA3_HOST_EMBED.id}
 
 
 def s2pro_stock(rel: str) -> str:
@@ -53,6 +57,10 @@ def make_020_env(root: Path, *, s2pro: dict[str, str] | None = None) -> Path:
         body = s2pro_stock(rel) if s2pro is None or rel not in s2pro else s2pro[rel]
         with open(target, "w", encoding="utf-8", newline="") as handle:
             handle.write(body)
+    drama3 = env / DRAMA3_REL
+    drama3.parent.mkdir(parents=True, exist_ok=True)
+    with open(drama3, "w", encoding="utf-8", newline="") as handle:
+        handle.write(DRAMA3_STOCK.read_text(encoding="utf-8"))
     return env
 
 
@@ -202,7 +210,7 @@ def test_s2pro_sm86_refuses_another_version(tmp_path: Path) -> None:
     assert s2pro_texts(env) == {rel: s2pro_stock(rel) for rel in S2PRO_FILES}
 
 
-def test_the_registry_applies_both_020_patches_and_neither_to_0_1_4(tmp_path: Path) -> None:
+def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) -> None:
     env = make_020_env(tmp_path)
     ran: list[str] = []
 
@@ -211,12 +219,77 @@ def test_the_registry_applies_both_020_patches_and_neither_to_0_1_4(tmp_path: Pa
         return real_runner(argv)
 
     rows = by_id(envpatches.apply("tts", env, Path(sys.executable), SGL020_PINS, runner=runner))
-    assert sorted(ran) == sorted([envpatches.STALL_GUARD_SCRIPT, envpatches.S2PRO_SM86_SCRIPT])
-    assert {rows[i] for i in V3_IDS | S2PRO_IDS} == {"applied"}
+    assert sorted(ran) == sorted([
+        envpatches.STALL_GUARD_SCRIPT,
+        envpatches.S2PRO_SM86_SCRIPT,
+        envpatches.DRAMA3_HOST_EMBED_SCRIPT,
+    ])
+    every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
+    assert {rows[i] for i in every} == {"applied"}
     old = jobenv.recipe_pins(jobenv.recipe_for(jobenv.tts_env(HIGGS_V3, "cuda-linux", None)))
-    assert {by_id(envpatches.check("tts", env, old))[i] for i in V3_IDS | S2PRO_IDS} == {
-        "not_applicable"
-    }
+    assert {by_id(envpatches.check("tts", env, old))[i] for i in every} == {"not_applicable"}
+
+
+# ---------------------------------------------------------------- the Drama 3 host embedding
+
+
+def run_drama3(env: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(DRAMA3_SCRIPT), str(env)], capture_output=True, text=True,
+        timeout=60,
+    )
+
+
+def test_drama3_host_embed_builds_the_host_table_and_fills_it_after_load(
+    tmp_path: Path,
+) -> None:
+    env = make_020_env(tmp_path)
+    done = run_drama3(env)
+    assert done.returncode == 0, done.stderr
+    body = (env / DRAMA3_REL).read_text(encoding="utf-8")
+    compile(body, "sglang_model.py", "exec")
+    tag = envpatches.DRAMA3_HOST_EMBED_TAG
+    assert body.count(tag) == 4
+    assert "class HostEmbedding(nn.Module):" in body
+    assert "        return HostEmbedding(config.vocab_size, config.hidden_size)\n" in body
+    # The candidates are known once the decoder exists; the card table is filled after
+    # the backbone's weights load, before the lm_head and decoder load.
+    assert body.index("self.audio_decoder = AudioDecoder(config)") < body.index(
+        "self.model.embed_tokens.set_candidates("
+    )
+    assert body.index("self.model.load_weights(backbone_weights())") < body.index(
+        "self.model.embed_tokens.refresh()"
+    ) < body.index("loaded_lm_head = lm_head_weights[0]")
+    snapshot = Path(str(env / DRAMA3_REL) + ".orig")
+    assert snapshot.read_text(encoding="utf-8") == DRAMA3_STOCK.read_text(encoding="utf-8")
+    again = run_drama3(env)
+    assert again.returncode == 0 and "ALREADY_PATCHED " in again.stdout
+    assert (env / DRAMA3_REL).read_text(encoding="utf-8") == body
+
+
+def test_drama3_host_embed_refuses_another_version(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    init = env / "lib/python3.12/site-packages/sglang_omni/__init__.py"
+    init.write_text('__version__ = "0.2.1"\n', encoding="utf-8")
+    done = run_drama3(env)
+    assert done.returncode == 2 and "VERSION_MISMATCH" in done.stderr
+    assert (env / DRAMA3_REL).read_text(encoding="utf-8") == DRAMA3_STOCK.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_drama3_host_embed_refuses_a_drifted_anchor_and_writes_nothing(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    target = env / DRAMA3_REL
+    drifted = DRAMA3_STOCK.read_text(encoding="utf-8").replace(
+        "        self.model.load_weights(backbone_weights())\n",
+        "        self.model.load_weights(list(backbone_weights()))\n",
+    )
+    target.write_text(drifted, encoding="utf-8")
+    done = run_drama3(env)
+    assert done.returncode == 2 and "ANCHOR_NOT_FOUND" in done.stderr
+    assert target.read_text(encoding="utf-8") == drifted
+    assert not Path(str(target) + ".orig").exists()
 
 
 # ---------------------------------------------------------------- the recipe
