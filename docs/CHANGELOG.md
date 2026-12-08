@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Fused Drama 3 fine-tunes install on the Mac with `crucible voices install-fused <export> --id <id>` (CRU-54).**
+  - **What it builds:** the voice's GGUF is the pulled `drama3-zeroshot` base with the export's tensors swapped in by name at F16. Every other tensor is copied byte for byte. The result is cached under `voices/_fused/` by base revision and overlay sha256.
+  - **Refused by name:** a different base, an overlay that does not match its sha256, and a RAS or prompt other than the ones audio.cpp compiles in. A top_k above 30 is flagged, not refused.
+  - **Test exports:** an export marked `status: test` installs as a test voice (`test = true`). It loads when a job names it, but it never appears in the catalog, the capability candidates (so it is never the automatic pick), or the /v1/voices and /v1/models lists.
+- **`drama3-zeroshot` now declares 32 GB, down from 40.** That is Crucible's measured 28.5 GiB plus margin.
 - **The Mac's audio.cpp install now includes the Drama 3 converter, patched with `--dense-type {f16,q8_0}` (CRU-54).** It is placed beside its model spec under `tools/audiocpp/`. With `--dense-type f16` the dense backbone matrices stay unquantized, which a fused fine-tune's base needs. The patch is recorded against upstream v0.9.7's file and refuses to apply to any other version of it. An install from before this places the converter on its next run.
 ## 3.11.8 — 2026-12-08
 

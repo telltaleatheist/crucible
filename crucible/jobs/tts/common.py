@@ -103,6 +103,8 @@ def describe_voices(config: Config, residency: Residency) -> list[ModelDescripto
     backend_kind = config.backend_kind
     rows: list[ModelDescriptor] = []
     for manifest in load_voices().values():
+        if manifest.test:
+            continue  # never offered (voices.TEST_KEY)
         if manifest.supports(backend_kind):
             spec = manifest.spec(backend_kind)
             revision, source, estimate = (
@@ -292,6 +294,8 @@ def voice_rows(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for manifest in load_voices().values():
+        if manifest.test:
+            continue  # a screening voice is loaded by name, never listed (voices.TEST_KEY)
         rows.append(
             _served_voice_row(
                 config, backend, residency, manifest, store=store

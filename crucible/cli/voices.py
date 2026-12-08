@@ -6,7 +6,7 @@ import sys
 import urllib.error
 from pathlib import Path
 
-from .. import weights
+from .. import jobenv, weights
 from ..client import transport
 from ..client.connection import Connection
 from ..config import config_path, crucible_home
@@ -601,3 +601,24 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="the band's two edges came off a distribution, not off the pace",
     )
     voices_export.set_defaults(func=cmd_voices_export)
+
+    voices_fused = voice_commands.add_parser(
+        "install-fused",
+        help="install a fused Drama 3 fine-tune export as a voice (Mac): its GGUF is built "
+        "from the pulled base with the overlay swapped in at F16",
+    )
+    voices_fused.add_argument("export", help="the export directory (voice.json + overlay)")
+    voices_fused.add_argument("--id", required=True, help="the voice id to install it as")
+    voices_fused.set_defaults(func=cmd_voices_install_fused)
+
+
+def cmd_voices_install_fused(args: argparse.Namespace) -> int:
+    from .. import drama3fused
+
+    config, backend = common.here()
+    try:
+        done = drama3fused.install(config, backend.kind, Path(args.export), args.id)
+    except (drama3fused.FusedInstallError, VoiceError, jobenv.EnvError) as exc:
+        return _fail(str(exc))
+    print(f"{done.voice_id}: {done.gguf} ({'built' if done.built else 'cached'})")
+    return EXIT_OK

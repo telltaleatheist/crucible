@@ -291,6 +291,10 @@ def _voice_subjects(config: Config, backend: Backend) -> list[Subject]:
     for voice in load_all_voices().values():
         if not voice.supports(backend.kind):
             continue
+        if voice.test:
+            # Never offered, as fit's candidates never offer it (voices.TEST_KEY): the
+            # catalog and the candidates must agree or /v1/settings fails catalog_incomplete.
+            continue
         spec = voice.spec(backend.kind)
         # A local voice (a home manifest whose arm names a `path`, as a trainer's screening
         # voice does) is a voice the tts class offers like any other, so it has a row: the

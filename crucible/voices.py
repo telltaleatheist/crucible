@@ -54,6 +54,12 @@ MANIFEST_ENGINE = "engine"
 PACE_BASES = frozenset({"measured", "inherited"})
 MAX_CHARS_BASES = frozenset({"measured", "placeholder"})
 
+# `[voice] test = true` (CRU-54): a screening voice. It loads and renders when a job names it,
+# and it is never offered: not a catalog subject, not a capability candidate (so never the
+# automatic pick), not a /v1/voices or /v1/models row. A scratch voice that reached the pickers
+# once broke every app's model list (finetuning HIGGS_FIELD_NOTES 6.3, 2026-10-25).
+TEST_KEY = "test"
+
 PINS_FILE = "pins.toml"
 RESERVED_VOICE_IDS = frozenset({"pins"})
 
@@ -360,6 +366,7 @@ class VoiceManifest:
     inherited_from: str | None = None
     weights_of: str | None = None
     chunk_gap: ChunkGap | None = None
+    test: bool = False
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -422,6 +429,7 @@ class VoiceManifest:
             "measured_from": self.measured_from,
             "inherited_from": self.inherited_from,
             "chunk_gap": None if self.chunk_gap is None else self.chunk_gap.to_dict(),
+            "test": self.test,
         }
 
 
@@ -1004,6 +1012,7 @@ def parse_document(
         path=path,
         weights_of=weights_of,
         chunk_gap=chunk_gap,
+        test=bool(voice.get(TEST_KEY, False)),
     )
 
 
@@ -1047,7 +1056,9 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
         key: value for key, value in voice.items()
         if key not in ("pace", "serving", "backends", "takes", "weights_of", CHUNK_GAP)
     }
-    check_table(f"{path.name} [voice]", scalars, _VOICE_REQUIRED, {}, error=VoiceError)
+    check_table(
+        f"{path.name} [voice]", scalars, _VOICE_REQUIRED, {TEST_KEY: bool}, error=VoiceError
+    )
     _check_voice_id(path, voice["id"], expected_id)
     if voice["kind"] not in VOICE_KINDS:
         raise VoiceError(
@@ -1251,6 +1262,8 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
     }
     if manifest.weights_of is not None:
         voice["weights_of"] = manifest.weights_of
+    if manifest.test:
+        voice[TEST_KEY] = True
 
     pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:

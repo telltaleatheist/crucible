@@ -326,6 +326,9 @@ class CatalogCandidates:
                 continue
             if not manifest.supports(backend_kind):
                 continue
+            if getattr(manifest, "test", False) is True:
+                # A screening voice is loaded by name only, never offered (voices.TEST_KEY).
+                continue
             candidate = Candidate.of(manifest, backend_kind)
             if below_floor(candidate.bits):
                 continue

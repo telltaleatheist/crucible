@@ -15,13 +15,12 @@ target_chars = 300
 hf_repo = "Jmica/Drama-3-GGUF"
 revision = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
 files = ["drama-3-backbone-8bit-F32-routers-BF16-embed-head-experts-Q4_K_S.gguf"]
-memory_bytes_estimate = 40_000_000_000
+memory_bytes_estimate = 32_000_000_000
 estimate_basis = "declared"
-estimate_note = """audiocpp_server's peak resident size serving this file on \
-owens-mac-studio (M1 Ultra, 64 GiB), audio.cpp v0.9.7 Metal, every expert layer on the \
-GPU, context 4096: 34.6-37.0 GiB over four runs of a one-reference zero-shot line \
-(CRU-52/CRU-54, 2026-12-07/08), rounded up. Read with ps off the process, not through \
-Crucible's measuring, which is what replaces it."""
+estimate_note = """Crucible's own measuring on owens-mac-studio (M1 Ultra, 64 GiB), \
+Crucible 3.11.8, audio.cpp v0.9.7 Metal, every expert layer on the GPU, context 4096: \
+28.44 GiB at 4.3 s of speech and 28.47 GiB at 21.3 s (`crucible measure --kind tts \
+drama3-zeroshot`, 2026-12-08), plus margin. A measured run above this still governs."""
 max_chars = 300
 sampling = { temperature = 1.0, top_p = 0.9, top_k = 4097 }
 clips = "from-request"
