@@ -1,0 +1,271 @@
+"""Drama 3 in this process through MLX, several lines per forward pass (CRU-60).
+
+The same surface as `served.AudiocppServedBackend` (start / wait_ready / speak / stop /
+spec), so `Drama3Engine` and everything above it (the retake ladder, the batch stream,
+take lanes) are unchanged: the engine's render pool calls `speak` from up to
+`BATCH_SIZE` threads, and every call becomes one row of ONE running batch
+(`mlx_batch.Drama3Batcher`). A row joins as soon as a slot is free and is handed back
+the moment it retires, so this is continuous batching, not lockstep.
+
+ONE THREAD OWNS MLX. The model is loaded, prefilled, stepped and decoded on the
+backend's own thread; `speak` only queues a request and waits for its answer.
+
+Weights: an mlx-audio `fish_drama3` directory (mlx-community/fish-audio-drama-3-4bit or
+-8bit: config.json, model-*.safetensors, tokenizer.json, codec.safetensors). A fused
+fine-tune's overlay is laid over them at load (`overlay_dir`, see `mlx_fused`).
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections import deque
+from concurrent.futures import Future
+from typing import Optional
+
+import numpy as np
+
+from ..log import log
+from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, SpeechRequest
+from . import served
+from .served import Drama3ServerDown, Drama3ServerError
+
+#: The widest batch, in rows (`[tts.drama3] max_num_seqs` on the mlx backend).
+BATCH_ENV = 'DRAMA3_MLX_BATCH'
+#: The mlx-audio fish_drama3 directory the backend loads.
+MODEL_ENV = 'DRAMA3_MLX_MODEL'
+#: A fused fine-tune's overlay directory (HF names, bf16), laid over the base at load.
+OVERLAY_ENV = 'DRAMA3_MLX_OVERLAY'
+#: MLX's buffer cache cap, in GB. mlx-audio clears its cache after every chunk; a batch
+#: keeps a bounded one instead.
+CACHE_LIMIT_ENV = 'DRAMA3_MLX_CACHE_LIMIT_GB'
+CACHE_LIMIT_DEFAULT_GB = 4.0
+MLX_AUDIO_VERSION = '0.6.8'
+BACKEND_NAME = 'mlx'
+
+
+def batch_width() -> int:
+    raw = (os.environ.get(BATCH_ENV) or '').strip()
+    if not raw:
+        return 1
+    value = int(raw)
+    if value < 1:
+        raise ValueError(f'{BATCH_ENV}={raw}: a batch is at least 1 row.')
+    return value
+
+
+def cache_limit_gb() -> float:
+    raw = (os.environ.get(CACHE_LIMIT_ENV) or '').strip()
+    if not raw:
+        return CACHE_LIMIT_DEFAULT_GB
+    value = float(raw)
+    if value < 0:
+        raise ValueError(f'{CACHE_LIMIT_ENV}={raw}: a cache limit is not negative.')
+    return value
+
+
+def row_request(request: SpeechRequest):
+    """A SpeechRequest as the batcher's RowRequest (same voice and sampling rules as the
+    audio.cpp body)."""
+    from .mlx_batch import RowRequest
+    sampling = dict(request.sampling or {})
+    unknown = sorted(set(sampling) - {'temperature', 'top_p', 'top_k'})
+    if unknown:
+        raise ValueError(
+            f'Drama 3 takes temperature, top_p and top_k; the request carried {unknown}.')
+    ref_audio = ref_text = None
+    voice = request.voice
+    if isinstance(voice, ClipsVoice):
+        if len(voice.clips) != 1:
+            raise ValueError(
+                f"Drama 3 voice '{voice.name}' carries {len(voice.clips)} reference clips; "
+                'this engine conditions on one.')
+        ref_audio = os.path.abspath(voice.clips[0].path)
+        ref_text = voice.clips[0].transcript
+    elif not isinstance(voice, DefaultVoice):
+        raise ValueError(f'Drama 3 takes a reference clip or no reference; got {type(voice).__name__}.')
+    seed = request.seed
+    if seed is None:
+        seed = int(time.time_ns() % (2 ** 31))
+    top_k = sampling.get('top_k')
+    return RowRequest(
+        text=request.text, seed=int(seed), max_frames=int(request.max_new_tokens),
+        temperature=float(sampling.get('temperature', 1.0)),
+        top_k=None if top_k is None else int(top_k),
+        top_p=float(sampling.get('top_p', 0.9)),
+        ref_audio=ref_audio, ref_text=ref_text)
+
+
+class MlxBatchedBackend:
+    """mlx-audio's fish_drama3 model, owned by one thread, batching every caller."""
+
+    def __init__(self, *, model_dir: str, width: int, overlay_dir: Optional[str] = None):
+        if not model_dir or not os.path.isfile(os.path.join(model_dir, 'config.json')):
+            raise Drama3ServerError(
+                f'the Drama 3 MLX weights are not at {model_dir!r} (no config.json). '
+                f'Crucible names the directory in {MODEL_ENV}.')
+        if overlay_dir and not os.path.isdir(overlay_dir):
+            raise Drama3ServerError(f'the Drama 3 fine-tune overlay is not at {overlay_dir}.')
+        self.model_dir = model_dir
+        self.overlay_dir = overlay_dir
+        self.width = int(width)
+        self.server_log = None
+        self.base_url = None
+        self._queue: deque = deque()
+        self._lock = threading.Condition()
+        self._thread: Optional[threading.Thread] = None
+        self._stopping = False
+        self._ready = threading.Event()
+        self._failed: Optional[BaseException] = None
+        self._model = None
+        self.stats = {'rows': 0, 'steps': 0, 'row_steps': 0}
+
+    @property
+    def spec(self) -> BackendSpec:
+        notes = f'fish_drama3 batched x{self.width} on {os.path.basename(self.model_dir)}'
+        if self.overlay_dir:
+            notes += f' + overlay {os.path.basename(self.overlay_dir)}'
+        return BackendSpec(kind='inprocess', name='mlx-audio', version=MLX_AUDIO_VERSION,
+                           notes=notes)
+
+    # ---- lifecycle ----------------------------------------------------------------
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stopping = False
+        self._failed = None
+        self._ready.clear()
+        self._thread = threading.Thread(target=self._main, name='drama3-mlx', daemon=True)
+        self._thread.start()
+
+    def wait_ready(self, timeout: float) -> bool:
+        """True once the model is loaded; raises when the load failed."""
+        deadline = time.monotonic() + float(timeout)
+        while time.monotonic() < deadline:
+            if self._failed is not None:
+                raise Drama3ServerError(
+                    f'Drama 3 MLX load failed: {type(self._failed).__name__}: {self._failed}')
+            if self._ready.wait(0.5):
+                return True
+        return False
+
+    def ping(self) -> bool:
+        return self._ready.is_set() and self._thread is not None and self._thread.is_alive()
+
+    def stop(self, timeout: float = served.STOP_TIMEOUT_SECONDS) -> None:
+        with self._lock:
+            self._stopping = True
+            self._lock.notify_all()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout)
+            if thread.is_alive():
+                raise Drama3ServerError(
+                    f'the Drama 3 MLX thread did not stop within {timeout:.0f}s.')
+        self._fail_queue(Drama3ServerDown('the Drama 3 MLX backend was stopped.'))
+        log('[DRAMA3] MLX backend stopped', flush=True)
+
+    # ---- requests -----------------------------------------------------------------
+
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0):
+        """One chunk, rendered as one row of the running batch. `text_chunk_size` is
+        accepted for the audio.cpp surface; a row is always one generation."""
+        row = row_request(request)
+        future: Future = Future()
+        row.tag = future
+        with self._lock:
+            if self._stopping or self._thread is None:
+                raise Drama3ServerDown('the Drama 3 MLX backend is not running.')
+            if self._failed is not None:
+                raise Drama3ServerDown(f'the Drama 3 MLX backend failed: {self._failed}')
+            self._queue.append(row)
+            self._lock.notify_all()
+        result = future.result()
+        audio = result.audio
+        log(f'[DRAMA3] {len(request.text)} chars -> {len(audio) / served.SAMPLE_RATE:.2f} s '
+            f'({result.frames} frames, {result.ended}, row wall {result.wall_s:.2f} s, '
+            f'decode {result.decode_s:.2f} s)', flush=True)
+        return audio, served.SAMPLE_RATE
+
+    def _pull(self):
+        with self._lock:
+            if self._stopping or not self._queue:
+                return None
+            return self._queue.popleft()
+
+    def _idle(self) -> bool:
+        with self._lock:
+            while not self._stopping and not self._queue:
+                self._lock.wait(1.0)
+            return not self._stopping
+
+    def _fail_queue(self, exc: BaseException) -> None:
+        with self._lock:
+            pending, self._queue = list(self._queue), deque()
+        for row in pending:
+            if not row.tag.done():
+                row.tag.set_exception(exc)
+
+    # ---- the MLX thread -------------------------------------------------------------
+
+    def _load(self):
+        import mlx.core as mx
+        from mlx_audio.tts.utils import load_model
+        started = time.monotonic()
+        model = load_model(self.model_dir)
+        if self.overlay_dir:
+            from .mlx_fused import apply_overlay
+            apply_overlay(model, self.overlay_dir, log=lambda m: log(f'[DRAMA3] {m}', flush=True))
+        mx.eval(model.parameters())
+        mx.set_cache_limit(int(cache_limit_gb() * 2 ** 30))
+        log(f'[DRAMA3] MLX model loaded from {self.model_dir} in '
+            f'{time.monotonic() - started:.1f}s (active '
+            f'{mx.get_active_memory() / 2 ** 30:.1f} GiB, width {self.width})', flush=True)
+        return model
+
+    def _main(self) -> None:
+        from .mlx_batch import Drama3Batcher
+        try:
+            self._model = self._load()
+        except BaseException as exc:          # noqa: BLE001 - reported to wait_ready
+            self._failed = exc
+            return
+        self._ready.set()
+        batcher = Drama3Batcher(self._model, self.width)
+        in_flight: list = []
+
+        def pull():
+            row = self._pull()
+            if row is not None:
+                in_flight.append(row)
+            return row
+
+        def retire(result):
+            future = result.request.tag
+            in_flight[:] = [row for row in in_flight if row is not result.request]
+            self.stats['rows'] += 1
+            if not future.done():
+                future.set_result(result)
+
+        while not self._stopping:
+            try:
+                batcher.run(pull, retire, should_stop=lambda: self._stopping, idle=self._idle)
+            except BaseException as exc:      # noqa: BLE001 - every waiting caller gets it
+                log(f'[DRAMA3] MLX batch failed: {type(exc).__name__}: {exc}', flush=True)
+                failure = Drama3ServerError(f'Drama 3 MLX batch failed: {exc}')
+                for row in in_flight:
+                    if not row.tag.done():
+                        row.tag.set_exception(failure)
+                in_flight.clear()
+            self.stats['steps'] = batcher.steps
+            self.stats['row_steps'] = batcher.row_steps
+        for row in in_flight:
+            if not row.tag.done():
+                row.tag.set_exception(Drama3ServerDown('the Drama 3 MLX backend was stopped.'))
+        self._model = None
+        try:
+            import mlx.core as mx
+            mx.clear_cache()
+        except Exception:                     # noqa: BLE001 - nothing left to free
+            pass

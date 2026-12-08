@@ -36,6 +36,18 @@ from . import served
 
 ENGINE_ID = 'drama3'
 BACKEND_NAME = 'audiocpp'
+#: CRU-60: mlx-audio's fish_drama3 model in this process, several lines per step.
+MLX_BACKEND = 'mlx'
+BACKENDS = (BACKEND_NAME, MLX_BACKEND)
+#: Which backend a worker runs: unset is audio.cpp, exactly as before.
+BACKEND_ENV = 'DRAMA3_BACKEND'
+
+
+def backend_choice() -> str:
+    value = (os.environ.get(BACKEND_ENV) or '').strip() or BACKEND_NAME
+    if value not in BACKENDS:
+        raise ValueError(f'{BACKEND_ENV}={value!r} is not one of {BACKENDS}.')
+    return value
 
 
 class Drama3Defaults:
@@ -99,6 +111,11 @@ class Drama3Config:
     ready_timeout: float = Drama3Defaults.READY_TIMEOUT_SECONDS
     stack: str = BACKEND_NAME
     checkpoint_dir: Optional[str] = None
+    #: 'audiocpp' (the default) or 'mlx' (CRU-60: in-process MLX, batched).
+    backend: str = BACKEND_NAME
+    #: The mlx-audio fish_drama3 directory, and a fused fine-tune's overlay (mlx only).
+    mlx_dir: Optional[str] = None
+    overlay_dir: Optional[str] = None
 
     def __post_init__(self):
         if not isinstance(self.voice, (ClipsVoice, DefaultVoice)):
@@ -117,11 +134,23 @@ class Drama3Config:
                 raise ValueError(
                     f"Drama 3 voice '{self.voice.name}': {total:.1f} s of reference is over "
                     f'the {Drama3Defaults.MAX_REFERENCE_SECONDS:.0f} s this engine takes.')
-        if not os.path.isfile(self.gguf_path):
+        if self.backend not in BACKENDS:
+            raise ValueError(f'Drama 3 backend {self.backend!r} is not one of {BACKENDS}.')
+        if self.backend == MLX_BACKEND:
+            if not self.mlx_dir or not os.path.isfile(os.path.join(self.mlx_dir, 'config.json')):
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}': no mlx-audio weights at "
+                    f'{self.mlx_dir!r} (the MLX backend needs a fish_drama3 directory).')
+            if self.overlay_dir and not os.path.isdir(self.overlay_dir):
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}': no fine-tune overlay at {self.overlay_dir}.")
+        elif not os.path.isfile(self.gguf_path):
             raise ValueError(f"Drama 3 voice '{self.voice.name}': no GGUF at {self.gguf_path}.")
 
     @property
     def model_dir(self):
+        if self.backend == MLX_BACKEND:
+            return self.mlx_dir
         return os.path.dirname(self.gguf_path)
 
     def applied_sampling(self) -> dict:
@@ -181,14 +210,25 @@ class Drama3Engine(HiggsV3Engine):
         if not isinstance(config, Drama3Config):
             raise ValueError(f'Drama3Engine(config) takes a Drama3Config; got {type(config).__name__}.')
         self.config = config
-        self.backend = BACKEND_NAME
+        self.backend = config.backend
         self.voice_ref = config.voice
         self.voice = config.voice.name
         self._budget = HiggsV3Budget(config)
         self.params = {'samplerate': self.SAMPLE_RATE}
         self.BATCH_SIZE = 1
         self.batch_pool_size = 2
-        server = (os.environ.get(served.SERVER_ENV) or '').strip()
+        if config.backend == MLX_BACKEND:
+            # CRU-60: one in-process MLX batch. The shared render pool keeps BATCH_SIZE
+            # requests in flight, and every one becomes a row of the running batch.
+            from . import mlx_served
+            width = mlx_served.batch_width()
+            self.BATCH_SIZE = width
+            self.batch_pool_size = 2 * width
+            self.server = mlx_served.MlxBatchedBackend(
+                model_dir=config.mlx_dir, width=width, overlay_dir=config.overlay_dir)
+            self.load_engine()
+            return
+        server =(os.environ.get(served.SERVER_ENV) or '').strip()
         port = (os.environ.get(served.PORT_ENV) or '').strip()
         if not port:
             raise ValueError(
@@ -207,7 +247,8 @@ class Drama3Engine(HiggsV3Engine):
         try:
             if not self.server.wait_ready(self.config.ready_timeout):
                 raise served.Drama3ServerError(
-                    f'audiocpp_server at {self.server.base_url} did not answer '
+                    f'Drama 3 ({self.backend}) at {self.server.base_url or "this process"} '
+                    'did not answer '
                     f'{served.HEALTH_PATH} within {self.config.ready_timeout:.0f}s; its log '
                     f'is {self.server.server_log}')
         except BaseException:
@@ -217,7 +258,7 @@ class Drama3Engine(HiggsV3Engine):
 
     @classmethod
     def detect_backend(cls) -> str:
-        return BACKEND_NAME
+        return backend_choice()
 
     @classmethod
     def resolve_load_voice(cls, voice, model_dir=None, adapter_dir=None, base_dir=None) -> str:
@@ -311,15 +352,30 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
                           max_reference_seconds=Drama3Defaults.MAX_REFERENCE_SECONDS,
                           placeholder_max_chars=Drama3Defaults.MAX_CHARS)
     gguf_path = os.path.join(directory, gguf)
+    backend = backend_choice()
+    mlx_dir = overlay_dir = None
+    if backend == MLX_BACKEND:
+        from . import mlx_served
+        # The base MLX weights are the engine's (Crucible names them); a fused fine-tune
+        # adds its overlay through the voice entry.
+        mlx_dir = (os.environ.get(mlx_served.MODEL_ENV) or '').strip() or None
+        overlay_dir = (entry.get('overlayDir')
+                       or (os.environ.get(mlx_served.OVERLAY_ENV) or '').strip() or None)
     if check_only:
-        if not os.path.isfile(gguf_path):
+        if backend == MLX_BACKEND:
+            if not mlx_dir or not os.path.isfile(os.path.join(mlx_dir, 'config.json')):
+                raise ValueError(f"Drama 3 voice '{name}': no mlx-audio weights at {mlx_dir!r}.")
+        elif not os.path.isfile(gguf_path):
             raise ValueError(f"Drama 3 voice '{name}': no GGUF at {gguf_path}.")
         return None
     config = Drama3Config(
         voice=resolved, gguf_path=gguf_path,
         sampling=getattr(resolved, 'sampling', None),
         max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
-        context_tokens=served.context_length())
-    log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {gguf_path}, sampling "
+        context_tokens=served.context_length(),
+        backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir)
+    where = gguf_path if backend != MLX_BACKEND else (
+        f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else ''))
+    log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {backend} {where}, sampling "
         f'{config.applied_sampling()}', flush=True)
     return config

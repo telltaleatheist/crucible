@@ -17,7 +17,14 @@ from .audiomodels import engines_on as audio_engines_on
 from .backend import CUDA_LINUX, MLX_DARWIN
 from .errors import CrucibleError
 from .jobtypes import ENVS, FAMILIES, LLM_ENV
-from .narratorengines import HIGGS_V3, SERVING_ENVS, engine_unavailable, engines_on
+from .narratorengines import (
+    DRAMA3,
+    DRAMA3_MLX_SERVING_ENV,
+    HIGGS_V3,
+    SERVING_ENVS,
+    engine_unavailable,
+    engines_on,
+)
 from .videomodels import engines_on as video_engines_on
 
 RECIPES_DIR_ENV = "CRUCIBLE_RECIPES_DIR"
@@ -52,6 +59,7 @@ CUDA_LINUX_SERVING_STACK: dict[str, str] = {
 RECIPE_PYTHON: dict[str, str] = {
     "higgs-v3-cuda-linux": "3.12",
     "sgl020-cuda-linux": "3.12",
+    "drama3-mlx-mlx-darwin": "3.12",
 }
 
 AUDIO_JOB_TYPE = "audio"
@@ -154,6 +162,12 @@ SMOKE_IMPORT: dict[str, dict[str, str]] = {
         f"tts-{engine}-{name}": {CUDA_LINUX: HIGGS_WORKER_SMOKE_IMPORT}
         for engine, names in SERVING_ENVS.items()
         for name in names
+        if engine != DRAMA3
+    },
+    # CRU-60: Drama 3 batched on MLX needs mlx-audio's fish_drama3 (0.6.8+), which the
+    # shared Mac tts env (mlx-audio 0.4.8, for Higgs and Orpheus) does not have.
+    f"tts-{DRAMA3}-{DRAMA3_MLX_SERVING_ENV}": {
+        MLX_DARWIN: f"{HIGGS_WORKER_SMOKE_IMPORT}, mlx_audio.tts.models.fish_drama3"
     },
     "tts": {MLX_DARWIN: HIGGS_WORKER_SMOKE_IMPORT},
     **{
@@ -266,6 +280,12 @@ def tts_env_names() -> tuple[str, ...]:
     return tuple(names)
 
 
+def serving_env_backend(narrator_engine: str) -> str:
+    """The backend an engine's other envs (SERVING_ENVS) are built for: Drama 3's MLX env
+    is the Mac's (CRU-60); Higgs's sgl020 is cuda-linux's (CRU-53)."""
+    return MLX_DARWIN if narrator_engine == DRAMA3 else CUDA_LINUX
+
+
 def split_serving_env(name: str) -> tuple[str, str] | None:
     """`higgs-v3-sgl020` -> ("higgs-v3", "sgl020"); None for anything that is not an
     engine's other env."""
@@ -315,6 +335,25 @@ def tts_env(
             serving_stack=CUDA_LINUX_SERVING_STACK.get(narrator_engine),
             python_version=RECIPE_PYTHON.get(recipe_name),
         )
+    if narrator_engine == DRAMA3:
+        # CRU-60: `[tts.drama3] serving_env = "mlx"` is Drama 3 batched in-process on
+        # MLX, in its own env; unset is audio.cpp under the shared tts env, as before.
+        if serving_env is FROM_SETTING:
+            serving_env = selected_serving_env(narrator_engine)
+        if serving_env == DRAMA3_MLX_SERVING_ENV:
+            recipe_name = f"{DRAMA3}-{serving_env}-{backend_kind}"
+            return EnvSpec(
+                job_type="tts",
+                key=f"tts-{DRAMA3}-{serving_env}",
+                recipe_name=recipe_name,
+                headline=TTS_HEADLINE_PACKAGE[backend_kind],
+                python_version=RECIPE_PYTHON.get(recipe_name),
+            )
+        if serving_env is not None:
+            raise EnvError(
+                f"{narrator_engine!r} cannot be served from {serving_env!r}; its envs "
+                f"are the shared tts env (audio.cpp) and {list(SERVING_ENVS[DRAMA3])}"
+            )
     return EnvSpec(
         job_type="tts",
         key="tts",
@@ -427,6 +466,12 @@ def every_env(backend_kind: str) -> tuple[EnvSpec, ...]:
             ]
     else:
         specs.append(tts_env("", backend_kind))
+        # The batched MLX Drama 3 env only where this machine chose it: it is a second
+        # mlx-audio, and a Mac that runs audio.cpp has no use for it.
+        if (backend_kind == MLX_DARWIN
+                and engine_unavailable(DRAMA3, backend_kind) is None
+                and selected_serving_env(DRAMA3) == DRAMA3_MLX_SERVING_ENV):
+            specs.append(tts_env(DRAMA3, backend_kind, DRAMA3_MLX_SERVING_ENV))
     if audio_engines_on(backend_kind):
         specs += audio_envs(backend_kind)
     if video_engines_on(backend_kind):

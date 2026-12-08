@@ -69,6 +69,29 @@ class Installed:
     flags: tuple[str, ...]
 
 
+def _place_overlay(overlay: Path, directory: Path, say: Callable[[str], None]) -> None:
+    """The export's overlay beside the fused GGUF, under the name the voices document looks
+    for (narratorvoices.FUSED_OVERLAY_NAME): the Drama 3 MLX backend lays it over its base
+    weights instead of loading the GGUF (CRU-60). A hard link where the filesystem allows,
+    else a copy; the cache directory is keyed by the overlay's sha256, so a file already
+    there is this overlay."""
+    from .narratorvoices import FUSED_OVERLAY_NAME
+
+    target = directory / FUSED_OVERLAY_NAME
+    if target.is_file():
+        return
+    partial = target.with_name(target.name + ".partial")
+    partial.unlink(missing_ok=True)
+    try:
+        os.link(overlay, partial)
+    except OSError:
+        import shutil
+
+        shutil.copyfile(overlay, partial)
+    partial.replace(target)
+    say(f"overlay for the MLX backend: {target}")
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -178,7 +201,7 @@ def install(
     stamp = directory / FUSED_STAMP
     built = False
     if not (gguf.is_file() and stamp.is_file()):
-        python = jobenv.require_env(config.home, jobenv.tts_env(DRAMA3, backend_kind), backend_kind)
+        python = jobenv.require_env(config.home, jobenv.tts_env(DRAMA3, backend_kind, None), backend_kind)
         directory.mkdir(parents=True, exist_ok=True)
         say(f"building {gguf} from {base_gguf} + {overlay} (F16)")
         done = run(
@@ -196,6 +219,7 @@ def install(
         built = True
     else:
         say(f"cached: {gguf}")
+    _place_overlay(overlay, directory, say)
     sampling = {k: document["sampling"][k] for k in ("temperature", "top_p", "top_k")}
     test = document.get("status") == "test"
     voice: dict[str, Any] = {

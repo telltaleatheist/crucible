@@ -29,6 +29,8 @@ from .errors import ConfigError
 from .narratorengines import (
     DRAMA3,
     DRAMA3_MAX_NUM_SEQS,
+    DRAMA3_MLX_MAX_NUM_SEQS,
+    DRAMA3_MLX_SERVING_ENV,
     ESTIMATE_BASES,
     NARRATOR_ENGINE_SAMPLING,
     SERVING_ENVS,
@@ -1048,18 +1050,27 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 )
             mem_fraction = float(mem_fraction)
         if engine == DRAMA3:
-            if block["max_num_seqs"] != DRAMA3_MAX_NUM_SEQS:
+            # CRU-60: `serving_env = "mlx"` runs Drama 3 in-process on MLX, batched, so
+            # only there may the width be more than one.
+            on_mlx = block.get("serving_env") == DRAMA3_MLX_SERVING_ENV
+            if not on_mlx and block["max_num_seqs"] != DRAMA3_MAX_NUM_SEQS:
                 raise ConfigError(
                     f"{where}: max_num_seqs must be {DRAMA3_MAX_NUM_SEQS}, got "
                     f"{block['max_num_seqs']}. audiocpp_server serves one session at a "
-                    "time; it has no batching to widen"
+                    "time; it has no batching to widen (serving_env = "
+                    f'"{DRAMA3_MLX_SERVING_ENV}" is the batched MLX backend)'
                 )
-            for lever in ("mem_fraction", "serving_env"):
-                if block.get(lever) is not None:
-                    raise ConfigError(
-                        f"{where}: {lever} is not a Drama 3 lever. {lever} configures "
-                        "sglang-omni, and Drama 3 on the Mac runs in audiocpp_server"
-                    )
+            if on_mlx and not 1 <= block["max_num_seqs"] <= DRAMA3_MLX_MAX_NUM_SEQS:
+                raise ConfigError(
+                    f"{where}: max_num_seqs must be 1 to {DRAMA3_MLX_MAX_NUM_SEQS} on "
+                    f"the MLX backend, got {block['max_num_seqs']}"
+                )
+            if block.get("mem_fraction") is not None:
+                raise ConfigError(
+                    f"{where}: mem_fraction is not a Drama 3 lever. mem_fraction "
+                    "configures sglang-omni, and Drama 3 on the Mac runs in "
+                    "audiocpp_server or in-process on MLX"
+                )
         context_length = _tts_engine_lever(where, block, "context_length")
         if context_length is not None and context_length <= 0:
             raise ConfigError(

@@ -13,7 +13,11 @@ from crucible import cli, jobenv, pairing
 from crucible.config import config_path, load_config
 from crucible.errors import NoViableBackend
 from crucible.interfaces import InterfaceError
-from crucible.narratorengines import NARRATOR_ENGINE_SAMPLING, engine_unavailable
+from crucible.narratorengines import (
+    NARRATOR_ENGINE_SAMPLING,
+    SERVING_ENVS,
+    engine_unavailable,
+)
 
 from .conftest import FAKE_BACKEND
 
@@ -522,8 +526,16 @@ def test_every_installable_name_has_a_smoke_import() -> None:
             else:
                 keys = sorted(
                     {
-                        jobenv.tts_env(engine, backend_kind).key
+                        jobenv.tts_env(engine, backend_kind, None).key
                         for engine in NARRATOR_ENGINE_SAMPLING
+                        if engine_unavailable(engine, backend_kind) is None
+                    }
+                    | {
+                        jobenv.tts_env(engine, backend_kind, name).key
+                        for engine, names in SERVING_ENVS.items()
+                        for name in names
+                        if engine_unavailable(engine, backend_kind) is None
+                        and jobenv.serving_env_backend(engine) == backend_kind
                     }
                 )
             for key in keys:

@@ -11,7 +11,7 @@ from .base import STOP_TIMEOUT_SECONDS, SubprocessEngine, find_free_port, int_fl
 from .llama_server import LlamaServerEngine
 from .mlx_lm import MlxLmEngine
 from .mlx_vlm import MlxVlmEngine
-from .narrator import EngineWouldNotStop, NarratorEngine
+from .narrator import Drama3Mlx, EngineWouldNotStop, NarratorEngine
 from .vllm import VllmEngine
 
 ENGINES: dict[str, type[SubprocessEngine]] = {
@@ -364,6 +364,7 @@ def build_voice_engine(
     mlx_total_bytes: int | None,
     audiocpp_server: Path | None = None,
     drama3_cache_dir: Path | None = None,
+    drama3_mlx: "Drama3Mlx | None" = None,
 ) -> NarratorEngine:
     if narrator_engine not in NARRATOR_ENGINES:
         raise EngineError(
@@ -383,6 +384,7 @@ def build_voice_engine(
         mlx_total_bytes=mlx_total_bytes,
         audiocpp_server=audiocpp_server,
         drama3_cache_dir=drama3_cache_dir,
+        drama3_mlx=drama3_mlx,
     )
 
 

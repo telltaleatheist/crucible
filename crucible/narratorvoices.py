@@ -18,6 +18,10 @@ MLX_MODEL_VARIABLE = "NARRATOR_HIGGS3_MLX_MODEL"
 
 DOCUMENT_NAME = "narrator-higgs-voices.json"
 
+# A fused Drama 3 fine-tune's bf16 overlay, kept beside its GGUF by drama3fused: the
+# Drama 3 MLX backend lays it over its base weights (CRU-60).
+FUSED_OVERLAY_NAME = "overlay.safetensors"
+
 _KIND_ON_THE_WIRE: dict[str, str] = {
     "checkpoint": "checkpoint",
     "zeroshot": "clips",
@@ -146,6 +150,8 @@ def voice_entry(
                 f"names {len(ggufs)} GGUF files; the server runs exactly one"
             )
         entry["ggufFile"] = ggufs[0]
+        if (weights_dir / FUSED_OVERLAY_NAME).is_file():
+            entry["overlayDir"] = str(weights_dir)
     if clip is not None:
         entry["clips"] = [clip.to_dict()]
     if spec.max_chars is not None:

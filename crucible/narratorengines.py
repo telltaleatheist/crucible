@@ -16,6 +16,10 @@ DRAMA3 = "drama3"
 # (CRU-54), and the default context is what the Mac was proven at.
 DRAMA3_MAX_NUM_SEQS = 1
 DRAMA3_CONTEXT_LENGTH = 4096
+# CRU-60: `[tts.drama3] serving_env = "mlx"` runs Drama 3 in the worker through mlx-audio,
+# several lines per forward pass, in its own env (tts-drama3-mlx). Unset stays audio.cpp.
+DRAMA3_MLX_SERVING_ENV = "mlx"
+DRAMA3_MLX_MAX_NUM_SEQS = 16
 
 VOICES_PULL_COMMAND = "crucible voices pull"
 
@@ -80,6 +84,7 @@ DOCUMENT_READERS: frozenset[str] = frozenset({HIGGS_V3, DRAMA3})
 # guard; Higgs stays on its 0.1.4 env (the rollback) until an A/B proves it.
 SERVING_ENVS: dict[str, tuple[str, ...]] = {
     HIGGS_V3: ("sgl020",),
+    DRAMA3: (DRAMA3_MLX_SERVING_ENV,),
 }
 
 ESTIMATE_BASES: frozenset[str] = frozenset({"measured", "declared"})

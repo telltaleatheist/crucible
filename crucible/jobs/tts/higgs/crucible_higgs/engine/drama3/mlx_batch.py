@@ -1,0 +1,543 @@
+"""Batched Drama 3 decoding in MLX: several lines per forward pass (CRU-60).
+
+mlx-audio's `fish_drama3.Model.generate` renders one sequence at a time. This module
+drives the SAME model objects (backbone, semantic head, tower, codec, prompt builder and
+per-row prefill are mlx-audio's own) through a batched decode loop of its own, the way
+`engine/higgs/mlx_backend.py` batches Higgs:
+
+  prefill    PER ROW, with mlx-audio's own `_start_caches` / `_prefill` (the voice's
+             system block is prefilled once and copied), so a row's caches are exactly
+             what the single-sequence path would hold.
+  join       the row's caches are merged into the batch: full-attention KV (backbone and
+             tower) into a left-padded `BatchKVCache`, Gated DeltaNet conv/recurrent state
+             (`ArraysCache`) concatenated on the batch axis. A row may join while others
+             are mid-sentence (continuous batching).
+  step       one forward for every active row: semantic head, RAS, the 13-layer tower
+             (codebooks 1..9), and the backbone on the new frame. The MoE gathers each
+             row's 8 experts in one `gather_qmm`.
+  sampling   PER ROW. Every row draws from its OWN key chain, seeded by its own seed, in
+             the order mlx-audio's global RNG would draw for it alone (main, RAS retry,
+             codebooks 1..9), so a row's tokens do not depend on what it is batched with
+             (up to float differences between batch shapes; see `width_match` in the
+             CRU-60 log). Rows with different sampling share a step: only the sampling ops
+             are grouped.
+  retire     a row ends on EOS or on its own frame cap, independently; its codes are
+             decoded at once with the fp32 codec and handed over while the rest go on.
+
+Sampling matches mlx-audio 0.6.8 (which matches sglang-omni 0.2.0): RAS over the last 16
+main tokens, exact id, EOS exempt, a repeat redrawn at 1.0 / top_k 30 / top_p 0.95; the
+main token's top_p keeps the crossing token; codebook heads use top_k min(request, 30).
+
+PIPELINED like mlx-audio's `_frames`: step n+1 is queued before step n's tokens are read,
+so the GPU never waits on the host. A row that ended at step n has one wasted step in
+n+1, and is dropped from the caches before n+2 is built.
+
+Importing this module costs no MLX: everything MLX is imported inside the functions, so
+the worker's registry can import it on any machine.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional
+
+import numpy as np
+
+#: Draws per row per step, in mlx-audio's order: main, RAS retry, codebooks 1..9.
+DRAWS_PER_STEP = 11
+
+#: Frames per codec call when a row is decoded (mlx-audio's DECODE_FRAMES): the codec's
+#: working set grows with the frames of one call.
+DECODE_FRAMES = 64
+
+
+@dataclass
+class RowRequest:
+    """One line to render. `max_frames` is the row's own cap (Crucible's `cap_frames`)."""
+
+    text: str
+    seed: int
+    max_frames: int
+    temperature: float = 1.0
+    top_k: Optional[int] = None
+    top_p: float = 0.9
+    ref_audio: object = None
+    ref_text: Optional[str] = None
+    tag: object = None
+
+    def sampling_key(self):
+        return (float(self.temperature), _norm_top_k(self.top_k), float(self.top_p))
+
+
+@dataclass
+class RowResult:
+    """What a retired row hands over."""
+
+    request: RowRequest
+    codes: object                 # np.int32 [num_codebooks, frames]
+    audio: Optional[np.ndarray]   # float32 mono, or None when decoding was not asked for
+    frames: int
+    ended: str                    # 'eos' or 'cap'
+    mains: List[int] = field(default_factory=list)   # every sampled main token, EOS included
+    prefill_s: float = 0.0
+    wall_s: float = 0.0           # from admission to retirement
+    decode_s: float = 0.0
+
+
+def _norm_top_k(top_k):
+    if top_k is None:
+        return None
+    top_k = int(top_k)
+    return None if top_k <= 0 else top_k
+
+
+class FrameKeeper:
+    """mlx-audio's per-row frame bookkeeping (`Model._frames`), without MLX.
+
+    The model often ends a turn with <|semantic:0|> right before EOS; that frame decodes
+    to a click, so it is held back one step and dropped when EOS follows.
+    """
+
+    def __init__(self, max_frames: int, eos_id: int, semantic_begin: int):
+        self.max_frames = int(max_frames)
+        self.eos_id = int(eos_id)
+        self.semantic_begin = int(semantic_begin)
+        self.kept: list = []
+        self.held = None
+        self.steps = 0
+        self.ended: Optional[str] = None
+
+    def take(self, token: int, frame) -> bool:
+        """Record step `self.steps`' main token and its frame; True when the row is done."""
+        if self.ended:
+            raise RuntimeError('FrameKeeper.take after the row ended')
+        self.steps += 1
+        if int(token) == self.eos_id:
+            self.held = None
+            self.ended = 'eos'
+            return True
+        if self.held is not None:
+            self.kept.append(self.held)
+        self.held = frame
+        if int(token) != self.semantic_begin:
+            self.kept.append(self.held)
+            self.held = None
+        if self.steps >= self.max_frames:
+            if self.held is not None:
+                self.kept.append(self.held)
+                self.held = None
+            self.ended = 'cap'
+            return True
+        return False
+
+
+def patch_tower_attention() -> None:
+    """Let the tower's attention take a left-padded batch cache.
+
+    mlx-audio's `TowerAttention` passes no mask at one position and uses the cache's
+    offset for RoPE. With rows of different lengths in one `BatchKVCache`, the offset is
+    per row (mx.fast.rope takes an array) and the padding must be masked. For a plain
+    KVCache, and for a batch with no padding, the call is exactly mlx-audio's.
+    """
+    import mlx.core as mx
+    from mlx_audio.tts.models.fish_drama3 import tower as tower_mod
+
+    if getattr(tower_mod.TowerAttention, '_crucible_batched', False):
+        return
+
+    def __call__(self, x, cache):
+        B, T, _ = x.shape
+        splits = [self.q_width, 2 * self.q_width, 2 * self.q_width + self.kv_width]
+        q, gate, k, v = mx.split(self.wqkv(x), splits, axis=-1)
+        q = self.q_norm(q.reshape(B, T, self.n_head, self.head_dim))
+        k = self.k_norm(k.reshape(B, T, self.n_kv, self.head_dim))
+        v = v.reshape(B, T, self.n_kv, self.head_dim).transpose(0, 2, 1, 3)
+        q = self._rope(q.transpose(0, 2, 1, 3), cache.offset)
+        k = self._rope(k.transpose(0, 2, 1, 3), cache.offset)
+        if isinstance(cache, RowsKVCache):
+            mask = cache.make_mask(T)
+        else:
+            mask = 'causal' if T > 1 else None
+        k, v = cache.update_and_fetch(k, v)
+        out = mx.fast.scaled_dot_product_attention(
+            q, k, v, scale=self.head_dim ** -0.5, mask=mask)
+        out = out.transpose(0, 2, 1, 3).reshape(B, T, self.q_width)
+        return self.wo(out * mx.sigmoid(gate))
+
+    tower_mod.TowerAttention.__call__ = __call__
+    tower_mod.TowerAttention._crucible_batched = True
+
+
+def _rows_kv_cache_class():
+    """`RowsKVCache`, built on first use so this module imports without MLX."""
+    global RowsKVCache
+    if RowsKVCache is not None:
+        return RowsKVCache
+    from mlx_audio.lm.models.cache import BatchKVCache, create_causal_mask
+    import mlx.core as mx
+
+    class _RowsKVCache(BatchKVCache):
+        """mlx-lm's BatchKVCache with the padding mirrored on the host.
+
+        Upstream's `filter` reads the minimum padding with `.item()`, which waits for
+        the step already queued and stalls the pipeline; here the padding is known on
+        the host. A batch with no padding at one position gets NO mask, exactly as a
+        plain KVCache would, so a width-1 batch computes what mlx-audio computes.
+        """
+
+        def __init__(self, left_padding):
+            super().__init__(left_padding)
+            self.pads = [int(p) for p in left_padding]
+
+        def make_mask(self, N, return_array=False, **kwargs):
+            if N == 1 and not any(self.pads):
+                return None
+            return create_causal_mask(N, offset=self._idx, left_padding=self.left_padding,
+                                      **kwargs)
+
+        def filter(self, keep):
+            keep = [int(i) for i in keep]
+            index = mx.array(keep, dtype=mx.int32)
+            if self.keys is not None:
+                self.keys = self.keys[index]
+                self.values = self.values[index]
+            self.offset = self.offset[index]
+            self.left_padding = self.left_padding[index]
+            self.pads = [self.pads[i] for i in keep]
+            shift = min(self.pads) if self.pads else 0
+            if shift > 0:
+                if self.keys is not None:
+                    self.keys = self.keys[..., shift:, :]
+                    self.values = self.values[..., shift:, :]
+                self._idx -= shift
+                self.left_padding = self.left_padding - shift
+                self.pads = [p - shift for p in self.pads]
+
+        def extend(self, other):
+            top = max(self._idx, other._idx)
+            mine = [p + top - self._idx for p in self.pads]
+            theirs = [p + top - other._idx for p in other.pads]
+            super().extend(other)
+            self.pads = mine + theirs
+
+    RowsKVCache = _RowsKVCache
+    return RowsKVCache
+
+
+RowsKVCache = None
+
+
+def _to_batch(cache):
+    """One row's prefill cache (KVCache or ArraysCache) as a batch-of-one cache."""
+    from mlx_audio.lm.models.cache import ArraysCache, KVCache
+    if isinstance(cache, KVCache):
+        return _rows_kv_cache_class().merge([cache])
+    if isinstance(cache, ArraysCache):
+        return cache
+    raise TypeError(f'unexpected cache type {type(cache).__name__}')
+
+
+def _filter(cache, keep: list) -> None:
+    import mlx.core as mx
+    from mlx_audio.lm.models.cache import ArraysCache
+    if isinstance(cache, ArraysCache):
+        index = mx.array(keep, dtype=mx.int32)
+        cache.cache = [c[index] if c is not None else None for c in cache.cache]
+    else:
+        cache.filter(keep)
+
+
+def _extend(cache, other) -> None:
+    from mlx_audio.lm.models.cache import ArraysCache
+    if isinstance(cache, ArraysCache):
+        import mlx.core as mx
+        cache.cache = [mx.concatenate([a, b]) for a, b in zip(cache.cache, other.cache)]
+    else:
+        cache.extend(other)
+
+
+class _Row:
+    """A row in flight."""
+
+    def __init__(self, request: RowRequest, keeper: FrameKeeper, key, admitted: float,
+                 prefill_s: float):
+        self.request = request
+        self.keeper = keeper
+        self.key = key
+        self.admitted = admitted
+        self.prefill_s = prefill_s
+        self.mains: list = []
+        self.frames: list = []     # (step frame array [B,1,11], position) per step
+
+
+class Drama3Batcher:
+    """Drives one loaded mlx-audio fish_drama3 `Model` at up to `width` rows per step.
+
+    Single-threaded: every MLX call happens in the thread that calls `run`. A server
+    feeds it through `pull` (a callable returning the next RowRequest or None).
+    """
+
+    def __init__(self, model, width: int, decode: bool = True, log: Callable = None):
+        if width < 1:
+            raise ValueError(f'Drama3Batcher width {width}: at least 1 row.')
+        self.model = model
+        self.width = int(width)
+        self.decode = bool(decode)
+        self._log = log or (lambda *_a, **_k: None)
+        patch_tower_attention()
+        _rows_kv_cache_class()
+        self.steps = 0
+        self.row_steps = 0
+
+    # ---- sampling ---------------------------------------------------------------
+
+    @staticmethod
+    def _sample_rows(logits, temperature, top_k, top_p, keep_crossing, keys):
+        """mlx-audio's `sample_top_k_top_p` over rows [b, V], each row drawing its own
+        categorical with its own key. Every op but the draw is row-wise, so a row's
+        candidates are what the single-row call computes."""
+        import mlx.core as mx
+        from mlx_audio.tts.models.fish_drama3.drama3 import MIN_TEMPERATURE
+        x = logits.astype(mx.float32) / max(temperature, MIN_TEMPERATURE)
+        x = x - x.max(axis=-1, keepdims=True)
+        k = x.shape[-1] if top_k is None or top_k <= 0 else min(top_k, x.shape[-1])
+        ids = mx.argpartition(-x, kth=k - 1, axis=-1)[..., :k]
+        values = mx.take_along_axis(x, ids, axis=-1)
+        order = mx.argsort(-values, axis=-1)
+        values = mx.take_along_axis(values, order, axis=-1)
+        ids = mx.take_along_axis(ids, order, axis=-1)
+        probs = mx.exp(values - mx.logsumexp(x, axis=-1, keepdims=True))
+        passed = mx.cumsum(probs, axis=-1, inclusive=not keep_crossing)
+        dropped = (passed > top_p) & (mx.arange(k) > 0)
+        masked = mx.where(dropped, -mx.inf, values)
+        if masked.shape[0] == 1:
+            choice = mx.random.categorical(masked, key=keys[0])
+        else:
+            choice = mx.concatenate([
+                mx.random.categorical(masked[i:i + 1], key=keys[i])
+                for i in range(masked.shape[0])])
+        return mx.take_along_axis(ids, choice[..., None], axis=-1)[..., 0]
+
+    def _sample_grouped(self, logits, groups, keys, keep_crossing, head):
+        """Sample every row of `logits` [B, V]: rows that share a sampling are sampled
+        together. `groups` maps sampling -> row positions; `head` selects the codebook
+        top_k rule."""
+        import mlx.core as mx
+        from mlx_audio.tts.models.fish_drama3.drama3 import CODEBOOK_TOP_K
+        if len(groups) == 1:
+            (temperature, top_k, top_p), _positions = next(iter(groups.items()))
+            if head:
+                top_k = CODEBOOK_TOP_K if top_k is None else min(top_k, CODEBOOK_TOP_K)
+            return self._sample_rows(logits, temperature, top_k, top_p, keep_crossing, keys)
+        out = [None] * logits.shape[0]
+        for (temperature, top_k, top_p), positions in groups.items():
+            if head:
+                top_k = CODEBOOK_TOP_K if top_k is None else min(top_k, CODEBOOK_TOP_K)
+            index = mx.array(positions, dtype=mx.int32)
+            ids = self._sample_rows(logits[index], temperature, top_k, top_p,
+                                    keep_crossing, [keys[i] for i in positions])
+            for j, position in enumerate(positions):
+                out[position] = ids[j:j + 1]
+        return mx.concatenate(out)
+
+    def _draw_keys(self, rows):
+        """DRAWS_PER_STEP subkeys per row, advancing each row's chain the way the global
+        RNG advances: split, keep [0] as the state, use [1]."""
+        import mlx.core as mx
+        state = mx.stack([row.key for row in rows])
+        split = mx.vmap(lambda key: mx.random.split(key))
+        subs = []
+        for _ in range(DRAWS_PER_STEP):
+            pair = split(state)
+            state = pair[:, 0]
+            subs.append(pair[:, 1])
+        for i, row in enumerate(rows):
+            row.key = state[i]
+        # subs[d][i] is row i's d-th key this step.
+        return [[subs[d][i] for i in range(len(rows))] for d in range(DRAWS_PER_STEP)]
+
+    # ---- one step ---------------------------------------------------------------
+
+    def _step(self, hidden, frame, history, rows):
+        """One frame for every row: (frame [B,1,11], next hidden, history [B,16], main [B])."""
+        import mlx.core as mx
+        from mlx_audio.tts.models.fish_drama3.drama3 import (
+            RAS_TEMPERATURE, RAS_TOP_K, RAS_TOP_P)
+        model = self.model
+        groups = {}
+        for position, row in enumerate(rows):
+            groups.setdefault(row.request.sampling_key(), []).append(position)
+        keys = self._draw_keys(rows)
+        logits = model.semantic_head(hidden[:, 0]).astype(mx.float32)
+        first = model._candidate_ids[
+            self._sample_grouped(logits, groups, keys[0], True, False)]
+        retry = model._candidate_ids[
+            self._sample_rows(logits, RAS_TEMPERATURE, RAS_TOP_K, RAS_TOP_P, True, keys[1])]
+        repeated = (history == first[:, None]).any(axis=-1)
+        main = mx.where(repeated & model.tower.is_semantic(first), retry, first)
+        c0 = mx.clip(main - model.semantic_begin, 0, model.tower.vocab_size - 1)
+        semantic = model.tower.is_semantic(main)[:, None]
+        draw = [2]
+
+        def sample(head_logits):
+            ids = self._sample_grouped(head_logits[:, 0], groups, keys[draw[0]], False, True)
+            draw[0] += 1
+            return ids[:, None]
+
+        codes = model.tower.residual_codes(
+            hidden, c0[:, None], semantic, frame, self._tower_cache, sample)
+        new_frame = mx.concatenate([main[:, None], *codes], axis=-1)
+        new_frame = new_frame[:, None, :].astype(mx.int32)
+        next_hidden = model.backbone.model(
+            None, cache=self._backbone_cache, input_embeddings=model._embed(new_frame))
+        history = mx.concatenate([history[:, 1:], main[:, None]], axis=1)
+        return new_frame, next_hidden, history, main
+
+    # ---- rows in and out ----------------------------------------------------------
+
+    def _prefill(self, request: RowRequest):
+        """mlx-audio's own prompt and prefill for one row."""
+        import mlx.core as mx
+        from mlx_audio.tts.models.fish_drama3.chunking import validate_text
+        from mlx_audio.tts.models.fish_drama3.drama3 import RAS_WINDOW
+        model = self.model
+        validate_text(request.text, 'text')
+        voice = model._voice(request.ref_audio, request.ref_text)
+        frames, system_rows = model.build_frames(voice.references, [], request.text)
+        caches = model._start_caches(frames, system_rows, voice)
+        hidden = model._prefill(frames, caches, system_rows, frames.shape[0])
+        history = frames[-RAS_WINDOW:, 0][None]
+        return caches, hidden, frames[None, -1:], history
+
+    def _join(self, request: RowRequest):
+        import mlx.core as mx
+        started = time.perf_counter()
+        (backbone, tower), hidden, frame, history = self._prefill(request)
+        backbone = [_to_batch(c) for c in backbone]
+        tower = [_to_batch(c) for c in tower]
+        if not self._rows:
+            self._backbone_cache, self._tower_cache = backbone, tower
+            self._state = (hidden, frame, history)
+        else:
+            for mine, theirs in zip(self._backbone_cache, backbone):
+                _extend(mine, theirs)
+            for mine, theirs in zip(self._tower_cache, tower):
+                _extend(mine, theirs)
+            h, f, hist = self._state
+            self._state = (mx.concatenate([h, hidden]), mx.concatenate([f, frame]),
+                           mx.concatenate([hist, history]))
+        prefill_s = time.perf_counter() - started
+        keeper = FrameKeeper(request.max_frames, self.model.eos_id, self.model.semantic_begin)
+        row = _Row(request, keeper, mx.random.key(int(request.seed)), started, prefill_s)
+        self._rows.append(row)
+        return row
+
+    def _drop(self, keep: list) -> None:
+        import mlx.core as mx
+        for cache in self._backbone_cache:
+            _filter(cache, keep)
+        for cache in self._tower_cache:
+            _filter(cache, keep)
+        index = mx.array(keep, dtype=mx.int32)
+        self._state = tuple(a[index] for a in self._state)
+        self._rows = [self._rows[i] for i in keep]
+
+    def _codes(self, row: _Row):
+        import mlx.core as mx
+        kept = row.keeper.kept
+        if not kept:
+            return np.zeros((self.model.num_codebooks, 0), dtype=np.int32)
+        stacked = mx.stack([frame[position, 0, 1:] for frame, position in kept], axis=1)
+        return np.array(stacked).astype(np.int32)
+
+    def decode_codes(self, codes: np.ndarray) -> np.ndarray:
+        """mlx-audio's `_result` decode: the codec from a reset streaming state, 64
+        frames per call, fp32."""
+        import mlx.core as mx
+        codec = self.model.codec
+        codec.reset_streaming_state()
+        pieces = []
+        frames = codes.shape[1]
+        for begin in range(0, frames, DECODE_FRAMES):
+            chunk = mx.array(codes[:, begin:begin + DECODE_FRAMES])[None]
+            pieces.append(codec.streaming_step(chunk)[0, 0])
+            mx.eval(pieces[-1])
+        audio = mx.concatenate(pieces) if pieces else mx.zeros((0,), mx.float32)
+        mx.eval(audio)
+        return np.array(audio, dtype=np.float32)
+
+    def _retire(self, row: _Row, on_retire) -> None:
+        codes = self._codes(row)
+        audio, decode_s = None, 0.0
+        if self.decode:
+            started = time.perf_counter()
+            audio = self.decode_codes(codes)
+            decode_s = time.perf_counter() - started
+        on_retire(RowResult(
+            request=row.request, codes=codes, audio=audio, frames=int(codes.shape[1]),
+            ended=row.keeper.ended, mains=list(row.mains), prefill_s=row.prefill_s,
+            wall_s=time.perf_counter() - row.admitted, decode_s=decode_s))
+
+    # ---- the loop -----------------------------------------------------------------
+
+    def run(self, pull: Callable[[], Optional[RowRequest]], on_retire: Callable,
+            should_stop: Callable[[], bool] = None, idle: Callable[[], bool] = None) -> None:
+        """Render until `pull` has nothing and every row has retired.
+
+        `pull()` returns the next RowRequest or None; it is asked whenever a slot is
+        free. `on_retire(RowResult)` is called the moment a row ends. `idle()`, when
+        given, is called with no rows in flight and nothing to pull; returning True keeps
+        the loop alive (a server waits there), False ends it. `should_stop()` true
+        abandons every row in flight (no on_retire for them).
+        """
+        import mlx.core as mx
+        self._rows: List[_Row] = []
+        self._backbone_cache = self._tower_cache = None
+        self._state = None
+        pending = None     # (main, frame, rows at that step)
+        while True:
+            if should_stop is not None and should_stop():
+                self._rows, pending = [], None
+                return
+            while len(self._rows) < self.width:
+                request = pull()
+                if request is None:
+                    break
+                self._join(request)
+            built = None
+            if self._rows:
+                rows = list(self._rows)
+                hidden, frame, history = self._state
+                new_frame, next_hidden, history, main = self._step(hidden, frame, history, rows)
+                self._state = (next_hidden, new_frame, history)
+                mx.async_eval(new_frame, next_hidden, history, main,
+                              [row.key for row in rows])
+                built = (main, new_frame, rows)
+                self.steps += 1
+                self.row_steps += len(rows)
+            if pending is not None:
+                main_prev, frame_prev, rows_prev = pending
+                tokens = np.array(main_prev).tolist()
+                done = []
+                for position, (row, token) in enumerate(zip(rows_prev, tokens)):
+                    if row.keeper.ended:
+                        continue   # ended at an earlier step; this was its wasted step
+                    row.mains.append(int(token))
+                    if row.keeper.take(token, (frame_prev, position)):
+                        done.append(row)
+                if done:
+                    ended = {id(row) for row in done}
+                    keep = [i for i, row in enumerate(self._rows) if id(row) not in ended]
+                    if keep:
+                        self._drop(keep)
+                    else:
+                        self._rows = []
+                        self._backbone_cache = self._tower_cache = None
+                        self._state = None
+                    for row in done:
+                        self._retire(row, on_retire)
+            pending = built
+            if pending is None and not self._rows:
+                if idle is not None and idle():
+                    continue
+                return

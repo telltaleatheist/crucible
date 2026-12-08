@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from .. import (
     capabilitywords,
+    drama3mlx,
     hosttools,
     interpreter,
     jobenv,
@@ -21,7 +22,9 @@ from .. import (
 from ..backend import CUDA_LINUX, LLAMA_WINDOWS, MLX_DARWIN, Backend
 from ..classnames import PACKAGE_NAMES
 from ..config import Config
+from ..errors import CrucibleError
 from ..jobenv import INSTALLABLE_JOB_TYPES, SMOKE_IMPORT
+from ..narratorengines import DRAMA3, DRAMA3_MLX_SERVING_ENV
 from . import common
 from .capability import _capability_step, _measure_step
 from .common import _env_spec, _fail
@@ -245,6 +248,15 @@ def _cmd_install(args: argparse.Namespace) -> int:
         refusal = _place_audiocpp(config, args)
         if refusal is not None:
             return _fail(refusal)
+    if spec.key == f"tts-{DRAMA3}-{DRAMA3_MLX_SERVING_ENV}":
+        # Drama 3 batched on MLX (CRU-60) runs one pinned MLX directory for every voice.
+        try:
+            print(f"Drama 3 MLX weights: {drama3mlx.ensure(config, on_line=print)}")
+        except CrucibleError as exc:
+            return _fail(
+                f"the {spec.key} env is installed, but its weights are not: {exc}. "
+                "Installing again keeps the env and retries the pull"
+            )
     _measure_step(config, backend, gpu=not args.no_gpu_measure)
     return _capability_step(
         config,

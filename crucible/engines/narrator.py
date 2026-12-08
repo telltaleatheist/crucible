@@ -43,6 +43,21 @@ DRAMA3_PORT_VARIABLE = "DRAMA3_PORT"
 DRAMA3_CACHE_DIR_VARIABLE = "DRAMA3_CACHE_DIR"
 DRAMA3_SERVER_LOG_VARIABLE = "DRAMA3_SERVER_LOG"
 
+# Drama 3 batched in-process on MLX (CRU-60, `[tts.drama3] serving_env = "mlx"`): the
+# worker's backend choice, the mlx-audio weights directory and the batch width
+# (crucible_higgs.engine.drama3.mlx_served).
+DRAMA3_BACKEND_VARIABLE = "DRAMA3_BACKEND"
+DRAMA3_MLX_MODEL_VARIABLE = "DRAMA3_MLX_MODEL"
+DRAMA3_MLX_BATCH_VARIABLE = "DRAMA3_MLX_BATCH"
+
+
+@dataclass(frozen=True)
+class Drama3Mlx:
+    """What a Drama 3 worker on the MLX backend is started with."""
+
+    model_dir: Path
+    width: int
+
 STACK_ENV_PREFIX_VARIABLE: dict[str, str] = {
     "sglang-omni": "HIGGS_SGL_ENV",
 }
@@ -230,8 +245,20 @@ class NarratorEngine(SubprocessEngine):
         mlx_total_bytes: int | None,
         audiocpp_server: Path | None = None,
         drama3_cache_dir: Path | None = None,
+        drama3_mlx: Drama3Mlx | None = None,
     ) -> None:
         super().__init__(python=python, log_path=log_path)
+        if drama3_mlx is not None and narrator_engine != DRAMA3:
+            raise EngineError(
+                f"{narrator_engine!r} was given the Drama 3 MLX backend; only "
+                f"{DRAMA3!r} runs on it"
+            )
+        if drama3_mlx is not None and audiocpp_server is not None:
+            raise EngineError(
+                "a Drama 3 worker runs on audio.cpp or on MLX, not both: it was given "
+                "audio.cpp's server and the MLX backend"
+            )
+        self._drama3_mlx = drama3_mlx
         self._narrator_engine = narrator_engine
         self._serving_stack = serving_stack
         self._max_num_seqs = max_num_seqs
@@ -275,7 +302,16 @@ class NarratorEngine(SubprocessEngine):
                 "any other engine takes its weights on the load message"
             )
         self._voices = voices
-        if narrator_engine == DRAMA3:
+        if narrator_engine == DRAMA3 and drama3_mlx is not None:
+            if not (drama3_mlx.model_dir / "config.json").is_file():
+                raise EngineError(
+                    f"cannot start {self.name} on MLX: the Drama 3 MLX weights are not "
+                    f"at {drama3_mlx.model_dir}. Run `crucible install tts "
+                    f"--narrator-engine {DRAMA3}-mlx`, which pulls them"
+                )
+            if drama3_mlx.width < 1:
+                raise EngineError(f"a Drama 3 MLX batch is at least 1 row, not {drama3_mlx.width}")
+        elif narrator_engine == DRAMA3:
             if audiocpp_server is None:
                 raise EngineError(
                     f"cannot start {self.name} without audio.cpp's server: Drama 3 "
@@ -453,6 +489,10 @@ class NarratorEngine(SubprocessEngine):
             )
             if self._drama3_cache_dir is not None:
                 environment[DRAMA3_CACHE_DIR_VARIABLE] = str(self._drama3_cache_dir)
+        if self._drama3_mlx is not None:
+            environment[DRAMA3_BACKEND_VARIABLE] = "mlx"
+            environment[DRAMA3_MLX_MODEL_VARIABLE] = str(self._drama3_mlx.model_dir)
+            environment[DRAMA3_MLX_BATCH_VARIABLE] = str(self._drama3_mlx.width)
         return environment
 
     def stdio(self, log_handle: Any) -> dict[str, Any]:

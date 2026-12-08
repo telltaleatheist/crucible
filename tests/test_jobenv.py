@@ -36,9 +36,9 @@ def tts_specs() -> list[jobenv.EnvSpec]:
             spec = tts_env(engine, backend)
             seen.setdefault(spec.recipe_name, spec)
         # the engine's other envs, which a setting or `--narrator-engine <engine>-<env>`
-        # picks (CRU-53: higgs-v3 on sgl020)
+        # picks (CRU-53: higgs-v3 on sgl020; CRU-60: drama3 on mlx, the Mac's)
         for name in SERVING_ENVS.get(engine, ()):
-            spec = tts_env(engine, "cuda-linux", name)
+            spec = tts_env(engine, jobenv.serving_env_backend(engine), name)
             seen.setdefault(spec.recipe_name, spec)
     return list(seen.values())
 

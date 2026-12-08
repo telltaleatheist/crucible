@@ -469,6 +469,7 @@ def _build_narrator(
         else None
     )
     serving = manifest.serving
+    drama3_mlx = _drama3_mlx(home) if manifest.narrator_engine == DRAMA3 else None
     return engines.build_voice_engine(
         manifest.narrator_engine,
         python,
@@ -489,12 +490,37 @@ def _build_narrator(
             else None
         ),
         audiocpp_server=(
-            hosttools.audiocpp_path(home) if manifest.narrator_engine == DRAMA3 else None
+            hosttools.audiocpp_path(home)
+            if manifest.narrator_engine == DRAMA3 and drama3_mlx is None
+            else None
         ),
         drama3_cache_dir=(
-            home / "cache" / DRAMA3 if manifest.narrator_engine == DRAMA3 else None
+            home / "cache" / DRAMA3
+            if manifest.narrator_engine == DRAMA3 and drama3_mlx is None
+            else None
         ),
+        drama3_mlx=drama3_mlx,
     )
+
+
+def _drama3_mlx(home: Path) -> "engines.Drama3Mlx | None":
+    """Drama 3's MLX backend when `[tts.drama3] serving_env = "mlx"` on this box (CRU-60):
+    its pulled weights, and `max_num_seqs` as the batch width. None is audio.cpp."""
+    from ... import drama3mlx
+    from ...config import load_config, tts_engine_footprints
+    from ...narratorengines import DRAMA3_MLX_SERVING_ENV
+
+    footprint = tts_engine_footprints(home).get(DRAMA3)
+    if footprint is None or footprint.serving_env != DRAMA3_MLX_SERVING_ENV:
+        return None
+    directory = drama3mlx.installed_dir(load_config(home))
+    if directory is None:
+        raise EngineError(
+            f'[tts.drama3] serving_env = "{DRAMA3_MLX_SERVING_ENV}" runs Drama 3 on MLX, '
+            f"but its weights ({drama3mlx.HF_REPO}) are not pulled here. Run "
+            f"`{drama3mlx.INSTALL_COMMAND}`"
+        )
+    return engines.Drama3Mlx(model_dir=directory, width=int(footprint.max_num_seqs))
 
 
 def confirm_voice_loaded(
