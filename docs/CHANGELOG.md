@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A Mac now measures RVC and transcription workers (CRU-48).** These workers are never resident, so their memory was never read, and the measurement came back empty. On a Mac the figure is now how far available memory fell while the job ran.
+
 ## 3.10.2 — 2026-12-07
 
 - **The per-process allowance is measured on a Mac too (CRU-48).** An empty RVC worker now starts PyTorch on Metal, which is how RVC and transcription workers run there. Before, it tried MLX in an env that has none, so the measurement failed.

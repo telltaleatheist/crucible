@@ -127,3 +127,31 @@ def test_the_allowance_is_what_an_empty_gpu_worker_took(tmp_path: Any, monkeypat
     )
     assert record["total_bytes"] == 380_000_000 and record["of"] == "card"
     assert measurejobs.read_allowance(tmp_path, "cuda-linux") == 380_000_000
+
+
+def test_a_mac_worker_s_peak_is_how_far_available_memory_fell(tmp_path: Any) -> None:
+    """On a Mac a never-resident worker (RVC, transcription) is not among the machine's
+    pids: its figure is the fall in available memory while it ran."""
+    from crucible import measure, measurejobs
+    from crucible.measurejobs import JobRun
+
+    available = {"now": 40 * GB}
+
+    class Door:
+        def job(self, body: dict[str, Any]) -> JobRun:
+            available["now"] = 40 * GB - 3 * GB  # the worker holds 3 GB while it runs
+            time.sleep(0.2)
+            available["now"] = 40 * GB
+            return JobRun({"status": "done"}, {}, [], 6.0)
+
+    machine = measure.Machine(
+        name="mac", backend="mlx-darwin", card_used=None, free_bytes=lambda: 40 * GB,
+        pids=lambda: [], host_available=lambda: available["now"],
+        idle_reason=lambda: None, resident_models=lambda: [],
+        system=lambda: {"os": "macOS", "driver": None},
+    )
+    record = measurejobs.run("rvc", "sigma", machine, Door(), home=tmp_path,
+                             backend="mlx-darwin", crucible_version="9", sample_s=0.02,
+                             guard_interval_s=0.02)
+    assert record["total_bytes"] == 3 * GB
+    assert all(point["host_bytes"] == 3 * GB for point in record["points"])

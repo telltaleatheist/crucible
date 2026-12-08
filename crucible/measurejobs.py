@@ -361,12 +361,19 @@ def _point_run(
         working=lambda: True, say=step, sample_s=sample_s, keep_run=False,
     )
     guard = measure.Guard(machine, guards, step, guard_interval_s)
+    # A worker that is never resident (RVC, transcription) is not among the machine's pids;
+    # on a Mac, whose card is its memory, what it took is how far available memory fell.
+    drop = _HostDrop(machine, host_before, sample_s) if (
+        spec.load is None and machine.card_used is None
+    ) else None
     loaded: JobRun | None = None
     ran: JobRun | None = None
     failure: str | None = None
     try:
         watch.start()
         guard.start()
+        if drop is not None:
+            drop.start()
         if spec.load is not None:
             step(f"load {model}")
             loaded = measure._bounded(
@@ -389,6 +396,8 @@ def _point_run(
     finally:
         guard.stop()
         watch.finish()
+        if drop is not None:
+            drop.stop()
         unload = spec.unload or (spec.off if loaded is not None and ran is None else None)
         if unload is not None:
             try:
@@ -408,7 +417,7 @@ def _point_run(
         "asked": point.asked,
         "size": size,
         "card_bytes": watch.card_peak,
-        "host_bytes": watch.ram_peak or None,
+        "host_bytes": watch.ram_peak or (None if drop is None else drop.peak) or None,
         "card_before_bytes": card_before,
         "load_s": None if loaded is None else round(loaded.seconds, 2),
         "job_s": round(ran.seconds, 2),
@@ -416,6 +425,37 @@ def _point_run(
         "revision": _revision(ran.done),
         "versions": _versions(ran.done),
     }
+
+
+class _HostDrop:
+    """How far available host memory fell below `before` while a job ran, read every
+    `sample_s` on a thread of its own (CRU-48: a Mac's per-job workers)."""
+
+    def __init__(self, machine: measure.Machine, before: int, sample_s: float) -> None:
+        import threading
+
+        self._machine = machine
+        self._before = before
+        self._sample_s = max(0.05, sample_s)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="crucible-host-drop",
+                                        daemon=True)
+        self.peak = 0
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.peak = max(self.peak, self._before - int(self._machine.host_available()))
+            except Exception:
+                pass
+            self._stop.wait(self._sample_s)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
 
 
 def _revision(done: dict[str, Any]) -> str | None:
