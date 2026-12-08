@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.2 — 2026-12-08
+
 - **Fish Audio Drama 3 is a narrator engine on the Mac (CRU-54).** A new voice, `drama3-zeroshot`, clones from a reference clip in the request, like Higgs's `zeroshot`. It runs in audio.cpp's server, which `crucible install tts` and `crucible env tools` now place on the Mac, and it uses Higgs's retake ladder, batch stream and pause cap.
   - **Weights:** a pull fetches only the one 25.6 GB GGUF it runs from Jmica/Drama-3-GGUF. A voice block's new `files` key names that file.
   - **On the PC:** the voice list, a load and `crucible install tts --narrator-engine drama3` all say that Drama 3 is not available on this PC yet, and why.
