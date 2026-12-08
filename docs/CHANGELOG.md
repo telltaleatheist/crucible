@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.9.0 — 2026-12-07
+
 - **Two jobs can run at once when they fit (CRU-48, step B).** An RVC or ASR job can now run beside the job already running instead of waiting for it. Owen, 2026-12-07: "if the user wants to load two models at once, and theyll both fit at the same time, they should be able to".
   - **When it runs beside:** both jobs have a peak measured on this machine, what is free on the card leaves room for that peak plus one per-process allowance, and the GPU hasn't been near 100% busy in the last few seconds. Otherwise the job waits its turn, as before.
   - **Unmeasured jobs:** a job with no measured peak never runs beside another.
