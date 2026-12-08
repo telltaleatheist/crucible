@@ -102,9 +102,10 @@ def known_voice(voice_id: str) -> VoiceManifest:
 def describe_voices(config: Config, residency: Residency) -> list[ModelDescriptor]:
     backend_kind = config.backend_kind
     rows: list[ModelDescriptor] = []
+    # Test voices stay in (voices.TEST_KEY): this is the list a job's `model` is checked
+    # against (jobs.resolve_model), and a test voice is loaded by naming it. What apps are
+    # offered is voice_rows, the catalog and the capability candidates, which skip them.
     for manifest in load_voices().values():
-        if manifest.test:
-            continue  # never offered (voices.TEST_KEY)
         if manifest.supports(backend_kind):
             spec = manifest.spec(backend_kind)
             revision, source, estimate = (

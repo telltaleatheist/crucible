@@ -154,3 +154,16 @@ def test_a_test_voice_is_never_offered(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(common, "load_voices", lambda: {"t-d3": voice})
     monkeypatch.setattr(common, "unserved_pins", lambda: {})
     assert common.voice_rows(None, None, None) == []
+
+
+def test_a_job_may_still_name_a_test_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from crucible.jobs.tts import common
+
+    voice = parse_voice(TEST_VOICE, Path("t-d3.toml"), "t-d3")
+    monkeypatch.setattr(common, "load_voices", lambda: {"t-d3": voice})
+    monkeypatch.setattr(common.weights, "installed", lambda *a, **k: None)
+    residency = SimpleNamespace(is_resident=lambda kind, model: False)
+    config = SimpleNamespace(backend_kind="mlx-darwin")
+    assert [d.id for d in common.describe_voices(config, residency)] == ["t-d3"]
