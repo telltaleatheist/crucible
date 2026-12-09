@@ -367,7 +367,7 @@ class Drama3Engine(HiggsV3Engine):
         return getattr(self.server, 'SUPPORTS_HISTORY', False)
 
     def set_history(self, mode, chapters=None, seeds=None, directory=None,
-                    min_lane=None) -> None:
+                    min_lane=None, paragraph_starts=None) -> None:
         """The next `render_many`'s history: `mode` none | previous | anchor+previous,
         `chapters` {chunk index: chapter}, `seeds` [{chapter, text, path, role}] for a
         resumed chapter. None clears it (the worker does, after every batch)."""
@@ -379,6 +379,7 @@ class Drama3Engine(HiggsV3Engine):
             directory = tempfile.mkdtemp(prefix='drama3-history-')
         history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
         history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
+        history.paragraph_starts = set(paragraph_starts or ())
         for seed in seeds or ():
             import soundfile as sf
             seconds = sf.info(seed['path']).duration
@@ -451,10 +452,9 @@ class Drama3Engine(HiggsV3Engine):
             # CRU-66: every chapter's anchor first, then each chapter's lanes side by side,
             # each lane in order with the anchor plus its own previous take.
             layout = plan_lanes(rows, history.chapters, workers,
-                                getattr(history, 'min_lane', MIN_LANE_CHUNKS))
-            self.last_lane_layout = [
-                {'chapter': plan['chapter'], 'anchor': plan['anchor'], 'lanes': plan['lanes']}
-                for plan in layout]
+                                getattr(history, 'min_lane', MIN_LANE_CHUNKS),
+                                getattr(history, 'paragraph_starts', None))
+            self.last_lane_layout = layout
             log('[DRAMA3] lanes: ' + '; '.join(
                 f"chapter {plan['chapter']!r}: anchor {plan['anchor']}, "
                 f"{len(plan['lanes'])} lane(s) {[len(lane) for lane in plan['lanes']]}"

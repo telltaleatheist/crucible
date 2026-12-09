@@ -2081,6 +2081,8 @@ export interface RenderChunk {
   /** The chapter (any group id). Render history resets at each chapter, and a chapter's chunks
    * render in index order (Drama 3). */
   readonly chapter?: number | string;
+  /** True when this chunk starts a paragraph: Drama 3 lanes prefer to start there. */
+  readonly paragraph_start?: boolean;
 }
 
 /** What {@link CrucibleClient.render} takes; nothing has a default. */

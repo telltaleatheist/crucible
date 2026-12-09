@@ -2104,15 +2104,18 @@ class StreamServer:
             # CRU-62: render history. The engine renders each chapter in order, each
             # chunk with the chapter's accepted takes so far; it is told once, here,
             # and cleared when the batch ends whatever happens.
-            chapters = {}
+            chapters, paragraphs = {}, set()
             for it in items:
                 try:
                     chapters[int(it.get('i'))] = it.get('chapter')
+                    if it.get('paragraphStart') is True:
+                        paragraphs.add(int(it.get('i')))
                 except (TypeError, ValueError):
                     pass
             try:
                 self.orph.set_history(history, chapters=chapters, seeds=previous or (),
-                                      directory=history_dir, min_lane=min_lane_chunks)
+                                      directory=history_dir, min_lane=min_lane_chunks,
+                                      paragraph_starts=paragraphs)
             except Exception as e:      # a bad resume seed refuses the whole batch
                 self._refuse_batch(items, f'history: {e}')
                 return

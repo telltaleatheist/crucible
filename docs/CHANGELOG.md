@@ -11,7 +11,8 @@ notes.
   - **Anchor reuse:** the anchor's codes are encoded once per file. On MLX, the prompt through the anchor turn is prefilled once per chapter and copied for each chunk: same rows, same order.
   - **Lanes:** with a width above 1, each chapter renders its anchor first. The rest splits into contiguous lanes balanced by characters, and each lane renders in order with the anchor plus its own previous take; a lane's first chunk gets the anchor alone. `previous` history never splits a chapter.
   - **Minimum lane length:** `[tts.drama3] min_lane_chunks`, default 3, overridable per job. Lanes of 4 are preferred where they still fill the width (Owen: "3-4 chunks is fine").
-  - **Report:** `done.lanes` gives the layout, and `render_options` gives `min_lane_chunks`.
+  - **Paragraph starts:** a chunk may carry `paragraph_start: true` (BookForge marks it). A seam then moves to a paragraph start that lies within a third of a lane's share of the balanced cut and keeps the minimum lane length.
+  - **Report:** `done.lanes` gives each chapter's anchor, lanes and seams (`{at, paragraph_start}`), and `render_options` gives `min_lane_chunks`.
 
 ## 3.11.29 — 2026-12-09
 

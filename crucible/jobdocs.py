@@ -221,7 +221,8 @@ JOB_DOCS: dict[str, JobDoc] = {
         "`render_options`: `engine`, `width`, `context_length`, `history` and each "
         "`sampling` key as `{value, source}`, the source being `job`, `setting`, `voice` "
         "or `default`; and, when anchor+previous history ran in lanes, `lanes`: per "
-        "chapter `{chapter, anchor, lanes: [[index, ...], ...]}`.",
+        "chapter `{chapter, anchor, lanes: [[index, ...], ...], seams: [{at, "
+        "paragraph_start}]}`.",
         example={
             "type": "tts",
             "model": "deathstalker",
@@ -263,7 +264,10 @@ JOB_DOCS: dict[str, JobDoc] = {
             "gets the anchor alone. With as many chapters as the width, each chapter is one "
             "lane. No lane is shorter than `min_lane_chunks` (`[tts.drama3]`, default 3, "
             "a job may override it; lanes of 4 are used where they still fill the width). "
-            "`previous` history never splits a chapter.",
+            "A chunk may carry `paragraph_start: true`; a lane then starts there when it is "
+            "within a third of a lane's share of the balanced cut. `done.lanes` gives each "
+            "chapter's `seams` (`{at, paragraph_start}`). `previous` history never splits a "
+            "chapter.",
             "A chunk that fails is listed in `failed` and does not fail the job; "
             "re-submit only those indexes, at the next take if you like.",
             "`retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, "

@@ -297,15 +297,15 @@ def test_lanes_split_a_chapter_after_its_anchor_balanced_by_characters(worker) -
     _, history, _, _ = worker
     rows = [(i, "x" * n) for i, n in enumerate([500, 400, 450, 500, 380, 420, 470, 410, 390])]
     one = history.plan_lanes(rows, {i: 8 for i in range(9)}, 4, min_lane=1)
-    assert one == [{"chapter": 8, "anchor": 0, "lanes": [[1, 2], [3, 4], [5, 6], [7, 8]]}]
+    assert [(p["anchor"], p["lanes"]) for p in one] == [(0, [[1, 2], [3, 4], [5, 6], [7, 8]])]
     # Owen: lanes of 3-4 chunks; 8 left after the anchor make 2 lanes of 4, not 4 of 2.
-    assert history.plan_lanes(rows, {i: 8 for i in range(9)}, 4) == [
-        {"chapter": 8, "anchor": 0, "lanes": [[1, 2, 3, 4], [5, 6, 7, 8]]}]
+    assert history.plan_lanes(rows, {i: 8 for i in range(9)}, 4)[0]["lanes"] == [
+        [1, 2, 3, 4], [5, 6, 7, 8]]
     long = [(i, "x" * 450) for i in range(30)]
     assert [len(lane) for lane in history.plan_lanes(long, {i: 1 for i in range(30)}, 4)[0][
-        "lanes"]] == [7, 8, 7, 7]
+        "lanes"]] == [7, 7, 8, 7]
     assert [len(lane) for lane in history.plan_lanes(long, {i: 1 for i in range(30)}, 8)[0][
-        "lanes"]] == [4, 3, 4, 4, 3, 4, 3, 4]
+        "lanes"]] == [4, 3, 4, 3, 4, 4, 3, 4]
     two = history.plan_lanes(rows, {i: (1 if i < 3 else 2) for i in range(9)}, 4, min_lane=1)
     assert [p["anchor"] for p in two] == [0, 3]
     assert sum(len(p["lanes"]) for p in two) == 4
@@ -344,4 +344,29 @@ def test_a_lane_starts_from_the_anchor_alone_then_carries_its_own_previous(worke
     assert seen["Anchor."] == []
     assert seen["One."] == ["Anchor."] and seen["Two."] == ["Anchor.", "One."]
     assert seen["Three."] == ["Anchor."] and seen["Four."] == ["Anchor.", "Three."]
-    assert built.last_lane_layout == [{"chapter": 1, "anchor": 0, "lanes": [[1, 2], [3, 4]]}]
+    assert built.last_lane_layout == [{"chapter": 1, "anchor": 0, "lanes": [[1, 2], [3, 4]],
+                                       "seams": [{"at": 3, "paragraph_start": False}]}]
+
+
+def test_seams_prefer_paragraph_starts_near_the_balanced_cut(worker) -> None:
+    _, history, _, _ = worker
+    rows = [(i, "x" * 450) for i in range(30)]
+    chapters = {i: 1 for i in range(30)}
+    plain = history.plan_lanes(rows, chapters, 4)[0]
+    assert [seam["paragraph_start"] for seam in plain["seams"]] == [False, False, False]
+    marked = history.plan_lanes(rows, chapters, 4, paragraph_starts={6, 13, 24})[0]
+    assert marked["seams"] == [{"at": 6, "paragraph_start": True},
+                               {"at": 15, "paragraph_start": False},
+                               {"at": 24, "paragraph_start": True}]
+    assert all(len(lane) >= 3 for lane in marked["lanes"])
+    # a paragraph start beyond a third of a share stays unused
+    far = history.plan_lanes(rows, chapters, 4, paragraph_starts={2})[0]
+    assert far["lanes"] == plain["lanes"]
+
+
+def test_the_batch_carries_paragraph_starts() -> None:
+    params = TtsParams.model_validate({"language": "en", "take": 0, "chunks": [
+        {"index": 0, "text": "One.", "chapter": 1, "paragraph_start": True},
+        {"index": 1, "text": "Two.", "chapter": 1}]})
+    items = _batch_request(params, None, None, None, "anchor+previous", [], Path("/h"))["items"]
+    assert items[0]["paragraphStart"] is True and "paragraphStart" not in items[1]

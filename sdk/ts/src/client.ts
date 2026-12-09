@@ -6038,7 +6038,7 @@ function refuseUnsafeMemberName(name: string): void {
 
 function readRenderChunks(
   chunks: unknown,
-): Array<{ index: number; text: string; chapter?: number | string }> {
+): Array<{ index: number; text: string; chapter?: number | string; paragraph_start?: boolean }> {
   if (chunks === undefined || chunks === null) {
     throw new CrucibleConfigError('chunks', 'is required and was not given');
   }
@@ -6080,7 +6080,16 @@ function readRenderChunks(
     if (chapter !== undefined && typeof chapter !== 'number' && typeof chapter !== 'string') {
       throw new CrucibleConfigError(`chunks[${at}].chapter`, 'must be a number or a string');
     }
-    return chapter === undefined ? { index, text } : { index, text, chapter };
+    const paragraphStart = chunk.paragraph_start;
+    if (paragraphStart !== undefined && typeof paragraphStart !== 'boolean') {
+      throw new CrucibleConfigError(`chunks[${at}].paragraph_start`, 'must be a boolean');
+    }
+    return {
+      index,
+      text,
+      ...(chapter === undefined ? {} : { chapter }),
+      ...(paragraphStart === undefined ? {} : { paragraph_start: paragraphStart }),
+    };
   });
 }
 

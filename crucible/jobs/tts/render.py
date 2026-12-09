@@ -56,6 +56,12 @@ class TtsChunk(BaseModel):
         "resets at each chapter, and a chapter's chunks render in index order; null puts "
         "the chunk in one chapter with every other null.",
     )
+    paragraph_start: bool | None = Field(
+        default=None,
+        description="True when this chunk starts a paragraph. Drama 3 lanes (anchor+previous "
+        "history, width above 1) prefer to start a lane here, within the min-lane rule and "
+        "the character balance; absent is no preference.",
+    )
 
     @field_validator("text")
     @classmethod
@@ -498,6 +504,8 @@ def _batch_request(
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
             | ({} if chunk.chapter is None else {"chapter": chunk.chapter})
+            | ({} if chunk.paragraph_start is None
+               else {"paragraphStart": bool(chunk.paragraph_start)})
             for chunk in params.chunks
         ],
     }

@@ -141,7 +141,7 @@ PREFERRED_LANE_CHUNKS = 4
 
 
 def plan_lanes(rows, chapters: Dict[int, object], width: int,
-               min_lane: int = MIN_LANE_CHUNKS):
+               min_lane: int = MIN_LANE_CHUNKS, paragraph_starts=None):
     """CRU-66: lay a history batch out in lanes so `width` rows can run at once.
 
     Each chapter's first chunk is its ANCHOR and renders first, alone. The rest of the
@@ -153,7 +153,13 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int,
     width, else floor(remaining / min_lane). With as many chapters as the width, each
     chapter is one lane (no split).
 
-    Returns [{'chapter', 'anchor': index, 'lanes': [[index, ...], ...]}] in chapter order.
+    `paragraph_starts` (chunk indices BookForge marked `paragraph_start`): a seam (the
+    start of a chapter's 2nd, 3rd... lane) moves to a paragraph start when one lies within
+    a third of a lane's share of characters of the balanced cut and the min-lane rule allows it.
+    None or empty is no preference. A seam never crosses a chapter.
+
+    Returns [{'chapter', 'anchor': index, 'lanes': [[index, ...], ...],
+    'seams': [{'at': index, 'paragraph_start': bool}, ...]}] in chapter order.
     """
     runs = chapter_runs(rows, chapters)
     plans = []
@@ -181,31 +187,41 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int,
             break
         best['count'] += 1
         spare -= 1
+    starts = {int(i) for i in (paragraph_starts or ())}
     out = []
     for plan in plans:
-        lanes = _split(plan['rest'], plan['count']) if plan['rest'] else []
-        out.append({'chapter': plan['chapter'], 'anchor': plan['anchor'],
-                    'lanes': [[int(index) for index, _ in lane] for lane in lanes]})
+        lanes = (_split(plan['rest'], plan['count'], min_lane, starts)
+                 if plan['rest'] else [])
+        indices = [[int(index) for index, _ in lane] for lane in lanes]
+        out.append({'chapter': plan['chapter'], 'anchor': plan['anchor'], 'lanes': indices,
+                    'seams': [{'at': lane[0], 'paragraph_start': lane[0] in starts}
+                              for lane in indices[1:]]})
     return out
 
 
-def _split(rows, count: int):
-    """`rows` into `count` contiguous, non-empty parts with characters as even as the chunk
-    boundaries allow: each part closes at the boundary nearest its share of the total."""
+def _split(rows, count: int, min_lane: int = 1, starts=frozenset()):
+    """`rows` into `count` contiguous parts, each at least `min_lane` rows where the count
+    allows, with characters as even as the chunk boundaries allow. Each cut goes to the
+    boundary nearest its share of the total; with paragraph starts given, to the nearest
+    paragraph start instead when one lies within a third of a share of that point."""
     count = max(1, min(int(count), len(rows)))
+    floor = max(1, min(int(min_lane), len(rows) // count))
     total = sum(len(text) for _, text in rows)
-    parts, current, running = [], [], 0
-    for at, row in enumerate(rows):
-        cuts_left = count - len(parts) - 1
-        rows_left = len(rows) - at          # this row included
-        if current and cuts_left > 0:
-            target = total * (len(parts) + 1) / count
-            overshoot = running + len(row[1]) - target
-            if overshoot > target - running or rows_left == cuts_left:
-                parts.append(current)
-                current = []
-        current.append(row)
-        running += len(row[1])
-    if current:
-        parts.append(current)
-    return parts
+    share = total / count
+    cumulative = [0]
+    for _, text in rows:
+        cumulative.append(cumulative[-1] + len(text))
+    cuts, previous = [], 0
+    for k in range(1, count):
+        lowest = previous + floor                       # this part keeps `floor` rows
+        highest = len(rows) - floor * (count - k)       # the parts after it keep theirs
+        target = share * k
+        allowed = range(lowest, highest + 1)
+        nearest = min(allowed, key=lambda j: (abs(cumulative[j] - target), j))
+        marked = [j for j in allowed if int(rows[j][0]) in starts
+                  and abs(cumulative[j] - target) <= share / 3]
+        cut = min(marked, key=lambda j: (abs(cumulative[j] - target), j)) if marked else nearest
+        cuts.append(cut)
+        previous = cut
+    bounds = [0, *cuts, len(rows)]
+    return [rows[a:b] for a, b in zip(bounds, bounds[1:])]
