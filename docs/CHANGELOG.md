@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.25 — 2026-12-08
+
 - **`crucible voices install-fused --target-chars` replaces a band an earlier install left (CRU-62).** A voice packs to a band or to a target, never both, so re-installing deathstalker-drama3 with `--target-chars 550` was refused while its manifest kept the old 300–1000 band. Now the target replaces the carried band and says so. A band the export's own voice.json states, stated together with a target, is still refused.
 
 ## 3.11.24 — 2026-12-08
