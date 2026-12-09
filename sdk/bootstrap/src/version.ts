@@ -1,2 +1,2 @@
 /** This package's own build version. */
-export const BOOTSTRAP_VERSION = '3.11.25';
+export const BOOTSTRAP_VERSION = '3.11.26';

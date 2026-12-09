@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.26 — 2026-12-08
+
 - **Drama 3 no longer trims long interior pauses unless its voice asks (CRU-63).** The 1.5 s interior-pause cap is a Higgs protection, and Owen's ruling is that none run on Drama 3 until tests show they help. A Drama 3 voice turns it back on with `[voice] pause_cap_s = <seconds>`. Higgs keeps `NARRATOR_MAX_INTERIOR_PAUSE_S` (1.5 s) as before.
 
 ## 3.11.25 — 2026-12-08
