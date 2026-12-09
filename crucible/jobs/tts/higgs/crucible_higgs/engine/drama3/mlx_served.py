@@ -44,6 +44,22 @@ MLX_AUDIO_VERSION = '0.6.8'
 BACKEND_NAME = 'mlx'
 
 
+#: The fine-tune overlay's precision on MLX: unset keeps its linears bf16 (what the
+#: fine-tune was trained to); 8 or 4 re-quantizes them (MLX group quantization, group 64)
+#: after the fuse, to run as the base's 8-bit dense layers do (CRU-67 speed sweep).
+OVERLAY_BITS_ENV = 'DRAMA3_MLX_OVERLAY_BITS'
+
+
+def overlay_bits():
+    raw = (os.environ.get(OVERLAY_BITS_ENV) or '').strip()
+    if not raw or raw in ('0', 'bf16'):
+        return None
+    value = int(raw)
+    if value not in (4, 8):
+        raise ValueError(f'{OVERLAY_BITS_ENV}={raw}: 4, 8, or unset for bf16.')
+    return value
+
+
 def batch_width() -> int:
     raw = (os.environ.get(BATCH_ENV) or '').strip()
     if not raw:
@@ -228,7 +244,8 @@ class MlxBatchedBackend:
         model = load_model(self.model_dir)
         if self.overlay_dir:
             from .mlx_fused import apply_overlay
-            apply_overlay(model, self.overlay_dir, log=lambda m: log(f'[DRAMA3] {m}', flush=True))
+            apply_overlay(model, self.overlay_dir, bits=overlay_bits(),
+                          log=lambda m: log(f'[DRAMA3] {m}', flush=True))
         mx.eval(model.parameters())
         mx.set_cache_limit(int(cache_limit_gb() * 2 ** 30))
         log(f'[DRAMA3] MLX model loaded from {self.model_dir} in '

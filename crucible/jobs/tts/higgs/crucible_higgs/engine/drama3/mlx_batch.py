@@ -52,6 +52,11 @@ DRAWS_PER_STEP = 11
 CODES_CACHE_SIZE = 64
 PREFIX_CACHE_SIZE = 16
 
+#: CRU-67: sample every row of a step with one vmapped draw instead of one categorical per
+#: row (DRAMA3_MLX_FAST_SAMPLING=1). Off by default: it changes the tokens a seed gives.
+import os as _os
+FAST_SAMPLING = (_os.environ.get('DRAMA3_MLX_FAST_SAMPLING') or '').strip() == '1'
+
 #: Frames per codec call when a row is decoded (mlx-audio's DECODE_FRAMES): the codec's
 #: working set grows with the frames of one call.
 DECODE_FRAMES = 64
@@ -329,6 +334,13 @@ class Drama3Batcher:
         masked = mx.where(dropped, -mx.inf, values)
         if masked.shape[0] == 1:
             choice = mx.random.categorical(masked, key=keys[0])
+        elif FAST_SAMPLING:
+            # CRU-67: one draw for every row: each row's own Gumbel noise (vmapped over the
+            # row keys, so a row still depends only on its seed) and one argmax. Not
+            # mlx-audio's categorical, so not token-identical to width 1.
+            noise = mx.vmap(lambda key: mx.random.gumbel(shape=(masked.shape[1],), key=key))(
+                mx.stack(list(keys)))
+            choice = mx.argmax(masked + noise, axis=-1)
         else:
             choice = mx.concatenate([
                 mx.random.categorical(masked[i:i + 1], key=keys[i])
