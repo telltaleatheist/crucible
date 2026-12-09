@@ -37,6 +37,7 @@ from ..config import AUTH_NONE, Config, load_config, rewrite_retired
 from ..connect import PairingRequests
 from ..errors import ApiError, ConfigError
 from ..events import SESSION, EventHub
+from ..gpumarks import GpuMarks
 from ..inflight import InFlight
 from ..installonsubmit import InstallOnSubmit
 from ..jobs import build_registry, disabled_error
@@ -71,6 +72,7 @@ from .routes import (
     capability,
     decide,
     embed,
+    gpu,
     holds,
     info,
     jobs,
@@ -109,6 +111,7 @@ ROUTE_MODULES = (
     session_routes,
     queue_routes,
     holds,
+    gpu,
     voices,
     tts_stream,
     jobs,
@@ -358,6 +361,7 @@ def _services(
         tasks=task_store,
         installs=InstallOnSubmit(config, backend, task_store),
         updating=updating,
+        gpu=GpuMarks(config.home),
     )
 
 
@@ -504,6 +508,16 @@ async def _sweep_leases(settlement: Settlement, every: Callable[[], float]) -> N
             _say(f"could not settle after a lapsed lease: {type(exc).__name__}: {exc}")
 
 
+async def _sweep_gpu(gpu: GpuMarks, every: Callable[[], float]) -> None:
+    """The GPU tracker's look at its marks' processes (crucible/gpumarks.py), off the loop."""
+    while True:
+        await asyncio.sleep(every())
+        try:
+            await asyncio.to_thread(gpu.sweep)
+        except Exception as exc:  # the sweep must outlive any one failure
+            _say(f"GPU tracker sweep failed: {type(exc).__name__}: {exc}")
+
+
 def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -530,10 +544,15 @@ def _lifespan(residency: Residency) -> Callable[[FastAPI], Any]:
             ),
             name="crucible-lease-sweep",
         )
+        gpu_sweep = asyncio.create_task(
+            _sweep_gpu(app.state.gpu, lambda: app.state.config.gpu_check_s),
+            name="crucible-gpu-sweep",
+        )
         try:
             yield
         finally:
             lease_sweep.cancel()
+            gpu_sweep.cancel()
             app.state.selfupdate.stop()
             file_cache.stop()
             watch.stop()

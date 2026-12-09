@@ -81,6 +81,12 @@ Every route this server answers and every job type it runs, one line each. The s
 | `GET /v1/docs.md` | The whole API reference as markdown: every route, every job type, every model. |
 | `POST /v1/embed` | Unit-length vectors for a list of texts, each answer naming exactly what wrote them (`model.fingerprint`). |
 | `GET /v1/events` | Every change on this server as one SSE stream, so an app need not poll: a `snapshot` first, then one event per change (jobs, the queue, queue sessions, the card, chats in flight, tasks, settings, the server stopping). |
+| `GET /v1/gpu` | Who is using this machine's GPU: `marks` (anyone's, advisory), `crucible` (its resident model, claim, update hold and running jobs), `waiters` (the FIFO told when it frees), and `free`: no marks and Crucible not busy. |
+| `POST /v1/gpu/marks` | Mark the GPU as in use and say who you are. |
+| `PUT /v1/gpu/marks/{mark_id}` | Refresh a mark's `until` or `why`. |
+| `DELETE /v1/gpu/marks/{mark_id}` | Release a mark. |
+| `POST /v1/gpu/waiters` | Join the FIFO. |
+| `DELETE /v1/gpu/waiters/{waiter_id}` | Leave the line. |
 | `GET /v1/health` | Is this process alive, in one cheap read: `status` (`ok`, `busy` running a job, `warming` loading a model), the queue depth and what is resident. |
 | `GET /v1/holds` | The live leases, oldest first. |
 | `POST /v1/holds` | Open a lease on a model's residency. |
@@ -795,6 +801,7 @@ What this server is doing and how far along, in one read with no job id. A displ
 | `slots` | ActivitySlots | yes | — | Every lane this server admits work through. |
 | `budget` | object or null | no | — |  |
 | `updating` | object or null | no | — |  |
+| `gpu_marks` | array of object or null | no | — |  |
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
 | `accelerator` | object or null | no | — |  |
@@ -1578,6 +1585,92 @@ Unit-length vectors for a list of texts, each answer naming exactly what wrote t
 | `embeddings` | array of array of number or array of string | yes | — | Unit-length vectors (float arrays, or base64 strings by `encoding_format`). |
 | `tokens` | EmbedTokens | yes | — |  |
 | `timing_ms` | EmbedTiming | yes | — |  |
+
+### `GET /v1/gpu`
+
+Who is using this machine's GPU: `marks` (anyone's, advisory), `crucible` (its resident model, claim, update hold and running jobs), `waiters` (the FIFO told when it frees), and `free`: no marks and Crucible not busy. Nothing here blocks anything.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200`
+
+### `POST /v1/gpu/marks`
+
+Mark the GPU as in use and say who you are. Advisory: it blocks no one. Answers `{id, mark}`; keep the id to release or refresh it.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `who` | string | yes | — | Who is using the GPU: a program or agent name a person can read. |
+| `why` | string or null | no | — | What for, in a few words. |
+| `pid` | integer or null | no | — | The process to watch. When it is gone the mark is released ("process exited"). Leave it out and the mark ends by `until` or by being released. |
+| `pid_space` | `'windows'` or `'wsl'` or `'mac'` or null | no | — | Whose process table `pid` is from. Defaults to this server's own (`wsl` on Linux, `mac` on macOS). A pid from another space is recorded but not watched. |
+| `host_process` | string or null | no | — | The process's name, for people (for instance `python.exe`). |
+| `until` | string or null | no | — | When the user expects to be done, ISO 8601. Past it the mark shows as `stale`; it is not removed. |
+
+*Answers:* `201`, `422` HTTPValidationError
+
+### `PUT /v1/gpu/marks/{mark_id}`
+
+Refresh a mark's `until` or `why`.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `mark_id` | path | yes | string |  |
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `why` | string or null | no | — | A new reason. |
+| `until` | string or null | no | — | A new expected end, ISO 8601. |
+
+*Answers:* `200`, `422` HTTPValidationError
+
+### `DELETE /v1/gpu/marks/{mark_id}`
+
+Release a mark. Anyone may release any mark, whoever set it. `reason` is what the `mark_released` event says (default "released by hand"; the Windows host sends "process exited").
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `mark_id` | path | yes | string |  |
+| `reason` | query | no | string |  |
+
+*Answers:* `200`, `422` HTTPValidationError
+
+### `POST /v1/gpu/waiters`
+
+Join the FIFO. When the GPU is free the head of the line gets a `gpu_free` event on /v1/gpu/events naming it, and leaves the line. It reserves nothing.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `who` | string | yes | — | Who is waiting for the GPU. |
+| `why` | string or null | no | — | What for. |
+
+*Answers:* `201`, `422` HTTPValidationError
+
+### `DELETE /v1/gpu/waiters/{waiter_id}`
+
+Leave the line.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `waiter_id` | path | yes | string |  |
+
+*Answers:* `200`, `422` HTTPValidationError
 
 ### `GET /v1/holds`
 
@@ -2822,6 +2915,7 @@ Every request and answer schema the routes above refer to, for a reader followin
 | `slots` | ActivitySlots | yes | — | Every lane this server admits work through. |
 | `budget` | object or null | no | — |  |
 | `updating` | object or null | no | — |  |
+| `gpu_marks` | array of object or null | no | — |  |
 | `running` | array of ActivityJob | yes | — |  |
 | `queued` | array of ActivityJob | yes | — |  |
 | `accelerator` | object or null | no | — |  |
@@ -3363,6 +3457,24 @@ Score free-text candidate replies by how likely the model is to say each, instea
 | `rank_by` | `'total'` or `'mean'` | no | `'total'` | Which measure picks the `winner`. `total` (the default): the summed log-probability, the model's probability of the whole reply; right for variants of the same content ("cooperate" against "co-operate", OCR readings of one line), where the mean would reward a variant for being split into more, individually likely tokens. `mean`: the log-probability per token, for candidates whose lengths differ by content (chapter titles), where the total penalises every extra token. |
 | `normalize` | `'softmax'` or `'none'` | no | `'softmax'` | What each candidate's `probability` is. `softmax` (the default): the totals renormalised over the candidates offered, so they sum to 1; right when exactly one candidate is the answer (which spelling, which title, which one genre). `none`: exp(`logprob`), the model's own probability of that reply, each candidate on its own and nothing summed; for reading how likely one reply is in absolute terms, or comparing it across requests. Neither answers "which of these apply": a reply's probability falls with its length and is shared out among every way of saying it, so it is no "does this apply" score. Ask that as the items form, one yes/no item per option. |
 
+### `MarkCreate`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `who` | string | yes | — | Who is using the GPU: a program or agent name a person can read. |
+| `why` | string or null | no | — | What for, in a few words. |
+| `pid` | integer or null | no | — | The process to watch. When it is gone the mark is released ("process exited"). Leave it out and the mark ends by `until` or by being released. |
+| `pid_space` | `'windows'` or `'wsl'` or `'mac'` or null | no | — | Whose process table `pid` is from. Defaults to this server's own (`wsl` on Linux, `mac` on macOS). A pid from another space is recorded but not watched. |
+| `host_process` | string or null | no | — | The process's name, for people (for instance `python.exe`). |
+| `until` | string or null | no | — | When the user expects to be done, ISO 8601. Past it the mark shows as `stale`; it is not removed. |
+
+### `MarkUpdate`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `why` | string or null | no | — | A new reason. |
+| `until` | string or null | no | — | A new expected end, ISO 8601. |
+
 ### `ModelProvenance`
 
 The weights that made the decision, as an artifact sidecar names them.
@@ -3793,6 +3905,13 @@ How to name a voice row's `manifest` source to a person, and the tone to show it
 | --- | --- | --- | --- | --- |
 | `label` | string | yes | — |  |
 | `tone` | `'ok'` or `'warn'` or `'floor'` | yes | — |  |
+
+### `WaiterCreate`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `who` | string | yes | — | Who is waiting for the GPU. |
+| `why` | string or null | no | — | What for. |
 
 ### `YesNoAnswer`
 

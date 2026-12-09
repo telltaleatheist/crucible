@@ -190,6 +190,8 @@ class Config:
     desktop_allowance_note: str = ""
     install_on_submit: bool = DEFAULT_INSTALL_ON_SUBMIT
     side_lane: bool = DEFAULT_SIDE_LANE
+    # `[gpu] check_s` (CRU-67): how often the GPU tracker looks at its marks' processes.
+    gpu_check_s: int = 30
     capability: CapabilityRecord | None = None
     routes: tuple[RouteRecord, ...] = ()
     upstreams: tuple[UpstreamRecord, ...] = ()
@@ -491,6 +493,13 @@ def _install_on_submit(table: dict[str, Any]) -> bool:
     if "install_on_submit" not in section:
         return DEFAULT_INSTALL_ON_SUBMIT
     return _require(table, "jobs", "install_on_submit", bool)
+
+
+def _gpu_check_s(table: dict[str, Any]) -> int:
+    value = table.get("gpu", {}).get("check_s", 30)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 3600:
+        raise ConfigError(f"config [gpu] check_s must be a whole number of seconds, 1 to 3600, not {value!r}")
+    return value
 
 
 def _optional_jobs_flag(table: dict[str, Any], key: str, default: bool) -> bool:
@@ -1286,6 +1295,7 @@ def load_config(
         enable_score=_optional_jobs_flag(table, "enable_score", DEFAULT_ENABLE_SCORE),
         install_on_submit=_install_on_submit(table),
         side_lane=_optional_jobs_flag(table, "side_lane", DEFAULT_SIDE_LANE),
+        gpu_check_s=_gpu_check_s(table),
         retention_days=_retention_days(table),
         desktop_allowance_bytes=_require(
             table, "accelerator", "desktop_allowance_bytes", int

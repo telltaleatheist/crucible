@@ -295,6 +295,7 @@ def activity_body(ctx: AppContext) -> dict[str, Any]:
         "slots": _slots_section(ctx),
         "budget": _budget_section(ctx),
         "updating": _updating_section(ctx),
+        "gpu_marks": ctx.gpu.picture()["marks"],
         "running": [_activity_row(store, job) for job in store.running_jobs()],
         "queued": [_activity_row(store, job) for job in queued],
     }

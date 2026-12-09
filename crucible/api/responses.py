@@ -485,6 +485,8 @@ class Activity(_Open):
     budget: dict[str, Any] | None = None
     # The deploy hold (POST /v1/server/updating): who took it, for which release, until when.
     updating: dict[str, Any] | None = None
+    # Who has marked the GPU in use (GET /v1/gpu has the whole picture).
+    gpu_marks: list[dict[str, Any]] | None = None
     running: list[ActivityJob]
     queued: list[ActivityJob]
     accelerator: dict[str, Any] | None = None

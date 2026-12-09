@@ -28,7 +28,7 @@ from ..platform.paths import (
 )
 from ..platform.runner import ProcessRunner, Runner
 from ..wsl import CRUCIBLE_DISTRO
-from . import installer, migration, move_policy, operator_stop, outcome, pairing_sync
+from . import gpuwatch, installer, migration, move_policy, operator_stop, outcome, pairing_sync
 from . import presence as presence_module
 from .catalog import CatalogPort, HttpCatalog
 from .context import HostContext
@@ -677,6 +677,11 @@ def run(argv: list[str] | None = None, *, headless: bool = True) -> int:
     host.claim()
     _open_door(context, host)
     _background(host.watch, "crucible-watch")
+    _background(
+        lambda: gpuwatch.watch(
+            host._stop, lambda: pairing_sync.engine_token(context), log.write),
+        "crucible-gpu-watch",
+    )
     publish_installation(home)
     _background(host.carry_guest_to_this_release, "crucible-guest-release")
     host.wait_until_quit()
