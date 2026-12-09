@@ -2123,7 +2123,7 @@ export interface RenderOptions {
     readonly role?: 'previous' | 'anchor';
   }>;
   /** The job's input files, by name (for `previous`). */
-  readonly inputs?: Readonly<Record<string, unknown>>;
+  readonly inputs?: Readonly<Record<string, JobInput>>;
   /** Drama 3 on a Mac: `mlx` or `audiocpp`; absent uses `[tts.drama3] serving_env`. */
   readonly engine?: 'mlx' | 'audiocpp';
   /** Drama 3 sampling for this job, over the machine's default and the voice's own. top_k caps
