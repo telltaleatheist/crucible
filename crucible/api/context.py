@@ -14,6 +14,7 @@ from ..backend import Backend
 from ..config import Config
 from ..connect import PairingRequests
 from ..errors import ApiError
+from ..gpumarks import GpuMarks
 from ..events import EventHub
 from ..inflight import InFlight
 from ..installonsubmit import InstallOnSubmit
@@ -56,6 +57,7 @@ class Services:
     tasks: TaskStore
     installs: InstallOnSubmit
     updating: UpdateHold
+    gpu: GpuMarks
 
     def publish(self, app: FastAPI) -> None:
         for one in fields(self):
@@ -122,6 +124,10 @@ class AppContext:
     @property
     def updating(self) -> UpdateHold:
         return self.app.state.updating
+
+    @property
+    def gpu(self) -> GpuMarks:
+        return self.app.state.gpu
 
     @property
     def peer(self) -> peer_module.PeerState:

@@ -214,6 +214,15 @@ def side_lane_fact(activity: Mapping[str, Any] | None) -> Fact | None:
                 else "On, when an RVC or transcription job fits beside the running one")
 
 
+def gpu_marks_fact(activity: Mapping[str, Any] | None) -> Fact | None:
+    """CRU-67: who has marked the GPU in use. Advisory, so it is only a line; None when no one has."""
+    marks = (activity or {}).get("gpu_marks")
+    if not marks:
+        return None
+    parts = [f"{m.get('who')}" + (f" ({m['why']})" if m.get("why") else "") for m in marks]
+    return Fact("Marked in use", ", ".join(parts))
+
+
 def job_progress(job: Mapping[str, Any]) -> Progress:
     progress = job.get("progress")
     fraction = max(0.0, min(1.0, float(progress))) if isinstance(progress, (int, float)) else None
@@ -689,7 +698,7 @@ def activity_view(activity: Any, tasks: Any, watch: Progress | None, queue: Any 
         loaded=resident_fact(read),
         session=session, tasks=task_lines(tasks),
         queue=queue_lines(queue, None if session is None else session.session_id, now),
-        card=tuple(fact for fact in (budget_fact(read), side_lane_fact(read)) if fact),
+        card=tuple(fact for fact in (budget_fact(read), side_lane_fact(read), gpu_marks_fact(read)) if fact),
     )
 
 

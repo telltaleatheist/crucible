@@ -12,6 +12,7 @@ from . import (
     card_cmd,
     common,
     doctor,
+    gpu_cmd,
     init,
     install,
     jobs_cmd,
@@ -73,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     api_cmd.add_parser(subparsers)
     measure_cmd.add_parser(subparsers)
     card_cmd.add_parser(subparsers)
+    gpu_cmd.add_parser(subparsers)
     pair.add_pair_parser(subparsers)
     return parser
 
