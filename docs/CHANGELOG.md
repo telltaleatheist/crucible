@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.29 — 2026-12-09
+
 - **Drama 3 renders with anchor+previous history by default, and fine-tunes pack toward 400 characters under a cap of 500 (CRU-63).** Owen, 2026-12-09, replacing decision #585: "overall better prosody. i think this is the right configuration for drama. anchor+history enabled, chunks about 300 - 500 chars each". The history default is still a setting (`[tts.drama3] history`), and a job can send `none` or `previous`. `crucible voices install-fused` writes `target_chars` 400 and `max_chars` 500 unless the export or a flag says otherwise. Each chunk's context is sized to cover the anchor, the previous take and the chunk.
 
 ## 3.11.27 — 2026-12-09
