@@ -21,7 +21,8 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
     assert (options.engine, options.history, options.context_length) == (
         "audiocpp", "anchor+previous", 4096)
     assert options.sampling == VOICE
-    assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096}
+    assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
+                                "overlay_bits": None}
     shown = options.to_dict()
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
@@ -42,7 +43,8 @@ def test_the_machine_setting_then_the_job_win() -> None:
     options = resolve(footprint, VOICE)
     assert (options.engine, options.width, options.history) == ("mlx", 4, "previous")
     assert options.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
-    assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192}
+    assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192,
+                                "overlay_bits": None}
     job = resolve(footprint, VOICE, engine="audiocpp", history="anchor+previous",
                   sampling={"top_k": 30}, context_length=12288, width=2)
     assert job.engine == "audiocpp" and job.launch()["max_num_seqs"] == 1
@@ -67,3 +69,15 @@ def test_the_settings_are_checked_and_drama3_only() -> None:
                                      "history_note": "n"})
     with pytest.raises(ValueError):
         resolve(None, VOICE, sampling={"seed": 1})
+
+
+def test_the_overlay_precision_is_a_setting_a_job_overrides() -> None:
+    footprint = tts_engine_record(DRAMA3, _block(
+        serving_env="mlx", serving_env_note="n", overlay_bits=8, overlay_bits_note="faster"))
+    assert resolve(footprint, VOICE).launch()["overlay_bits"] == 8
+    job = resolve(footprint, VOICE, overlay_bits=4)
+    assert job.launch()["overlay_bits"] == 4
+    assert job.to_dict()["overlay_bits"] == {"value": 4, "source": "job"}
+    assert resolve(footprint, VOICE, engine="audiocpp").launch()["overlay_bits"] is None
+    with pytest.raises(ConfigError, match="overlay_bits"):
+        tts_engine_record(DRAMA3, _block(overlay_bits=6, overlay_bits_note="n"))

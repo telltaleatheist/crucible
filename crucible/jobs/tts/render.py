@@ -171,6 +171,12 @@ class TtsParams(BaseModel):
         "`[tts.drama3] context_length` (else 4096). Each chunk's context is sized to what "
         "it needs above this floor; only memory limits it.",
     )
+    overlay_bits: Literal[4, 8] | None = Field(
+        default=None,
+        description="Drama 3 on mlx, a fused fine-tune: run its overlay re-quantized to 8 "
+        "or 4 bits instead of bf16 (faster; listen first). Null uses `[tts.drama3] "
+        "overlay_bits`, else bf16. A resident voice at another precision is reloaded.",
+    )
     min_lane_chunks: int | None = Field(
         default=None,
         ge=1,
@@ -337,7 +343,8 @@ def _require_width(
 
 
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
-    stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks")
+    stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
+                                "overlay_bits")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -363,7 +370,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             tts_engine_footprints(config.home).get(DRAMA3), voice,
             engine=params.engine, width=params.width,
             context_length=params.context_length, history=params.history,
-            min_lane_chunks=params.min_lane_chunks,
+            min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
         )

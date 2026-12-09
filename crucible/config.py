@@ -959,6 +959,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "sampling_note": str,
     "min_lane_chunks": int,
     "min_lane_chunks_note": str,
+    "overlay_bits": int,
+    "overlay_bits_note": str,
 }
 
 
@@ -1072,6 +1074,11 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                     "audiocpp_server or in-process on MLX"
                 )
         history, sampling = _drama3_render_levers(where, engine, block)
+        overlay_bits = _tts_engine_lever(where, block, "overlay_bits")
+        if overlay_bits is not None and (engine != DRAMA3 or overlay_bits not in (4, 8)):
+            raise ConfigError(
+                f"{where}: overlay_bits is Drama 3's MLX fine-tune overlay precision, 4 or 8 "
+                "(leave it out for bf16)")
         min_lane = _tts_engine_lever(where, block, "min_lane_chunks")
         if min_lane is not None and (engine != DRAMA3 or min_lane < 1):
             raise ConfigError(
@@ -1109,6 +1116,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 top_k=sampling.get("top_k"),
                 sampling_note=block.get("sampling_note"),
                 min_lane_chunks=min_lane,
+                overlay_bits=overlay_bits,
+                overlay_bits_note=block.get("overlay_bits_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
             )
         )

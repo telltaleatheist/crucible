@@ -41,6 +41,8 @@ LEVER_KEYS: tuple[str, ...] = (
     "sampling_note",
     "min_lane_chunks",
     "min_lane_chunks_note",
+    "overlay_bits",
+    "overlay_bits_note",
 )
 
 UNSET = "engine_footprint_unset"

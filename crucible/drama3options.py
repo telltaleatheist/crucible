@@ -41,6 +41,7 @@ class Drama3Options:
     sampling: dict[str, float]
     sources: dict[str, Any] = field(default_factory=dict)
     min_lane_chunks: int = 3
+    overlay_bits: int | None = None
 
     @property
     def serving_env(self) -> str | None:
@@ -51,7 +52,8 @@ class Drama3Options:
         differs is reloaded (the way a voice switch is)."""
         return {"serving_env": self.serving_env,
                 "max_num_seqs": self.width if self.engine == MLX else 1,
-                "context_length": self.context_length}
+                "context_length": self.context_length,
+                "overlay_bits": self.overlay_bits if self.engine == MLX else None}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -65,6 +67,8 @@ class Drama3Options:
             "history": {"value": self.history, "source": self.sources["history"]},
             "min_lane_chunks": {"value": self.min_lane_chunks,
                                 "source": self.sources["min_lane_chunks"]},
+            "overlay_bits": {"value": self.overlay_bits if self.engine == MLX else None,
+                             "source": self.sources["overlay_bits"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
                          for key, value in self.sampling.items()},
         }
@@ -73,7 +77,8 @@ class Drama3Options:
 def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | None = None,
             width: int | None = None, context_length: int | None = None,
             history: str | None = None, sampling: dict[str, Any] | None = None,
-            min_lane_chunks: int | None = None) -> Drama3Options:
+            min_lane_chunks: int | None = None,
+            overlay_bits: int | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
     sources: dict[str, Any] = {}
@@ -124,6 +129,12 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                            None if footprint is None
                            else getattr(footprint, "min_lane_chunks", None),
                            DEFAULT_MIN_LANE_CHUNKS))
+    chosen_bits = pick("overlay_bits", overlay_bits,
+                       None if footprint is None else getattr(footprint, "overlay_bits", None),
+                       None)
+    if chosen_bits is not None and int(chosen_bits) not in (4, 8):
+        raise ValueError(f"overlay_bits {chosen_bits!r} is 4 or 8 (leave it out for bf16)")
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
-                         sampling=merged, sources=sources, min_lane_chunks=chosen_lane)
+                         sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
+                         overlay_bits=None if chosen_bits is None else int(chosen_bits))
