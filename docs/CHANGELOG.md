@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.24 — 2026-12-08
+
 - **Drama 3 renders with history: each chunk is generated with its chapter's previous accepted take, text and audio (CRU-62, decision #585).**
   - **The job:** a tts chunk takes `chapter`, and a job takes `history`: `none`, `previous` or `anchor+previous`. Within a chapter the chunks render in order; history never crosses a chapter. `previous` resumes a chapter part-way: its last accepted take, as text plus an input file (an upload or a held artifact). The `done` event names the history used.
   - **The voice:** `[voice] history` is the default a job uses when it states none, and /v1/voices shows it with `target_chars`. `crucible voices install-fused` writes history `previous` (or `--history`), `--target-chars`, and `--max-chars` with `--max-chars-basis`. A re-install keeps the cap, the pace and the history the voice already states. A local manifest may now state `max_chars_basis` (measured or placeholder).

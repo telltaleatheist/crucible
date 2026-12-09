@@ -963,6 +963,8 @@ Every voice this build has a manifest for, and where it stands here.
 | `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. |
 | `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. |
 | `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. |
+| `history` | string | no | `'none'` | The render history a tts job uses when it states none (`[voice] history`): `none` renders every chunk alone; `previous` generates each chunk with its chapter's previous accepted take (text and audio); `anchor+previous` adds the chapter's first. Drama 3 only. |
+| `target_chars` | integer or null | no | — | The chunk length this voice packs toward, in characters (`[voice.pace] target_chars`); null states none. |
 
 ### `POST /v1/voices/updates`
 
@@ -1918,12 +1920,15 @@ Renders a batch of text chunks with a TTS voice, one FLAC per chunk. It loads th
 | `retake` | boolean | no | `False` | true renders through the guarded arm, which re-rolls a chunk whose pace falls outside `band`; it then needs `band` (`retake_without_band`). false renders bare. |
 | `band` | object or null | no | `null` | The pace band in characters per second: `pace_chars_per_sec`, `min_chars_per_sec`, `max_chars_per_sec`, all three, positive, min < pace < max (`band_malformed`). Never read off the voice: the caller states it. |
 | `width` | integer or null | no | `null` | How many chunks are in flight at once. Null sends none, and the engine renders at the width it was started at; on cuda-linux a width above the voice's serving width is refused `width_over_serving`. |
+| `history` | `'none'` or `'previous'` or `'anchor+previous'` or null | no | `null` | Render history (Drama 3): `previous` generates each chunk with its chapter's previous accepted take, text and audio; `anchor+previous` adds the chapter's first; `none` renders each chunk alone. Null uses the voice's own (`history` on GET /v1/voices). A voice of another engine refuses anything but none (`history_unsupported`). |
+| `previous` | array of HistorySeed or null | no | `null` | Resuming a chapter part-way: its last accepted take (and, for anchor+previous, its anchor), each as text plus an audio file among the job's inputs (an upload or a held artifact). Needs history on. |
 
-*Inputs:* None; the text is in `params.chunks`.
+*Inputs:* None, unless `params.previous` resumes a chapter's history: then each seed's audio, named by its `input`. The text is in `params.chunks`.
 
-*Returns:* `<index>.flac` per chunk that rendered: mono FLAC at the voice's own rate. A `chunk` event per row gives `seconds`, `chars`, `chars_per_sec`, `tokens`, `capped`, `take`, `guard` and `pause_cuts`. The `done` event gives `rendered` (a count), `failed` (a list of `{index, message}`), `take`, `sample_rate`, `sampling` (the full triple applied), `voice` (`id`, `identity`, `identity_basis`) and `width` (the width you sent, or null).
+*Returns:* `<index>.flac` per chunk that rendered: mono FLAC at the voice's own rate. A `chunk` event per row gives `seconds`, `chars`, `chars_per_sec`, `tokens`, `capped`, `take`, `guard` and `pause_cuts`. The `done` event gives `rendered` (a count), `failed` (a list of `{index, message}`), `take`, `sample_rate`, `sampling` (the full triple applied), `voice` (`id`, `identity`, `identity_basis`), `width` (the width you sent, or null) and `history` (the history it rendered with).
 
 - `take` has no default: it is a rung of the voice's retake ladder (`takes` on GET /v1/voices). Chunk indexes must be unique and text not blank.
+- `history` (Drama 3) renders each chapter's chunks in order, each one generated with the chapter's accepted takes so far (`previous`: the last; `anchor+previous`: the first and the last). Chunks carry `chapter`; history never crosses one. Null uses the voice's `history` (GET /v1/voices), and `target_chars` there is the length to pack toward. Resume a chapter with `previous`: its last accepted take as text plus an input file.
 - A chunk that fails is listed in `failed` and does not fail the job; re-submit only those indexes, at the next take if you like.
 - `retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, `max_chars_per_sec`, min < pace < max): `retake_without_band`, `band_malformed`.
 - `width` (chunks in flight) above the voice's serving width is refused `width_over_serving` on cuda-linux; left out, the engine runs at the width it was started with.
@@ -3773,6 +3778,8 @@ One row of `GET /v1/voices`: a voice and where it stands on this server.
 | `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. |
 | `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. |
 | `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. |
+| `history` | string | no | `'none'` | The render history a tts job uses when it states none (`[voice] history`): `none` renders every chunk alone; `previous` generates each chunk with its chapter's previous accepted take (text and audio); `anchor+previous` adds the chapter's first. Drama 3 only. |
+| `target_chars` | integer or null | no | — | The chunk length this voice packs toward, in characters (`[voice.pace] target_chars`); null states none. |
 
 ### `VoiceSourceLabel`
 
