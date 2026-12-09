@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 anchor+previous history renders faster: the chapter's anchor is reused, and a chapter fills the batch in lanes (CRU-65, CRU-66).**
+  - **Anchor reuse:** the anchor's codes are encoded once per file. On MLX, the prompt through the anchor turn is prefilled once per chapter and copied for each chunk: same rows, same order.
+  - **Lanes:** with a width above 1, each chapter renders its anchor first. The rest splits into contiguous lanes balanced by characters, and each lane renders in order with the anchor plus its own previous take; a lane's first chunk gets the anchor alone. `previous` history never splits a chapter.
+  - **Minimum lane length:** `[tts.drama3] min_lane_chunks`, default 3, overridable per job. Lanes of 4 are preferred where they still fill the width (Owen: "3-4 chunks is fine").
+  - **Report:** `done.lanes` gives the layout, and `render_options` gives `min_lane_chunks`.
+
 ## 3.11.29 — 2026-12-09
 
 - **Drama 3 renders with anchor+previous history by default, and fine-tunes pack toward 400 characters under a cap of 500 (CRU-63).** Owen, 2026-12-09, replacing decision #585: "overall better prosody. i think this is the right configuration for drama. anchor+history enabled, chunks about 300 - 500 chars each". The history default is still a setting (`[tts.drama3] history`), and a job can send `none` or `previous`. `crucible voices install-fused` writes `target_chars` 400 and `max_chars` 500 unless the export or a flag says otherwise. Each chunk's context is sized to cover the anchor, the previous take and the chunk.

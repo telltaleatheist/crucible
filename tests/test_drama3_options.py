@@ -26,6 +26,12 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
     assert shown["sampling"]["top_k"] == {"value": 30, "source": "voice"}
+    assert shown["min_lane_chunks"] == {"value": 3, "source": "default"}
+    lanes = resolve(tts_engine_record(DRAMA3, _block(min_lane_chunks=4,
+                                                     min_lane_chunks_note="n")), VOICE)
+    assert lanes.min_lane_chunks == 4
+    assert resolve(None, VOICE, min_lane_chunks=2).to_dict()["min_lane_chunks"] == {
+        "value": 2, "source": "job"}
 
 
 def test_the_machine_setting_then_the_job_win() -> None:

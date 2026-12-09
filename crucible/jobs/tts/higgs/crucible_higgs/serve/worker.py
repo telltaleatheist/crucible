@@ -2019,7 +2019,7 @@ class StreamServer:
 
     def generate_batch(self, items, language: str = 'en', retake=None,
                        band=None, width=None, history=None, previous=None,
-                       history_dir=None):
+                       history_dir=None, min_lane_chunks=None):
         """Generate a batch of sentences (read-ahead). Emits one 'batch_item' per
         item (keyed by its caller-supplied index `i`) then a 'batch_done'. A failure
         is reported per item so one bad sentence never sinks the batch.
@@ -2112,7 +2112,7 @@ class StreamServer:
                     pass
             try:
                 self.orph.set_history(history, chapters=chapters, seeds=previous or (),
-                                      directory=history_dir)
+                                      directory=history_dir, min_lane=min_lane_chunks)
             except Exception as e:      # a bad resume seed refuses the whole batch
                 self._refuse_batch(items, f'history: {e}')
                 return
@@ -2543,6 +2543,7 @@ class StreamServer:
                     history=request.get('history'),
                     previous=request.get('previous'),
                     history_dir=request.get('historyDir'),
+                    min_lane_chunks=request.get('minLaneChunks'),
                 )
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -

@@ -124,6 +124,9 @@ class EngineFootprint:
     top_p: float | None = None
     top_k: int | None = None
     sampling_note: str | None = None
+    # CRU-66: the shortest lane an anchor+previous chapter is split into.
+    min_lane_chunks: int | None = None
+    min_lane_chunks_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -140,6 +143,7 @@ class EngineFootprint:
             "serving_env", "serving_env_note",
             "history", "history_note",
             "temperature", "top_p", "top_k", "sampling_note",
+            "min_lane_chunks", "min_lane_chunks_note",
         ):
             value = getattr(self, key)
             if value is not None:

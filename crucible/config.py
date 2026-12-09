@@ -957,6 +957,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "top_p": object,
     "top_k": int,
     "sampling_note": str,
+    "min_lane_chunks": int,
+    "min_lane_chunks_note": str,
 }
 
 
@@ -1070,6 +1072,10 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                     "audiocpp_server or in-process on MLX"
                 )
         history, sampling = _drama3_render_levers(where, engine, block)
+        min_lane = _tts_engine_lever(where, block, "min_lane_chunks")
+        if min_lane is not None and (engine != DRAMA3 or min_lane < 1):
+            raise ConfigError(
+                f"{where}: min_lane_chunks is Drama 3's shortest history lane, at least 1")
         context_length = _tts_engine_lever(where, block, "context_length")
         if context_length is not None and context_length <= 0:
             raise ConfigError(
@@ -1102,6 +1108,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 top_p=sampling.get("top_p"),
                 top_k=sampling.get("top_k"),
                 sampling_note=block.get("sampling_note"),
+                min_lane_chunks=min_lane,
+                min_lane_chunks_note=block.get("min_lane_chunks_note"),
             )
         )
     return tuple(found)

@@ -165,6 +165,13 @@ class TtsParams(BaseModel):
         "`[tts.drama3] context_length` (else 4096). Each chunk's context is sized to what "
         "it needs above this floor; only memory limits it.",
     )
+    min_lane_chunks: int | None = Field(
+        default=None,
+        ge=1,
+        description="Drama 3 with anchor+previous: the shortest lane a chapter is split "
+        "into after its anchor. Null uses `[tts.drama3] min_lane_chunks` (default 3); "
+        "lanes of 4 are preferred where they still fill the width.",
+    )
     previous: list[HistorySeed] | None = Field(
         default=None,
         description="Resuming a chapter part-way: its last accepted take (and, for "
@@ -324,7 +331,7 @@ def _require_width(
 
 
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
-    stated = [name for name in ("engine", "sampling", "context_length")
+    stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -350,6 +357,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             tts_engine_footprints(config.home).get(DRAMA3), voice,
             engine=params.engine, width=params.width,
             context_length=params.context_length, history=params.history,
+            min_lane_chunks=params.min_lane_chunks,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
         )
@@ -473,6 +481,7 @@ def _batch_request(
     history: str = "none",
     seeds: list[dict[str, Any]] | None = None,
     history_dir: Path | None = None,
+    min_lane_chunks: int | None = None,
 ) -> dict[str, Any]:
     on = history != "none"
     return {
@@ -483,6 +492,8 @@ def _batch_request(
         **({} if width is None else {"width": width}),
         **({} if not on else {"history": history, "previous": list(seeds or ()),
                               "historyDir": str(history_dir)}),
+        **({} if not on or min_lane_chunks is None
+           else {"minLaneChunks": int(min_lane_chunks)}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
@@ -922,7 +933,8 @@ class TtsJobType:
         lanes = None
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
         request = _batch_request(
-            params, sampling, band, width, history, seeds, ctx.scratch / "history"
+            params, sampling, band, width, history, seeds, ctx.scratch / "history",
+            None if options is None else options.min_lane_chunks,
         )
         if history != "none":
             ctx.note(

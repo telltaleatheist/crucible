@@ -33,7 +33,13 @@ from ..higgs.v3_engine import HiggsV3Budget, HiggsV3Engine
 from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRequest, StopPolicy
 from . import served
-from .history import ANCHOR_PREVIOUS, ChapterHistory, chapter_runs, plan_lanes
+from .history import (
+    ANCHOR_PREVIOUS,
+    MIN_LANE_CHUNKS,
+    ChapterHistory,
+    chapter_runs,
+    plan_lanes,
+)
 
 ENGINE_ID = 'drama3'
 BACKEND_NAME = 'audiocpp'
@@ -360,7 +366,8 @@ class Drama3Engine(HiggsV3Engine):
         """The worker asks before it sends a batch with history (serve/worker.py)."""
         return getattr(self.server, 'SUPPORTS_HISTORY', False)
 
-    def set_history(self, mode, chapters=None, seeds=None, directory=None) -> None:
+    def set_history(self, mode, chapters=None, seeds=None, directory=None,
+                    min_lane=None) -> None:
         """The next `render_many`'s history: `mode` none | previous | anchor+previous,
         `chapters` {chunk index: chapter}, `seeds` [{chapter, text, path, role}] for a
         resumed chapter. None clears it (the worker does, after every batch)."""
@@ -371,6 +378,7 @@ class Drama3Engine(HiggsV3Engine):
         if directory is None:
             directory = tempfile.mkdtemp(prefix='drama3-history-')
         history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
+        history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
         for seed in seeds or ():
             import soundfile as sf
             seconds = sf.info(seed['path']).duration
@@ -442,7 +450,8 @@ class Drama3Engine(HiggsV3Engine):
         if history.mode == ANCHOR_PREVIOUS and workers > 1:
             # CRU-66: every chapter's anchor first, then each chapter's lanes side by side,
             # each lane in order with the anchor plus its own previous take.
-            layout = plan_lanes(rows, history.chapters, workers)
+            layout = plan_lanes(rows, history.chapters, workers,
+                                getattr(history, 'min_lane', MIN_LANE_CHUNKS))
             self.last_lane_layout = [
                 {'chapter': plan['chapter'], 'anchor': plan['anchor'], 'lanes': plan['lanes']}
                 for plan in layout]

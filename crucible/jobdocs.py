@@ -261,7 +261,9 @@ JOB_DOCS: dict[str, JobDoc] = {
             "characters (the width shared over the chapters by length); each lane renders "
             "in order with the anchor plus its own previous take, and a lane's first chunk "
             "gets the anchor alone. With as many chapters as the width, each chapter is one "
-            "lane. `previous` history never splits a chapter.",
+            "lane. No lane is shorter than `min_lane_chunks` (`[tts.drama3]`, default 3, "
+            "a job may override it; lanes of 4 are used where they still fill the width). "
+            "`previous` history never splits a chapter.",
             "A chunk that fails is listed in `failed` and does not fail the job; "
             "re-submit only those indexes, at the next take if you like.",
             "`retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, "

@@ -27,6 +27,8 @@ ENGINES = (AUDIOCPP, MLX)
 HISTORY_MODES = ("none", "previous", "anchor+previous")
 #: Drama 3's history when neither the job nor the machine says (Owen, 2026-12-09).
 DEFAULT_HISTORY = "anchor+previous"
+#: The shortest lane an anchor+previous chapter splits into (CRU-66; Owen: "3-4 chunks").
+DEFAULT_MIN_LANE_CHUNKS = 3
 SAMPLING_KEYS = ("temperature", "top_p", "top_k")
 
 
@@ -38,6 +40,7 @@ class Drama3Options:
     history: str
     sampling: dict[str, float]
     sources: dict[str, Any] = field(default_factory=dict)
+    min_lane_chunks: int = 3
 
     @property
     def serving_env(self) -> str | None:
@@ -60,6 +63,8 @@ class Drama3Options:
                                "source": self.sources["context_length"],
                                "note": "a floor; each chunk's context is sized to its need"},
             "history": {"value": self.history, "source": self.sources["history"]},
+            "min_lane_chunks": {"value": self.min_lane_chunks,
+                                "source": self.sources["min_lane_chunks"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
                          for key, value in self.sampling.items()},
         }
@@ -67,8 +72,8 @@ class Drama3Options:
 
 def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | None = None,
             width: int | None = None, context_length: int | None = None,
-            history: str | None = None, sampling: dict[str, Any] | None = None
-            ) -> Drama3Options:
+            history: str | None = None, sampling: dict[str, Any] | None = None,
+            min_lane_chunks: int | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
     sources: dict[str, Any] = {}
@@ -115,6 +120,10 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
     unknown = sorted(set(sampling or {}) - set(SAMPLING_KEYS))
     if unknown:
         raise ValueError(f"sampling takes {list(SAMPLING_KEYS)}; got {unknown}")
+    chosen_lane = int(pick("min_lane_chunks", min_lane_chunks,
+                           None if footprint is None
+                           else getattr(footprint, "min_lane_chunks", None),
+                           DEFAULT_MIN_LANE_CHUNKS))
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
-                         sampling=merged, sources=sources)
+                         sampling=merged, sources=sources, min_lane_chunks=chosen_lane)

@@ -134,15 +134,24 @@ def chapter_runs(rows, chapters: Dict[int, object]):
     return [(chapter, groups[chapter]) for chapter in order]
 
 
-def plan_lanes(rows, chapters: Dict[int, object], width: int):
+#: The shortest lane a chapter is split into (Owen, 2026-12-09: "stretch length of 3-4
+#: chunks is fine"); a lane of PREFERRED_LANE_CHUNKS is used where that still fills the width.
+MIN_LANE_CHUNKS = 3
+PREFERRED_LANE_CHUNKS = 4
+
+
+def plan_lanes(rows, chapters: Dict[int, object], width: int,
+               min_lane: int = MIN_LANE_CHUNKS):
     """CRU-66: lay a history batch out in lanes so `width` rows can run at once.
 
     Each chapter's first chunk is its ANCHOR and renders first, alone. The rest of the
     chapter splits into contiguous lanes, balanced by characters, cut only at chunk
     boundaries; every lane renders in order with the anchor plus its own previous take,
     and a lane's first chunk gets the anchor alone. Lanes are shared out over the chapters
-    in proportion to their characters, at least one each, never more than a chapter has
-    chunks; with as many chapters as the width, each chapter is one lane (no split).
+    in proportion to their characters, at least one each, and never so many that a lane
+    is shorter than `min_lane` chunks: floor(remaining / 4) lanes where that fills the
+    width, else floor(remaining / min_lane). With as many chapters as the width, each
+    chapter is one lane (no split).
 
     Returns [{'chapter', 'anchor': index, 'lanes': [[index, ...], ...]}] in chapter order.
     """
@@ -152,9 +161,21 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int):
         rest = chapter_rows[1:]
         plans.append({'chapter': chapter, 'anchor': int(chapter_rows[0][0]), 'rest': rest,
                       'chars': sum(len(text) for _, text in rest), 'count': 1 if rest else 0})
+    min_lane = max(1, int(min_lane))
+    preferred = max(min_lane, PREFERRED_LANE_CHUNKS)
+
+    def caps(per_lane):
+        return [max(1, len(plan['rest']) // per_lane) if plan['rest'] else 0
+                for plan in plans]
+
+    cap = caps(preferred)
+    if sum(cap) < int(width):
+        cap = caps(min_lane)
+    for plan, most in zip(plans, cap):
+        plan['cap'] = most
     spare = max(0, int(width) - sum(plan['count'] for plan in plans))
     while spare > 0:
-        best = max((plan for plan in plans if plan['count'] < len(plan['rest'])),
+        best = max((plan for plan in plans if plan['count'] < plan['cap']),
                    key=lambda plan: plan['chars'] / max(plan['count'], 1), default=None)
         if best is None:
             break
