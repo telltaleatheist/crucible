@@ -70,9 +70,11 @@ def _params(**kwargs) -> TtsParams:
         **kwargs})
 
 
-def test_the_job_takes_the_voices_history_unless_it_states_one() -> None:
+def test_history_is_off_unless_the_job_or_the_machine_turns_it_on() -> None:
+    # CRU-63: a voice's `history` no longer sets it; absent is none.
     voice = parse_voice(_voice_text(), Path("ft.toml"), "ft")
-    assert _require_history(voice, _params()) == "previous"
+    assert _require_history(voice, _params()) == "none"
+    assert _require_history(voice, _params(history="previous")) == "previous"
     assert _require_history(voice, _params(history="none")) == "none"
     assert _require_history(voice, _params(history="anchor+previous")) == "anchor+previous"
     plain = parse_voice(_voice_text(history=None), Path("ft.toml"), "ft")

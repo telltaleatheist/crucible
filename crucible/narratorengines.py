@@ -116,6 +116,14 @@ class EngineFootprint:
     context_length_note: str | None = None
     serving_env: str | None = None
     serving_env_note: str | None = None
+    # CRU-63, Drama 3's render defaults (each a machine setting a job may override):
+    # the render history, and sampling laid over the voice's own.
+    history: str | None = None
+    history_note: str | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
+    sampling_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -130,6 +138,8 @@ class EngineFootprint:
             "mem_fraction", "mem_fraction_note",
             "context_length", "context_length_note",
             "serving_env", "serving_env_note",
+            "history", "history_note",
+            "temperature", "top_p", "top_k", "sampling_note",
         ):
             value = getattr(self, key)
             if value is not None:
@@ -193,10 +203,10 @@ def declared_tts_footprints(backend_kind: str) -> tuple[EngineFootprint, ...]:
                 ),
                 max_num_seqs=DRAMA3_MAX_NUM_SEQS,
                 max_num_seqs_note=(
-                    "1: audiocpp_server serves one session at a time. It has no "
-                    "continuous batching, and its parallel slots need the model to "
-                    "advertise a capacity, which no audio.cpp model does (v0.9.7, "
-                    "CRU-54, 2026-12-08). Fixed: the config refuses any other number."
+                    "The MLX batch width (CRU-60/63): how many chunks render in one "
+                    "forward pass when a job runs on MLX. audio.cpp serves one chunk at a "
+                    "time whatever this says (no continuous batching in v0.9.7). 1 is the "
+                    "default; 4-8 measured 3.2-4.3x aggregate on owens-mac-studio."
                 ),
                 context_length=DRAMA3_CONTEXT_LENGTH,
                 context_length_note=(

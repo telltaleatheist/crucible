@@ -28,9 +28,7 @@ from .classnames import (
 from .errors import ConfigError
 from .narratorengines import (
     DRAMA3,
-    DRAMA3_MAX_NUM_SEQS,
     DRAMA3_MLX_MAX_NUM_SEQS,
-    DRAMA3_MLX_SERVING_ENV,
     ESTIMATE_BASES,
     NARRATOR_ENGINE_SAMPLING,
     SERVING_ENVS,
@@ -952,6 +950,13 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "context_length_note": str,
     "serving_env": str,
     "serving_env_note": str,
+    # CRU-63: Drama 3's render defaults.
+    "history": str,
+    "history_note": str,
+    "temperature": object,
+    "top_p": object,
+    "top_k": int,
+    "sampling_note": str,
 }
 
 
@@ -1050,20 +1055,13 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 )
             mem_fraction = float(mem_fraction)
         if engine == DRAMA3:
-            # CRU-60: `serving_env = "mlx"` runs Drama 3 in-process on MLX, batched, so
-            # only there may the width be more than one.
-            on_mlx = block.get("serving_env") == DRAMA3_MLX_SERVING_ENV
-            if not on_mlx and block["max_num_seqs"] != DRAMA3_MAX_NUM_SEQS:
+            # CRU-63: max_num_seqs is the MLX batch width (1 to 16), whichever engine is
+            # the default: a job may ask for MLX on a machine whose default is
+            # audio.cpp, which always serves one chunk at a time.
+            if not 1 <= block["max_num_seqs"] <= DRAMA3_MLX_MAX_NUM_SEQS:
                 raise ConfigError(
-                    f"{where}: max_num_seqs must be {DRAMA3_MAX_NUM_SEQS}, got "
-                    f"{block['max_num_seqs']}. audiocpp_server serves one session at a "
-                    "time; it has no batching to widen (serving_env = "
-                    f'"{DRAMA3_MLX_SERVING_ENV}" is the batched MLX backend)'
-                )
-            if on_mlx and not 1 <= block["max_num_seqs"] <= DRAMA3_MLX_MAX_NUM_SEQS:
-                raise ConfigError(
-                    f"{where}: max_num_seqs must be 1 to {DRAMA3_MLX_MAX_NUM_SEQS} on "
-                    f"the MLX backend, got {block['max_num_seqs']}"
+                    f"{where}: max_num_seqs is Drama 3's MLX batch width, 1 to "
+                    f"{DRAMA3_MLX_MAX_NUM_SEQS}; got {block['max_num_seqs']}"
                 )
             if block.get("mem_fraction") is not None:
                 raise ConfigError(
@@ -1071,6 +1069,7 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                     "configures sglang-omni, and Drama 3 on the Mac runs in "
                     "audiocpp_server or in-process on MLX"
                 )
+        history, sampling = _drama3_render_levers(where, engine, block)
         context_length = _tts_engine_lever(where, block, "context_length")
         if context_length is not None and context_length <= 0:
             raise ConfigError(
@@ -1097,9 +1096,53 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 context_length_note=block.get("context_length_note"),
                 serving_env=serving_env,
                 serving_env_note=block.get("serving_env_note"),
+                history=history,
+                history_note=block.get("history_note"),
+                temperature=sampling.get("temperature"),
+                top_p=sampling.get("top_p"),
+                top_k=sampling.get("top_k"),
+                sampling_note=block.get("sampling_note"),
             )
         )
     return tuple(found)
+
+
+DRAMA3_HISTORY_MODES = ("none", "previous", "anchor+previous")
+
+
+def _drama3_render_levers(
+    where: str, engine: str, block: dict[str, Any]
+) -> tuple[str | None, dict[str, Any]]:
+    """`[tts.drama3]` history and sampling defaults (CRU-63): Drama 3 only, each with its
+    note (`history_note`; `sampling_note` for temperature, top_p and top_k together)."""
+    sampling_keys = ("temperature", "top_p", "top_k")
+    stated = [key for key in ("history", *sampling_keys) if block.get(key) is not None]
+    if stated and engine != DRAMA3:
+        raise ConfigError(f"{where}: {stated} are Drama 3 render settings, not {engine}'s")
+    history = _tts_engine_lever(where, block, "history")
+    if history is not None and history not in DRAMA3_HISTORY_MODES:
+        raise ConfigError(
+            f"{where}: history {history!r} is not one of {list(DRAMA3_HISTORY_MODES)}")
+    sampling = {key: block[key] for key in sampling_keys if block.get(key) is not None}
+    note = block.get("sampling_note")
+    if sampling and (note is None or note.strip() == ""):
+        raise ConfigError(
+            f"{where}: {sorted(sampling)} carry no sampling_note; a default sampling "
+            "changes every Drama 3 render, so say where the numbers came from")
+    if not sampling and note is not None:
+        raise ConfigError(f"{where}: states sampling_note and no sampling")
+    for key, low, high in (("temperature", 0.0, 2.0), ("top_p", 0.0, 1.0)):
+        if key in sampling:
+            value = sampling[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not (
+                    low < value <= high):
+                raise ConfigError(f"{where}: {key} {value!r} is not in ({low}, {high}]")
+            sampling[key] = float(value)
+    if "top_k" in sampling and sampling["top_k"] < 1:
+        raise ConfigError(
+            f"{where}: top_k {sampling['top_k']} is below 1; 4097 is every main-token "
+            "candidate (uncapped)")
+    return history, sampling
 
 
 

@@ -216,7 +216,7 @@ def test_a_reinstall_keeps_the_cap_and_a_stated_target_replaces_the_old_band(
         monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     voice, _, directory = _reinstall(monkeypatch, tmp_path, max_chars=1000,
                                      max_chars_basis="placeholder")
-    assert voice.history == "previous" and (directory / "overlay.safetensors").is_file()
+    assert voice.history is None and (directory / "overlay.safetensors").is_file()
     assert voice.spec("mlx-darwin").max_chars == 1000
     # an earlier install (or a hand edit) left a band; the next install keeps it...
     path = tmp_path / "home" / "voices" / "ds.toml"

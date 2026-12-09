@@ -279,6 +279,8 @@ def live_document(
 
 ENGINE_LEVERS: tuple[str, ...] = (
     "memory_bytes_estimate", "max_num_seqs", "mem_fraction", "context_length",
+    # CRU-63: Drama 3's engine choice (`serving_env`: "mlx", or unset for audio.cpp).
+    "serving_env",
 )
 
 

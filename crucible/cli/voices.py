@@ -611,10 +611,6 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     voices_fused.add_argument("export", help="the export directory (voice.json + overlay)")
     voices_fused.add_argument("--id", required=True, help="the voice id to install it as")
     voices_fused.add_argument(
-        "--history", choices=("none", "previous", "anchor+previous"), default=None,
-        help="the voice's render history (default: voice.json's `history`, else previous, "
-        "decision #585)")
-    voices_fused.add_argument(
         "--target-chars", type=int, default=None,
         help="the chunk length the voice packs toward (default: voice.json's `target_chars`)")
     voices_fused.add_argument(
@@ -656,7 +652,7 @@ def cmd_voices_install_fused(args: argparse.Namespace) -> int:
     try:
         done = drama3fused.install(
             config, backend.kind, export, args.id,
-            history=args.history, target_chars=args.target_chars,
+            target_chars=args.target_chars,
             max_chars=args.max_chars, max_chars_basis=args.max_chars_basis,
         )
     except (drama3fused.FusedInstallError, VoiceError, jobenv.EnvError) as exc:

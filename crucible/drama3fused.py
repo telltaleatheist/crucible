@@ -53,9 +53,6 @@ BUILTIN_PROMPT = {
 #: The measured base (28.5 GiB, `crucible measure`, 2026-12-08) plus the overlay's dense
 #: tensors growing from Q8_0 to F16 (+1.2 GB, 130 tensors), plus margin. Declared.
 FUSED_ESTIMATE_BYTES = 34_000_000_000
-#: A fused fine-tune renders with its chapter's previous take fed back unless told
-#: otherwise (decision #585, CRU-62).
-DEFAULT_FUSED_HISTORY = "previous"
 
 WORKER_ROOT = Path(__file__).resolve().parent / "jobs" / "tts" / "higgs"
 
@@ -197,7 +194,6 @@ def install(
     *,
     say: Callable[[str], None] = print,
     run: Callable[..., Any] = subprocess.run,
-    history: str | None = None,
     target_chars: int | None = None,
     max_chars: int | None = None,
     max_chars_basis: str | None = None,
@@ -269,16 +265,15 @@ def install(
     }
     if test:
         voice[TEST_KEY] = True
-    # CRU-62: how the voice renders and packs. A flag beats voice.json, which beats what an
-    # earlier install of this voice id states (a re-install must not drop a cap or a pace
-    # somebody set since), which beats the default. History defaults to previous for a
-    # Drama 3 fine-tune (Owen's decision #585).
+    # CRU-62/63: how the voice packs. A flag beats voice.json, which beats what an earlier
+    # install of this voice id states (a re-install must not drop a cap or a pace somebody
+    # set since). Render history is a job option now (CRU-63), never the voice's.
     before = _installed_voice(voice_id)
     before_arm = (before.get("backends") or {}).get("mlx-darwin") or {}
-    voice["history"] = (history or document.get("history") or before.get("history")
-                        or DEFAULT_FUSED_HISTORY)
     if before.get("pace_guard"):
         voice["pace_guard"] = before["pace_guard"]
+    if before.get("pause_cap_s"):
+        voice["pause_cap_s"] = before["pause_cap_s"]
     carried = False
     if not voice["pace"] and isinstance(before.get("pace"), dict):
         voice["pace"] = dict(before["pace"])

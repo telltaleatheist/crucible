@@ -1982,9 +1982,9 @@ export interface VoiceInfo {
   readonly referenceSecondsCap: number | null;
   /** The inline control tokens this arm allows (`[]` allows none), or null when unstated. */
   readonly allowedControls: readonly string[] | null;
-  /** The render history a tts job uses when it states none (Drama 3): `none`, `previous`
-   * or `anchor+previous`. */
-  readonly history: string;
+  /** The render histories a tts job may ask this voice for (`params.history`): Drama 3
+   * voices take `none`, `previous` and `anchor+previous`; others only `none`. */
+  readonly historyModes: readonly string[];
   /** The chunk length this voice packs toward, in characters, or null. */
   readonly targetChars: number | null;
 }
@@ -2078,6 +2078,9 @@ export interface RenderChunk {
   /** The client's number for this chunk, and the name of its artifact (`<index>.flac`). */
   readonly index: number;
   readonly text: string;
+  /** The chapter (any group id). Render history resets at each chapter, and a chapter's chunks
+   * render in index order (Drama 3). */
+  readonly chapter?: number | string;
 }
 
 /** What {@link CrucibleClient.render} takes; nothing has a default. */
@@ -2108,6 +2111,30 @@ export interface RenderOptions {
    * started at.
    */
   readonly width?: number;
+  /** Drama 3 render history: `none`, `previous` or `anchor+previous`; absent uses the machine's
+   * `[tts.drama3] history` (default none). */
+  readonly history?: 'none' | 'previous' | 'anchor+previous';
+  /** Resuming a chapter part-way: its last accepted take (and anchor) as text plus a file named
+   * among `inputs`. */
+  readonly previous?: ReadonlyArray<{
+    readonly chapter?: number | string;
+    readonly text: string;
+    readonly input: string;
+    readonly role?: 'previous' | 'anchor';
+  }>;
+  /** The job's input files, by name (for `previous`). */
+  readonly inputs?: Readonly<Record<string, unknown>>;
+  /** Drama 3 on a Mac: `mlx` or `audiocpp`; absent uses `[tts.drama3] serving_env`. */
+  readonly engine?: 'mlx' | 'audiocpp';
+  /** Drama 3 sampling for this job, over the machine's default and the voice's own. top_k caps
+   * the main token on mlx (heads take min(top_k, 30)) and both on audiocpp; 4097 is uncapped. */
+  readonly sampling?: {
+    readonly temperature?: number;
+    readonly top_p?: number;
+    readonly top_k?: number;
+  };
+  /** Drama 3: the context floor in frames for this job; chunks get what they need above it. */
+  readonly contextLength?: number;
   /** Aborts the submit itself, not a job that was already queued. */
   readonly signal?: AbortSignal;
 }

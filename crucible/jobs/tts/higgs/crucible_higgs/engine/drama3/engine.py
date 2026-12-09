@@ -170,13 +170,25 @@ class Drama3Config:
         rung laid over a partial dict must not leave a lever to the server's choice."""
         return self.applied_sampling()
 
+    def want_frames(self, text: str) -> int:
+        """The frames a chunk may generate: twice the slowest-band duration plus 6 s."""
+        expected = len(text) / float(self.min_chars_per_sec)
+        return int(math.ceil((2.0 * expected + 6.0) * served.FRAMES_PER_SECOND))
+
+    def context_needed(self, text: str, history: tuple = (0, 0)) -> int:
+        """The context one chunk needs (CRU-63): the reference, the history's audio frames
+        and text, the chunk's text, the frames it may generate, and a margin."""
+        history_frames, history_chars = history
+        return (reference_frames(self.voice) + int(history_frames) + int(history_chars)
+                + len(text) + self.want_frames(text) + Drama3Defaults.CONTEXT_MARGIN_FRAMES)
+
     def cap_frames(self, text: str, history: tuple = (0, 0)) -> int:
         """`max_tokens` for one chunk: twice the slowest-band duration plus 6 s, inside
         what the context leaves after the reference and any render history (CRU-62:
         `history` is the (audio frames, text characters) the earlier takes add). Refused
         by name when the context leaves less than 1.2x the expected speech."""
         expected = len(text) / float(self.min_chars_per_sec)
-        want = int(math.ceil((2.0 * expected + 6.0) * served.FRAMES_PER_SECOND))
+        want = self.want_frames(text)
         history_frames, history_chars = history
         room = (int(self.context_tokens) - reference_frames(self.voice)
                 - int(history_frames) - int(history_chars)
@@ -315,13 +327,18 @@ class Drama3Engine(HiggsV3Engine):
                 'Drama3Engine.render_audio(): the chunk has no text once its markers are '
                 f'stripped ({(text or "").strip()!r}).')
         history = getattr(self, '_history', None)
-        chapter =history.chapter_of(index) if history is not None else None
+        chapter = history.chapter_of(index) if history is not None else None
         takes = history.takes_for(chapter) if history is not None else []
-        if takes:
-            cap = self.config.cap_frames(
-                clean, history.frames_for(chapter, served.FRAMES_PER_SECOND))
-        else:
-            cap = self._budget.cap_frames(clean)
+        used = (history.frames_for(chapter, served.FRAMES_PER_SECOND) if takes else (0, 0))
+        # CRU-63: the context is sized to the chunk, never a refusal. The configured
+        # context is a floor: MLX has no fixed context, and an audio.cpp server that was
+        # started smaller is restarted larger (served.ensure_context) before this request.
+        # Memory is the only limit (the Mac's free-memory guard).
+        needed = self.config.context_needed(clean, used)
+        grow = getattr(self.server, 'ensure_context', None)
+        if callable(grow):
+            self.config.context_tokens = max(int(self.config.context_tokens), int(grow(needed)))
+        cap = self.config.cap_frames(clean, used)
         request = SpeechRequest(
             text=clean, voice=self.voice_ref, max_new_tokens=cap,
             seed=self._request_seed(seed, index, take),

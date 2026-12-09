@@ -32,6 +32,13 @@ LEVER_KEYS: tuple[str, ...] = (
     "context_length_note",
     "serving_env",
     "serving_env_note",
+    # CRU-63: Drama 3's render defaults.
+    "history",
+    "history_note",
+    "temperature",
+    "top_p",
+    "top_k",
+    "sampling_note",
 )
 
 UNSET = "engine_footprint_unset"

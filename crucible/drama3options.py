@@ -1,0 +1,116 @@
+"""Drama 3's render options for one tts job, and where each came from (CRU-63).
+
+Owen, 2026-12-09: every Drama 3 render setting is a machine default anyone can change
+through Crucible (`PUT /v1/settings/tts/drama3`), and a job may override each one. Nothing
+falls back to a voice's manifest for history, and nothing is a hand edit.
+
+  engine    job `engine` > `[tts.drama3] serving_env` ("mlx"; unset is audio.cpp) > audiocpp
+  width     job `width` > `max_num_seqs` > 1. audio.cpp always renders 1 at a time.
+  context   job `context_length` > `context_length` > 4096, as a FLOOR: the worker sizes
+            each chunk's context to what it needs and only memory limits it.
+  history   job `history` > `history` > none
+  sampling  per key, job `sampling` > `temperature`/`top_p`/`top_k` > the voice's own
+
+The `done` event reports each value with its source: job, setting, voice or default.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .narratorengines import DRAMA3_CONTEXT_LENGTH, DRAMA3_MLX_SERVING_ENV
+
+AUDIOCPP = "audiocpp"
+MLX = DRAMA3_MLX_SERVING_ENV
+ENGINES = (AUDIOCPP, MLX)
+HISTORY_MODES = ("none", "previous", "anchor+previous")
+SAMPLING_KEYS = ("temperature", "top_p", "top_k")
+
+
+@dataclass(frozen=True)
+class Drama3Options:
+    engine: str
+    width: int
+    context_length: int
+    history: str
+    sampling: dict[str, float]
+    sources: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def serving_env(self) -> str | None:
+        return MLX if self.engine == MLX else None
+
+    def launch(self) -> dict[str, Any]:
+        """What the narrator process is started with: a resident voice whose launch
+        differs is reloaded (the way a voice switch is)."""
+        return {"serving_env": self.serving_env,
+                "max_num_seqs": self.width if self.engine == MLX else 1,
+                "context_length": self.context_length}
+
+    def to_dict(self) -> dict[str, Any]:
+        """The `done` event's `render_options`: each value and where it came from."""
+        return {
+            "engine": {"value": self.engine, "source": self.sources["engine"]},
+            "width": {"value": self.width if self.engine == MLX else 1,
+                      "source": self.sources["width"] if self.engine == MLX else "engine"},
+            "context_length": {"value": self.context_length,
+                               "source": self.sources["context_length"],
+                               "note": "a floor; each chunk's context is sized to its need"},
+            "history": {"value": self.history, "source": self.sources["history"]},
+            "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
+                         for key, value in self.sampling.items()},
+        }
+
+
+def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | None = None,
+            width: int | None = None, context_length: int | None = None,
+            history: str | None = None, sampling: dict[str, Any] | None = None
+            ) -> Drama3Options:
+    """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
+    the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
+    sources: dict[str, Any] = {}
+
+    def pick(name, job, setting, default):
+        if job is not None:
+            sources[name] = "job"
+            return job
+        if setting is not None:
+            sources[name] = "setting"
+            return setting
+        sources[name] = "default"
+        return default
+
+    setting_engine = None
+    if footprint is not None:
+        setting_engine = MLX if footprint.serving_env == MLX else AUDIOCPP
+        if footprint.serving_env is None:
+            setting_engine = None
+    chosen_engine = pick("engine", engine, setting_engine, AUDIOCPP)
+    if chosen_engine not in ENGINES:
+        raise ValueError(f"engine {chosen_engine!r} is not one of {list(ENGINES)}")
+    chosen_width = int(pick("width", width,
+                            None if footprint is None else footprint.max_num_seqs, 1))
+    chosen_context = int(pick("context_length", context_length,
+                              None if footprint is None else footprint.context_length,
+                              DRAMA3_CONTEXT_LENGTH))
+    chosen_history = pick("history", history,
+                          None if footprint is None else footprint.history, "none")
+    if chosen_history not in HISTORY_MODES:
+        raise ValueError(f"history {chosen_history!r} is not one of {list(HISTORY_MODES)}")
+    merged: dict[str, float] = {}
+    sources["sampling"] = {}
+    for key in SAMPLING_KEYS:
+        job_value = (sampling or {}).get(key)
+        setting_value = None if footprint is None else getattr(footprint, key, None)
+        if job_value is not None:
+            merged[key], sources["sampling"][key] = job_value, "job"
+        elif setting_value is not None:
+            merged[key], sources["sampling"][key] = setting_value, "setting"
+        elif voice_sampling.get(key) is not None:
+            merged[key], sources["sampling"][key] = voice_sampling[key], "voice"
+    unknown = sorted(set(sampling or {}) - set(SAMPLING_KEYS))
+    if unknown:
+        raise ValueError(f"sampling takes {list(SAMPLING_KEYS)}; got {unknown}")
+    return Drama3Options(engine=chosen_engine, width=chosen_width,
+                         context_length=chosen_context, history=chosen_history,
+                         sampling=merged, sources=sources)

@@ -13,6 +13,7 @@ from ...errors import ApiError
 from ...narratorengines import (
     DOCUMENT_READERS,
     DRAMA3,
+    DRAMA3_MLX_SERVING_ENV,
     HIGGS_V3,
     NARRATOR_ENGINE_EDGES,
     engine_unavailable,
@@ -158,7 +159,7 @@ VOICE_ROW_FIELDS: dict[str, Any] = {
     "update_checked_at": None, "update_error": None,
     "sampling": None, "edge_fade_ms": None, "edges": None, "chunk_gap": None,
     "reference_seconds_cap": None, "allowed_controls": None,
-    "history": "none", "target_chars": None,
+    "history_modes": ["none"], "target_chars": None,
 }
 
 
@@ -285,7 +286,10 @@ def _served_voice_row(
         needs_reference=manifest.kind == "zeroshot",
         pace=manifest.pace.to_dict(),
         chunk_gap=None if manifest.chunk_gap is None else manifest.chunk_gap.to_dict(),
-        history=manifest.history or "none",
+        history_modes=(
+            ["none", "previous", "anchor+previous"]
+            if manifest.narrator_engine == DRAMA3 else ["none"]
+        ),
         target_chars=manifest.pace.target_chars,
         **ref_state(config.home, manifest),
         **on_backend,
@@ -317,7 +321,7 @@ def voice_rows(
 
 
 def require_loadable(
-    config: Config, backend: Any, voice_id: str
+    config: Config, backend: Any, voice_id: str, drama3_engine: str | None = None
 ) -> tuple[VoiceManifest, VoiceBackendSpec, Any]:
     backend_kind = backend.kind
     manifest = known_voice(voice_id)
@@ -364,7 +368,12 @@ def require_loadable(
         host_total_bytes=backend.gpu.vram_bytes,
         host_name=backend.gpu.name,
     )
-    env_spec = jobenv.tts_env(manifest.narrator_engine, backend_kind)
+    env_spec = (
+        jobenv.tts_env(manifest.narrator_engine, backend_kind,
+                       DRAMA3_MLX_SERVING_ENV if drama3_engine == "mlx" else None)
+        if manifest.narrator_engine == DRAMA3 and drama3_engine is not None
+        else jobenv.tts_env(manifest.narrator_engine, backend_kind)
+    )
     try:
         python = jobenv.require_env(config.home, env_spec, backend_kind)
     except jobenv.EnvError as exc:
@@ -448,22 +457,16 @@ def _serving_width(manifest: VoiceManifest, serving_width: int | None) -> int | 
     return min(serving_width, manifest.serving.max_num_seqs)
 
 
-#: CRU-62: a voice that renders with history holds one or two earlier takes (text and
-#: ~30 s of audio each) in its prompt, so its server starts with at least this context
-#: (finetuning's carry-over runs on the Mac used 6144).
-DRAMA3_HISTORY_CONTEXT = 6144
 
+def drama3_launch(home: Path, launch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What a Drama 3 narrator is started with (CRU-63): a job's resolved options
+    (drama3options.Drama3Options.launch), else this machine's `[tts.drama3]` defaults."""
+    if launch is not None:
+        return dict(launch)
+    from ...config import tts_engine_footprints
+    from ...drama3options import resolve
 
-def _drama3_context_length(manifest: VoiceManifest | None = None) -> int | None:
-    """`[tts.drama3] context_length` on this box, or None (the worker's own 4096); at
-    least DRAMA3_HISTORY_CONTEXT for a voice whose `history` is on."""
-    from ...voicecatalog import machine_footprint_of
-
-    footprint = machine_footprint_of(DRAMA3)
-    stated = None if footprint is None else footprint.context_length
-    if manifest is not None and (manifest.history or "none") != "none":
-        return max(stated or 0, DRAMA3_HISTORY_CONTEXT)
-    return stated
+    return resolve(tts_engine_footprints(home).get(DRAMA3), {}).launch()
 
 
 def _build_narrator(
@@ -475,6 +478,7 @@ def _build_narrator(
     log_path: Path,
     reference: VoiceReference | None,
     serving_width: int | None,
+    launch: dict[str, Any] | None = None,
 ) -> NarratorEngine:
     voices = (
         write_document(home, manifest, spec, weights_dir, reference)
@@ -482,17 +486,21 @@ def _build_narrator(
         else None
     )
     serving = manifest.serving
-    drama3_mlx = _drama3_mlx(home) if manifest.narrator_engine == DRAMA3 else None
+    launch = drama3_launch(home, launch) if manifest.narrator_engine == DRAMA3 else None
+    drama3_mlx = _drama3_mlx(home, launch) if launch is not None else None
     return engines.build_voice_engine(
         manifest.narrator_engine,
         python,
         log_path,
-        serving_stack=jobenv.tts_env(manifest.narrator_engine, spec.backend).serving_stack,
+        serving_stack=(
+            None if manifest.narrator_engine == DRAMA3
+            else jobenv.tts_env(manifest.narrator_engine, spec.backend).serving_stack
+        ),
         max_num_seqs=_serving_width(manifest, serving_width),
         mem_fraction=None if serving is None else serving.mem_fraction,
         context_length=(
-            _drama3_context_length(manifest)
-            if manifest.narrator_engine == DRAMA3
+            launch["context_length"]
+            if launch is not None
             else None if serving is None else serving.context_length
         ),
         stall_guard=None if serving is None else serving.stall_guard_env,
@@ -516,15 +524,14 @@ def _build_narrator(
     )
 
 
-def _drama3_mlx(home: Path) -> "engines.Drama3Mlx | None":
-    """Drama 3's MLX backend when `[tts.drama3] serving_env = "mlx"` on this box (CRU-60):
-    its pulled weights, and `max_num_seqs` as the batch width. None is audio.cpp."""
+def _drama3_mlx(home: Path, launch: dict[str, Any]) -> "engines.Drama3Mlx | None":
+    """Drama 3's MLX backend when the launch says so (a job's `engine`, else `[tts.drama3]
+    serving_env = "mlx"`; CRU-60/63): its pulled weights, and the launch's width. None is
+    audio.cpp."""
     from ... import drama3mlx
-    from ...config import load_config, tts_engine_footprints
-    from ...narratorengines import DRAMA3_MLX_SERVING_ENV
+    from ...config import load_config
 
-    footprint = tts_engine_footprints(home).get(DRAMA3)
-    if footprint is None or footprint.serving_env != DRAMA3_MLX_SERVING_ENV:
+    if launch.get("serving_env") != DRAMA3_MLX_SERVING_ENV:
         return None
     directory = drama3mlx.installed_dir(load_config(home))
     if directory is None:
@@ -533,7 +540,7 @@ def _drama3_mlx(home: Path) -> "engines.Drama3Mlx | None":
             f"but its weights ({drama3mlx.HF_REPO}) are not pulled here. Run "
             f"`{drama3mlx.INSTALL_COMMAND}`"
         )
-    return engines.Drama3Mlx(model_dir=directory, width=int(footprint.max_num_seqs))
+    return engines.Drama3Mlx(model_dir=directory, width=int(launch["max_num_seqs"]))
 
 
 def confirm_voice_loaded(
@@ -581,6 +588,7 @@ def occupy_voice(
     on_progress: Callable[[str], None] | None = None,
     cancelled: Callable[[], bool],
     serving_width: int | None = None,
+    launch: dict[str, Any] | None = None,
 ) -> ResidentVoice:
     say = say_to(on_progress)
 
@@ -595,6 +603,7 @@ def occupy_voice(
             log_path,
             reference,
             serving_width,
+            launch,
         )
         port = find_free_port()
         say(
@@ -624,7 +633,11 @@ def occupy_voice(
             log_path=log_path,
             loaded_at=utcnow(),
             reference=None if reference is None else reference.to_report(),
-            levers=started_levers(manifest, spec),
+            levers={
+                **started_levers(manifest, spec),
+                **(drama3_launch(residency.home, launch)
+                   if manifest.narrator_engine == DRAMA3 else {}),
+            },
         )
         return Occupant(resident, engine=engine)
 

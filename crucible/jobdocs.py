@@ -217,7 +217,10 @@ JOB_DOCS: dict[str, JobDoc] = {
         "`rendered` (a count), `failed` (a list of `{index, message}`), `take`, "
         "`sample_rate`, `sampling` (the full triple applied), `voice` (`id`, "
         "`identity`, `identity_basis`), `width` (the width you sent, or null) and "
-        "`history` (the history it rendered with).",
+        "`history` (the history it rendered with). A Drama 3 job's `done` also gives "
+        "`render_options`: `engine`, `width`, `context_length`, `history` and each "
+        "`sampling` key as `{value, source}`, the source being `job`, `setting`, `voice` "
+        "or `default`.",
         example={
             "type": "tts",
             "model": "deathstalker",
@@ -237,9 +240,21 @@ JOB_DOCS: dict[str, JobDoc] = {
             "`history` (Drama 3) renders each chapter's chunks in order, each one "
             "generated with the chapter's accepted takes so far (`previous`: the last; "
             "`anchor+previous`: the first and the last). Chunks carry `chapter`; history "
-            "never crosses one. Null uses the voice's `history` (GET /v1/voices), and "
-            "`target_chars` there is the length to pack toward. Resume a chapter with "
+            "never crosses one. Null uses `[tts.drama3] history` (PUT /v1/settings/tts/"
+            "drama3), default none; GET /v1/voices lists the `history_modes` a voice takes "
+            "and `target_chars`, the length to pack toward. Resume a chapter with "
             "`previous`: its last accepted take as text plus an input file.",
+            "Drama 3 render options, each a machine default in `[tts.drama3]` (PUT "
+            "/v1/settings/tts/drama3, with a note) that a job may override: `engine` "
+            "(`mlx` | `audiocpp`; setting `serving_env`, unset is audiocpp), `width` (the "
+            "MLX batch; setting `max_num_seqs`; audiocpp renders one at a time), "
+            "`context_length` (a floor; each chunk's context is sized to what it needs and "
+            "only memory limits it), `history` and `sampling` (`temperature`, `top_p`, "
+            "`top_k`, over the voice's own). A resident voice started on another engine, "
+            "width or context floor is reloaded first. top_k is not the same on the two "
+            "engines: on mlx it caps the main token and the codebook heads take "
+            "min(top_k, 30); on audiocpp one top_k caps both. 4097 is every main-token "
+            "candidate. Other engines refuse these options (`option_unsupported`).",
             "A chunk that fails is listed in `failed` and does not fail the job; "
             "re-submit only those indexes, at the next take if you like.",
             "`retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, "

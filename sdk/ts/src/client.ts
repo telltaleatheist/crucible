@@ -1890,8 +1890,15 @@ export class CrucibleClient {
           ...(given.retake === undefined ? {} : { retake: given.retake }),
           ...(given.band === undefined ? {} : { band: given.band }),
           ...(given.width === undefined ? {} : { width: given.width }),
+          ...(given.history === undefined ? {} : { history: given.history }),
+          ...(given.previous === undefined ? {} : { previous: given.previous }),
+          ...(given.engine === undefined ? {} : { engine: given.engine }),
+          ...(given.sampling === undefined ? {} : { sampling: given.sampling }),
+          ...(given.contextLength === undefined
+            ? {}
+            : { context_length: given.contextLength }),
         },
-        inputs: {},
+        inputs: given.inputs ?? {},
         ...(given.hold === undefined ? {} : { hold: requireBool(given.hold, 'hold') }),
       },
       submission,
@@ -4610,7 +4617,7 @@ function readVoiceInfo(entry: Json, where: string): VoiceInfo {
     chunkGap: readVoiceChunkGap(entry, where),
     referenceSecondsCap: optNum(entry, 'reference_seconds_cap', where),
     allowedControls: optStrArray(entry, 'allowed_controls', where),
-    history: optStr(entry, 'history', where) ?? 'none',
+    historyModes: optStrArray(entry, 'history_modes', where) ?? ['none'],
     targetChars: optNum(entry, 'target_chars', where),
   };
 }
@@ -6029,7 +6036,9 @@ function refuseUnsafeMemberName(name: string): void {
   }
 }
 
-function readRenderChunks(chunks: unknown): Array<{ index: number; text: string }> {
+function readRenderChunks(
+  chunks: unknown,
+): Array<{ index: number; text: string; chapter?: number | string }> {
   if (chunks === undefined || chunks === null) {
     throw new CrucibleConfigError('chunks', 'is required and was not given');
   }
@@ -6067,7 +6076,11 @@ function readRenderChunks(chunks: unknown): Array<{ index: number; text: string 
           'error that would end the batch',
       );
     }
-    return { index, text };
+    const chapter = chunk.chapter;
+    if (chapter !== undefined && typeof chapter !== 'number' && typeof chapter !== 'string') {
+      throw new CrucibleConfigError(`chunks[${at}].chapter`, 'must be a number or a string');
+    }
+    return chapter === undefined ? { index, text } : { index, text, chapter };
   });
 }
 

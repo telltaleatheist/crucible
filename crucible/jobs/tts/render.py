@@ -16,6 +16,7 @@ from ...errors import ApiError, JobCancelled, JobError
 from ...jobtypes import TTS_JOB
 from ...narratorvoices import take_sampling
 from ...residency import Residency, describe_resident
+from ...narratorengines import DRAMA3
 from ...voices import HISTORY_ENGINES, VoiceManifest
 from ..base import Job, JobContext, JobTypeStatus, ModelDescriptor
 from ..template import as_job_error, card_guard, parse_params, require_model, run_model
@@ -65,6 +66,14 @@ class TtsChunk(BaseModel):
                 "generate with a whole-request error, which would end the batch"
             )
         return value
+
+
+class DramaSampling(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    temperature: float | None = Field(default=None, gt=0, le=2)
+    top_p: float | None = Field(default=None, gt=0, le=1)
+    top_k: int | None = Field(default=None, ge=1)
 
 
 class HistorySeed(BaseModel):
@@ -132,9 +141,29 @@ class TtsParams(BaseModel):
         default=None,
         description="Render history (Drama 3): `previous` generates each chunk with its "
         "chapter's previous accepted take, text and audio; `anchor+previous` adds the "
-        "chapter's first; `none` renders each chunk alone. Null uses the voice's own "
-        "(`history` on GET /v1/voices). A voice of another engine refuses anything but "
-        "none (`history_unsupported`).",
+        "chapter's first; `none` renders each chunk alone. Null uses `[tts.drama3] "
+        "history` (default none). A voice of another engine refuses anything but none "
+        "(`history_unsupported`).",
+    )
+    engine: Literal["mlx", "audiocpp"] | None = Field(
+        default=None,
+        description="Drama 3 on a Mac: render on `mlx` (batched, in-process) or `audiocpp`. "
+        "Null uses `[tts.drama3] serving_env` (GET /v1/settings). A resident voice on the "
+        "other engine is reloaded first, as a voice switch is.",
+    )
+    sampling: DramaSampling | None = Field(
+        default=None,
+        description="Drama 3: `temperature`, `top_p`, `top_k` for this job, each over "
+        "`[tts.drama3]`'s default, over the voice's own. top_k means different things per "
+        "engine: on mlx it caps the main token and the codebook heads take min(top_k, 30); "
+        "on audiocpp one top_k caps both. 4097 is every main-token candidate (uncapped).",
+    )
+    context_length: int | None = Field(
+        default=None,
+        ge=256,
+        description="Drama 3: the context floor for this job, in frames. Null uses "
+        "`[tts.drama3] context_length` (else 4096). Each chunk's context is sized to what "
+        "it needs above this floor; only memory limits it.",
     )
     previous: list[HistorySeed] | None = Field(
         default=None,
@@ -294,10 +323,52 @@ def _require_width(
     return params.width
 
 
+def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
+    stated = [name for name in ("engine", "sampling", "context_length")
+              if getattr(params, name) is not None]
+    if stated and manifest.narrator_engine != DRAMA3:
+        raise ApiError(
+            400,
+            "option_unsupported",
+            f"{stated} are Drama 3 render options, and {manifest.id!r} is a "
+            f"{manifest.narrator_engine} voice",
+            {"options": stated, "narrator_engine": manifest.narrator_engine},
+        )
+
+
+def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
+                    spec: Any, params: TtsParams) -> Any:
+    """The job's Drama 3 options over the machine's `[tts.drama3]` (CRU-63), or None."""
+    if manifest.narrator_engine != DRAMA3:
+        return None
+    from ...config import tts_engine_footprints
+    from ...drama3options import resolve
+
+    voice = {} if spec is None else manifest.applied_sampling(backend_kind, params.take)
+    try:
+        return resolve(
+            tts_engine_footprints(config.home).get(DRAMA3), voice,
+            engine=params.engine, width=params.width,
+            context_length=params.context_length, history=params.history,
+            sampling=None if params.sampling is None
+            else params.sampling.model_dump(exclude_none=True),
+        )
+    except ValueError as exc:
+        raise ApiError(400, "option_malformed", str(exc), {}) from None
+
+
 def _require_renderable(
     config: Config, backend: Any, voice_id: str, params: TtsParams, resident: bool
-) -> tuple[VoiceManifest, Any, Any, dict[str, float] | None, int | None]:
-    manifest, spec, interpreter = require_loadable(config, backend, voice_id)
+) -> tuple[VoiceManifest, Any, Any, dict[str, float] | None, int | None, Any]:
+    first = known_voice(voice_id)
+    _drama3_only(first, params)
+    engine_choice = (
+        _drama3_options(config, backend.kind, first, None, params).engine
+        if first.narrator_engine == DRAMA3 else None
+    )
+    manifest, spec, interpreter = require_loadable(
+        config, backend, voice_id, drama3_engine=engine_choice)
+    options = _drama3_options(config, backend.kind, manifest, spec, params)
 
     if manifest.kind == "zeroshot" and not resident:
         raise ApiError(
@@ -314,13 +385,18 @@ def _require_renderable(
 
     return (
         manifest, spec, interpreter,
-        _require_band(params), _require_width(manifest, spec, params),
+        _require_band(params),
+        None if options is not None else _require_width(manifest, spec, params),
+        options,
     )
 
 
-def _require_history(manifest: VoiceManifest, params: TtsParams) -> str:
-    """The job's render history: what it states, else the voice's own, else none."""
-    history = params.history or manifest.history or "none"
+def _require_history(
+    manifest: VoiceManifest, params: TtsParams, options: Any = None
+) -> str:
+    """The job's render history: a Drama 3 job's resolved option (job > setting > none),
+    else what the job states, else none. A voice's manifest no longer sets it (CRU-63)."""
+    history = options.history if options is not None else (params.history or "none")
     if history != "none" and manifest.narrator_engine not in HISTORY_ENGINES:
         raise ApiError(
             400,
@@ -335,7 +411,7 @@ def _require_history(manifest: VoiceManifest, params: TtsParams) -> str:
             400,
             "history_malformed",
             "`previous` resumes a chapter's history, and this job renders with none "
-            f"(history {params.history!r}, the voice's {manifest.history!r})",
+            f"(history {params.history!r} and no setting turns it on)",
             {"history": history},
         )
     return history
@@ -698,7 +774,7 @@ class TtsJobType:
 
     def requirements(
         self, voice_id: str, params: TtsParams, resident: bool
-    ) -> tuple[str, VoiceManifest, Any, Any, dict[str, float] | None, int | None]:
+    ) -> tuple[str, VoiceManifest, Any, Any, dict[str, float] | None, int | None, Any]:
         ffmpeg = hosttools.require_ffmpeg(JOB_TYPE, FFMPEG_WHY)
         return (
             ffmpeg,
@@ -722,15 +798,15 @@ class TtsJobType:
         checked = parse_params(TtsParams, params, self.name)
         self._residency.refuse_if_claimed("a tts render")
         resident = self._residency.is_resident(KIND_TTS, model)
-        _, manifest, spec, _, _, _ = self.requirements(model, checked, resident)
-        _require_history(manifest, checked)
+        _, manifest, spec, _, _, _, options = self.requirements(model, checked, resident)
+        _require_history(manifest, checked, options)
         if not resident:
             self._guard(manifest, spec)
 
     def run(self, job: Job, ctx: JobContext) -> None:
         params = TtsParams.model_validate(job.params)
         voice_id = run_model(job.model, self.name, "a voice")
-        ffmpeg, manifest, spec, (python, installed), band, width = as_job_error(
+        ffmpeg, manifest, spec, (python, installed), band, width, options = as_job_error(
             self.requirements,
             voice_id,
             params,
@@ -738,7 +814,9 @@ class TtsJobType:
         )
 
         with self._residency.claimed(f"tts job {job.id}", may_mutate=True):
-            engine = self._make_resident(ctx, manifest, spec, installed.path, python)
+            engine = self._make_resident(
+                ctx, manifest, spec, installed.path, python,
+                None if options is None else options.launch())
             resident = self._residency.resident_voice
             if resident is None:
                 raise JobError(
@@ -749,7 +827,7 @@ class TtsJobType:
             try:
                 self._render(
                     ctx, params, engine, resident.sample_rate, ffmpeg,
-                    manifest, spec, band, width,
+                    manifest, spec, band, width, options,
                 )
             except EngineWouldNotStop as exc:
                 ctx.note(str(exc))
@@ -766,7 +844,18 @@ class TtsJobType:
         spec: Any,
         weights_dir: Path,
         python: Path,
+        launch: dict[str, Any] | None = None,
     ) -> NarratorEngine:
+        if launch is not None and self._residency.is_resident(KIND_TTS, manifest.id):
+            # CRU-63: a resident Drama 3 voice started on another engine, width or context
+            # floor is reloaded for this job, the way a voice switch is.
+            resident = self._residency.resident_voice
+            levers = (resident.levers or {}) if resident is not None else {}
+            differs = {k: (levers.get(k), v) for k, v in launch.items() if levers.get(k) != v}
+            if differs:
+                ctx.warming(f"reloading {manifest.id} for this job's Drama 3 options "
+                            + ", ".join(f"{k} {a!r} -> {b!r}" for k, (a, b) in differs.items()))
+                self._residency.unload(manifest.id)
         if self._residency.is_resident(KIND_TTS, manifest.id):
             engine = self._residency.voice_engine
             if engine is None:
@@ -792,6 +881,7 @@ class TtsJobType:
                 on_progress=ctx.warming,
                 cancelled=lambda: ctx.cancelled,
                 serving_width=plan.width,
+                launch=launch,
             )
         except EngineError as exc:
             raise JobError("engine_failed", str(exc)) from None
@@ -814,10 +904,16 @@ class TtsJobType:
         spec: Any,
         band: dict[str, float] | None,
         width: int | None,
+        options: Any = None,
     ) -> None:
         sampling = take_sampling(manifest, params.take)
+        if options is not None and options.sampling:
+            # The job's (or the machine's) sampling, over the voice's own at this take.
+            wire = {"temperature": "temperature", "top_p": "topP", "top_k": "topK"}
+            sampling = {wire[k]: (int(v) if k == "top_k" else float(v))
+                        for k, v in options.sampling.items()}
         _require_item_take(engine, params.take, sampling)
-        history = as_job_error(_require_history, manifest, params)
+        history = as_job_error(_require_history, manifest, params, options)
         seeds = (
             _history_seeds(ffmpeg, params, ctx.inputs(), ctx.scratch)
             if history != "none" and params.previous else []
@@ -866,7 +962,11 @@ class TtsJobType:
             failed=tally.failures,
             take=params.take,
             sample_rate=sample_rate,
-            sampling=manifest.applied_sampling(spec.backend, params.take),
+            sampling=(
+                {**manifest.applied_sampling(spec.backend, params.take), **options.sampling}
+                if options is not None
+                else manifest.applied_sampling(spec.backend, params.take)
+            ),
             voice={
                 "id": manifest.id,
                 "identity": spec.weights_identity,
@@ -874,6 +974,7 @@ class TtsJobType:
             },
             width=width,
             history=history,
+            **({} if options is None else {"render_options": options.to_dict()}),
         )
 
     def _one_row(

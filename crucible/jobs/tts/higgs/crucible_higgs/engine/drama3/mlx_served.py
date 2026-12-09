@@ -172,6 +172,11 @@ class MlxBatchedBackend:
 
     # ---- requests -----------------------------------------------------------------
 
+    def ensure_context(self, needed: int) -> int:
+        """MLX has no fixed context (CRU-63): the caches grow with the prompt, so any
+        chunk's need is met; memory is the limit."""
+        return int(needed)
+
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None):
         """One chunk, rendered as one row of the running batch. `text_chunk_size` is
         accepted for the audio.cpp surface; a row is always one generation.

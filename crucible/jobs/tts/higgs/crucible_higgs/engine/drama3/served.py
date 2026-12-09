@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import signal
 import subprocess
@@ -97,11 +98,11 @@ class Drama3ServerDown(served_common.HiggsServerDown):
     failing every remaining chunk one at a time."""
 
 
-def session_options(cache_dir: Optional[str] = None) -> dict:
+def session_options(cache_dir: Optional[str] = None, context: Optional[int] = None) -> dict:
     """SESSION_DEFAULTS, the persistent cache roots when Crucible named one, and then
     DRAMA3_SESSION_OPTIONS over the top."""
     options = dict(SESSION_DEFAULTS)
-    options['fish_drama3.context_length'] = context_length()
+    options['fish_drama3.context_length'] = int(context or context_length())
     if cache_dir:
         # Encoded reference VQ codes survive a restart: a book's reference is encoded once.
         options['fish_drama3.reference_cache_dir'] = cache_dir
@@ -139,7 +140,8 @@ def threads() -> int:
     return value
 
 
-def server_config(model_path: str, port: int, *, cache_dir: Optional[str] = None) -> dict:
+def server_config(model_path: str, port: int, *, cache_dir: Optional[str] = None,
+                  context: Optional[int] = None) -> dict:
     """The JSON audiocpp_server is started with: one model, loaded at start, no web UI."""
     return {
         'host': HOST,
@@ -154,7 +156,7 @@ def server_config(model_path: str, port: int, *, cache_dir: Optional[str] = None
             'path': model_path,
             'task': 'tts',
             'mode': 'offline',
-            'session_options': session_options(cache_dir),
+            'session_options': session_options(cache_dir, context),
         }],
     }
 
@@ -247,6 +249,9 @@ class AudiocppServedBackend:
         self._proc: Optional[subprocess.Popen] = None
         self._log_handle = None
         self._config_path: Optional[str] = None
+        #: The context the server runs with (CRU-63): `[tts.drama3] context_length` is the
+        #: floor; `ensure_context` restarts the server larger when a chunk needs more.
+        self.context = context_length()
 
     @property
     def spec(self) -> BackendSpec:
@@ -259,7 +264,8 @@ class AudiocppServedBackend:
             return
         if self.cache_dir:
             os.makedirs(self.cache_dir, exist_ok=True)
-        config = server_config(self.model_path, self.port, cache_dir=self.cache_dir)
+        config = server_config(self.model_path, self.port, cache_dir=self.cache_dir,
+                               context=self.context)
         log_dir = os.path.dirname(os.path.abspath(self.server_log))
         self._config_path = os.path.join(log_dir, 'drama3-audiocpp-server.json')
         with open(self._config_path, 'w', encoding='utf-8') as handle:
@@ -315,6 +321,25 @@ class AudiocppServedBackend:
             if self._log_handle is not None:
                 self._log_handle.close()
                 self._log_handle = None
+
+    def ensure_context(self, needed: int) -> int:
+        """The context the server runs with, restarted larger first when `needed` is more
+        (CRU-63). The new size is the need rounded up to 1024 frames with a quarter more
+        headroom, so a chapter's next chunks do not each restart it. Memory is the limit:
+        a long context costs KV only in the full-attention layers."""
+        if int(needed) <= int(self.context):
+            return int(self.context)
+        grown = int(math.ceil(int(needed) * 1.25 / 1024.0)) * 1024
+        log(f'[DRAMA3] a chunk needs a {needed}-frame context and the server runs '
+            f'{self.context}; restarting it at {grown}', flush=True)
+        self.stop()
+        self.context = grown
+        self.start()
+        if not self.wait_ready(READY_TIMEOUT_SECONDS):
+            raise Drama3ServerError(
+                f'audiocpp_server did not come back at context {grown} within '
+                f'{READY_TIMEOUT_SECONDS:.0f}s; its log is {self.server_log}')
+        return grown
 
     def speak(self, request: SpeechRequest, *, text_chunk_size: int, previous_takes=None):
         body = build_request_body(request, text_chunk_size, previous_takes)

@@ -7,6 +7,18 @@ notes.
 
 ## Unreleased
 
+- **Every Drama 3 render setting is now a machine default you can change through Crucible, and a tts job can override each one (CRU-63).** Owen: "if they arent activated, it just renders without either".
+  - **Machine defaults:** set in `[tts.drama3]`, changed with `PUT /v1/settings/tts/drama3`, each with a note.
+    - `serving_env`: the engine. `"mlx"`, or unset for audio.cpp.
+    - `max_num_seqs`: the MLX batch width, 1 to 16, whichever engine is the default.
+    - `context_length`: a floor.
+    - `history`: none by default.
+    - `temperature`, `top_p`, `top_k`, with a `sampling_note`.
+  - **Job overrides:** `params.engine` (`mlx` | `audiocpp`), `params.width`, `params.context_length`, `params.history` and `params.sampling`. `done.render_options` reports each value and its source: job, setting, voice or default. A resident voice started on another engine, width or context floor is reloaded first.
+  - **History is off unless a job or the machine turns it on.** A voice's manifest no longer sets it, `install-fused` stops writing it, and /v1/voices lists the `history_modes` a voice takes.
+  - **Context is sized per chunk.** The context covers the history's audio and text, the chunk and its frame cap. audio.cpp restarts its server larger only when a chunk needs more than it runs; MLX has no fixed context. Only memory limits it, so a 1,483-character chunk or anchor history no longer needs a config edit.
+  - **top_k differs by engine.** On mlx it caps the main token, and the codebook heads take min(top_k, 30). On audiocpp one top_k caps both. 4097 is every main-token candidate.
+
 ## 3.11.26 — 2026-12-08
 
 - **Drama 3 no longer trims long interior pauses unless its voice asks (CRU-63).** The 1.5 s interior-pause cap is a Higgs protection, and Owen's ruling is that none run on Drama 3 until tests show they help. A Drama 3 voice turns it back on with `[voice] pause_cap_s = <seconds>`. Higgs keeps `NARRATOR_MAX_INTERIOR_PAUSE_S` (1.5 s) as before.

@@ -296,12 +296,13 @@ class VoiceInfo(_Open):
         default=None,
         description="The inline control tokens (`<|group:name|>`) this arm allows; `[]` allows none.",
     )
-    history: str = Field(
-        default="none",
-        description="The render history a tts job uses when it states none (`[voice] history`): "
+    history_modes: list[str] = Field(
+        default_factory=lambda: ["none"],
+        description="The render histories a tts job may ask this voice for (`params.history`): "
         "`none` renders every chunk alone; `previous` generates each chunk with its chapter's "
         "previous accepted take (text and audio); `anchor+previous` adds the chapter's first. "
-        "Drama 3 only.",
+        "Drama 3 voices take all three; a job that states none renders with `[tts.drama3] "
+        "history`, default none.",
     )
     target_chars: int | None = Field(
         default=None,

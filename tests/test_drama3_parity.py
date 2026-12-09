@@ -29,8 +29,10 @@ def test_the_mac_declares_a_drama3_table_and_the_pc_does_not() -> None:
 def test_the_table_refuses_what_audiocpp_cannot_do() -> None:
     block = next(e for e in declared_tts_footprints("mlx-darwin") if e.engine == DRAMA3).to_dict()
     assert tts_engine_record(DRAMA3, block).engine == DRAMA3
-    with pytest.raises(ConfigError, match="max_num_seqs must be 1"):
-        tts_engine_record(DRAMA3, {**block, "max_num_seqs": 4})
+    # CRU-63: max_num_seqs is the MLX batch width, 1 to 16, whichever engine is default.
+    assert tts_engine_record(DRAMA3, {**block, "max_num_seqs": 4}).max_num_seqs == 4
+    with pytest.raises(ConfigError, match="MLX batch width"):
+        tts_engine_record(DRAMA3, {**block, "max_num_seqs": 17})
     with pytest.raises(ConfigError, match="not a Drama 3 lever"):
         tts_engine_record(
             DRAMA3, {**block, "mem_fraction": 0.5, "mem_fraction_note": "n"})
