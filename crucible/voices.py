@@ -60,6 +60,23 @@ MAX_CHARS_BASES = frozenset({"measured", "placeholder"})
 # once broke every app's model list (finetuning HIGGS_FIELD_NOTES 6.3, 2026-10-25).
 TEST_KEY = "test"
 
+# `[voice] history` (CRU-62, decision #585): the render history a tts job uses when it
+# states none. none renders every chunk alone; previous feeds the chapter's previous
+# accepted take back as text and audio; anchor+previous adds the chapter's first. Only
+# Drama 3 renders with history.
+HISTORY_KEY = "history"
+HISTORY_MODES = ("none", "previous", "anchor+previous")
+HISTORY_ENGINES = frozenset({DRAMA3})
+
+# `[voice] pace_guard` (CRU-62, Owen 2026-12-08: "these are totally different engines").
+# `retake` (the default, as before) lets the shared retake ladder re-roll a chunk whose
+# pace leaves the band and render take-ladder rungs at their own sampling. `log` turns
+# both off for a Drama 3 voice: one take per chunk at the voice's own sampling (the
+# take's seed lane still applies), and the pace is only logged. finetuning decides which
+# a Drama 3 voice uses; nothing defaults to `log` yet.
+PACE_GUARD_KEY = "pace_guard"
+PACE_GUARD_MODES = ("retake", "log")
+
 PINS_FILE = "pins.toml"
 RESERVED_VOICE_IDS = frozenset({"pins"})
 
@@ -117,6 +134,7 @@ _BACKEND_OPTIONAL: dict[str, type] = {
     "estimate_note": str,
     "sampling_reason": str,
     "max_chars": int,
+    "max_chars_basis": str,
     "clips": object,
     "files": list,
     **ARM_FACT_KEYS,
@@ -367,6 +385,10 @@ class VoiceManifest:
     weights_of: str | None = None
     chunk_gap: ChunkGap | None = None
     test: bool = False
+    #: `[voice] history` (CRU-62); None states none, which renders as "none".
+    history: str | None = None
+    #: `[voice] pace_guard` (CRU-62); None states none, which is `retake`.
+    pace_guard: str | None = None
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -430,6 +452,8 @@ class VoiceManifest:
             "inherited_from": self.inherited_from,
             "chunk_gap": None if self.chunk_gap is None else self.chunk_gap.to_dict(),
             "test": self.test,
+            "history": self.history,
+            "pace_guard": self.pace_guard,
         }
 
 
@@ -1013,6 +1037,8 @@ def parse_document(
         weights_of=weights_of,
         chunk_gap=chunk_gap,
         test=bool(voice.get(TEST_KEY, False)),
+        history=voice.get(HISTORY_KEY),
+        pace_guard=voice.get(PACE_GUARD_KEY),
     )
 
 
@@ -1057,8 +1083,33 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
         if key not in ("pace", "serving", "backends", "takes", "weights_of", CHUNK_GAP)
     }
     check_table(
-        f"{path.name} [voice]", scalars, _VOICE_REQUIRED, {TEST_KEY: bool}, error=VoiceError
+        f"{path.name} [voice]", scalars, _VOICE_REQUIRED,
+        {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str}, error=VoiceError
     )
+    guard = voice.get(PACE_GUARD_KEY)
+    if guard is not None:
+        if guard not in PACE_GUARD_MODES:
+            raise VoiceError(
+                f"{path.name}: voice.pace_guard {guard!r} is not one of "
+                f"{list(PACE_GUARD_MODES)}"
+            )
+        if guard == "log" and voice["narrator_engine"] != DRAMA3:
+            raise VoiceError(
+                f"{path.name}: voice.pace_guard 'log' is for a {DRAMA3} voice; a "
+                f"{voice['narrator_engine']} voice keeps its retake ladder"
+            )
+    history = voice.get(HISTORY_KEY)
+    if history is not None:
+        if history not in HISTORY_MODES:
+            raise VoiceError(
+                f"{path.name}: voice.history {history!r} is not one of {list(HISTORY_MODES)}"
+            )
+        if voice["narrator_engine"] not in HISTORY_ENGINES and history != "none":
+            raise VoiceError(
+                f"{path.name}: voice.history {history!r} on a "
+                f"{voice['narrator_engine']} voice; only {sorted(HISTORY_ENGINES)} "
+                "renders with history"
+            )
     _check_voice_id(path, voice["id"], expected_id)
     if voice["kind"] not in VOICE_KINDS:
         raise VoiceError(
@@ -1154,7 +1205,25 @@ def _check_backend(
         clips=_check_clips(where, block, voice["kind"]),
         facts=facts,
         weight_files=_check_files(where, block, voice["narrator_engine"], source),
+        max_chars_basis=_check_max_chars_basis(where, block, max_chars),
     )
+
+
+def _check_max_chars_basis(where: str, block: dict[str, Any], max_chars: int | None) -> str | None:
+    """A manifest's own `max_chars_basis` (measured | placeholder), so a local voice can
+    say how its cap was got, as a voice repo already does (CRU-62). Optional: absent is
+    None, as before."""
+    basis = block.get("max_chars_basis")
+    if basis is None:
+        return None
+    if max_chars is None:
+        raise VoiceError(
+            f"{where}: states max_chars_basis {basis!r} and no max_chars; the basis "
+            "says how a cap was got and there is no cap")
+    if basis not in MAX_CHARS_BASES:
+        raise VoiceError(
+            f"{where}: max_chars_basis {basis!r} is not one of {sorted(MAX_CHARS_BASES)}")
+    return basis
 
 
 def _check_files(
@@ -1264,6 +1333,10 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
         voice["weights_of"] = manifest.weights_of
     if manifest.test:
         voice[TEST_KEY] = True
+    if manifest.history is not None:
+        voice[HISTORY_KEY] = manifest.history
+    if manifest.pace_guard is not None:
+        voice[PACE_GUARD_KEY] = manifest.pace_guard
 
     pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:
@@ -1298,6 +1371,8 @@ def _backend_document(spec: VoiceBackendSpec) -> dict[str, Any]:
         block["estimate_note"] = spec.estimate_note
     if spec.max_chars is not None:
         block["max_chars"] = spec.max_chars
+        if spec.max_chars_basis is not None:
+            block["max_chars_basis"] = spec.max_chars_basis
     block["sampling"] = dict(spec.sampling)
     if spec.sampling_reason is not None:
         block["sampling_reason"] = spec.sampling_reason
@@ -1326,9 +1401,6 @@ def _not_carried(manifest: VoiceManifest) -> list[str]:
         not_carried.append(f"measured_from = {manifest.measured_from!r}")
     if manifest.inherited_from is not None:
         not_carried.append(f"inherited_from = {manifest.inherited_from!r}")
-    for kind, spec in manifest.backends.items():
-        if spec.max_chars_basis is not None:
-            not_carried.append(f"backends.{kind}.max_chars_basis = {spec.max_chars_basis!r}")
     return not_carried
 
 

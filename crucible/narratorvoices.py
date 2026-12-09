@@ -152,6 +152,8 @@ def voice_entry(
         entry["ggufFile"] = ggufs[0]
         if (weights_dir / FUSED_OVERLAY_NAME).is_file():
             entry["overlayDir"] = str(weights_dir)
+        if manifest.pace_guard is not None:
+            entry["paceGuard"] = manifest.pace_guard
     if clip is not None:
         entry["clips"] = [clip.to_dict()]
     if spec.max_chars is not None:

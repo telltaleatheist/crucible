@@ -209,13 +209,15 @@ JOB_DOCS: dict[str, JobDoc] = {
         model="A voice id (GET /v1/voices), e.g. `deathstalker`. For Higgs a voice is "
         "the merged checkpoint, so the voice id is the model.",
         params=TtsParams,
-        inputs="None; the text is in `params.chunks`.",
+        inputs="None, unless `params.previous` resumes a chapter's history: then each "
+        "seed's audio, named by its `input`. The text is in `params.chunks`.",
         returns="`<index>.flac` per chunk that rendered: mono FLAC at the voice's own "
         "rate. A `chunk` event per row gives `seconds`, `chars`, `chars_per_sec`, "
         "`tokens`, `capped`, `take`, `guard` and `pause_cuts`. The `done` event gives "
         "`rendered` (a count), `failed` (a list of `{index, message}`), `take`, "
         "`sample_rate`, `sampling` (the full triple applied), `voice` (`id`, "
-        "`identity`, `identity_basis`) and `width` (the width you sent, or null).",
+        "`identity`, `identity_basis`), `width` (the width you sent, or null) and "
+        "`history` (the history it rendered with).",
         example={
             "type": "tts",
             "model": "deathstalker",
@@ -232,6 +234,12 @@ JOB_DOCS: dict[str, JobDoc] = {
             "`take` has no default: it is a rung of the voice's retake ladder "
             "(`takes` on GET /v1/voices). Chunk indexes must be unique and text not "
             "blank.",
+            "`history` (Drama 3) renders each chapter's chunks in order, each one "
+            "generated with the chapter's accepted takes so far (`previous`: the last; "
+            "`anchor+previous`: the first and the last). Chunks carry `chapter`; history "
+            "never crosses one. Null uses the voice's `history` (GET /v1/voices), and "
+            "`target_chars` there is the length to pack toward. Resume a chapter with "
+            "`previous`: its last accepted take as text plus an input file.",
             "A chunk that fails is listed in `failed` and does not fail the job; "
             "re-submit only those indexes, at the next take if you like.",
             "`retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, "

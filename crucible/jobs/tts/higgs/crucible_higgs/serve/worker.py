@@ -790,6 +790,45 @@ def parse_width(value, engine):
     return value
 
 
+#: CRU-62: what `history` may say on a generate_batch (drama3/history.py MODES).
+HISTORY_MODES = ('none', 'previous', 'anchor+previous')
+
+
+def parse_history(value, previous, streaming, engine):
+    """`history` off the wire: None or 'none' renders every row alone (as before);
+    'previous' / 'anchor+previous' feed a chapter's accepted takes back into its next
+    chunk, which only an engine that says SUPPORTS_HISTORY can do. Returns the mode, or
+    None when there is no history to render with."""
+    if value is None or value == 'none':
+        if previous:
+            raise BatchRefused(
+                'history_malformed',
+                '`previous` (resume seeds) was sent with no history; it would be ignored.')
+        return None
+    if value not in HISTORY_MODES:
+        raise BatchRefused(
+            'history_malformed',
+            f'`history` is {value!r}; it is one of {list(HISTORY_MODES)}.')
+    if not getattr(engine, 'SUPPORTS_HISTORY', False):
+        raise BatchRefused(
+            'history_unsupported',
+            f"engine '{getattr(engine, 'ENGINE_ID', '?')}' cannot render with history "
+            f'({value}); only Drama 3 feeds earlier takes back.')
+    if streaming:
+        raise BatchRefused(
+            'history_with_stream',
+            'a streaming batch cannot carry history: a chunk with history waits for '
+            "its chapter's previous chunk to be accepted.")
+    if previous is not None and not isinstance(previous, list):
+        raise BatchRefused('history_malformed', '`previous` is a list of resume seeds.')
+    for seed in previous or ():
+        if not isinstance(seed, dict) or not seed.get('path') or not seed.get('text'):
+            raise BatchRefused(
+                'history_malformed',
+                f'a resume seed is {{chapter, text, path, role}}; got {seed!r}.')
+    return value
+
+
 #: The two contracts `finalize_audio` serves, named because the caller is the
 #: only thing that knows which one it is. See that function's docstring.
 FOR_STREAM = 'stream'
@@ -1962,7 +2001,8 @@ class StreamServer:
         send_response('batch_done', {'count': len(items)})
 
     def generate_batch(self, items, language: str = 'en', retake=None,
-                       band=None, width=None):
+                       band=None, width=None, history=None, previous=None,
+                       history_dir=None):
         """Generate a batch of sentences (read-ahead). Emits one 'batch_item' per
         item (keyed by its caller-supplied index `i`) then a 'batch_done'. A failure
         is reported per item so one bad sentence never sinks the batch.
@@ -2038,10 +2078,37 @@ class StreamServer:
                     'that must be judged without `stream`.')
             tracker = batch_tracker(retake, band, self.orph)
             width = parse_width(width, self.orph)
+            history = parse_history(history, previous, streaming, self.orph)
         except BatchRefused as refused:
             self._refuse_batch(items, str(refused))
             return
 
+        if history is not None:
+            # CRU-62: render history. The engine renders each chapter in order, each
+            # chunk with the chapter's accepted takes so far; it is told once, here,
+            # and cleared when the batch ends whatever happens.
+            chapters = {}
+            for it in items:
+                try:
+                    chapters[int(it.get('i'))] = it.get('chapter')
+                except (TypeError, ValueError):
+                    pass
+            try:
+                self.orph.set_history(history, chapters=chapters, seeds=previous or (),
+                                      directory=history_dir)
+            except Exception as e:      # a bad resume seed refuses the whole batch
+                self._refuse_batch(items, f'history: {e}')
+                return
+            try:
+                self._generate_batch_rows(items, language, tracker, width)
+            finally:
+                self.orph.set_history(None)
+            return
+        self._generate_batch_rows(items, language, tracker, width, streaming)
+
+    def _generate_batch_rows(self, items, language, tracker, width, streaming=False):
+        """generate_batch past its batch-level refusals (split out for CRU-62, so a
+        history batch can be wrapped in set_history / clear)."""
         if streaming:
             self._generate_batch_streaming(items, language)
             return
@@ -2453,6 +2520,9 @@ class StreamServer:
                     retake=request.get('retake'),
                     band=request.get('band'),
                     width=request.get('width'),
+                    history=request.get('history'),
+                    previous=request.get('previous'),
+                    history_dir=request.get('historyDir'),
                 )
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -

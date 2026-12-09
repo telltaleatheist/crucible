@@ -296,6 +296,18 @@ class VoiceInfo(_Open):
         default=None,
         description="The inline control tokens (`<|group:name|>`) this arm allows; `[]` allows none.",
     )
+    history: str = Field(
+        default="none",
+        description="The render history a tts job uses when it states none (`[voice] history`): "
+        "`none` renders every chunk alone; `previous` generates each chunk with its chapter's "
+        "previous accepted take (text and audio); `anchor+previous` adds the chapter's first. "
+        "Drama 3 only.",
+    )
+    target_chars: int | None = Field(
+        default=None,
+        description="The chunk length this voice packs toward, in characters "
+        "(`[voice.pace] target_chars`); null states none.",
+    )
 
 
 class ActivityServer(_Open):

@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 renders with history: each chunk is generated with its chapter's previous accepted take, text and audio (CRU-62, decision #585).**
+  - **The job:** a tts chunk takes `chapter`, and a job takes `history`: `none`, `previous` or `anchor+previous`. Within a chapter the chunks render in order; history never crosses a chapter. `previous` resumes a chapter part-way: its last accepted take, as text plus an input file (an upload or a held artifact). The `done` event names the history used.
+  - **The voice:** `[voice] history` is the default a job uses when it states none, and /v1/voices shows it with `target_chars`. `crucible voices install-fused` writes history `previous` (or `--history`), `--target-chars`, and `--max-chars` with `--max-chars-basis`. A re-install keeps the cap, the pace and the history the voice already states. A local manifest may now state `max_chars_basis` (measured or placeholder).
+  - **audio.cpp:** earlier takes go in as `options.previous_takes`, a JSON string (a top-level `previous_takes` is ignored). A voice with history starts its server at a context of at least 6144.
+  - **Not tied to Higgs:** `[voice] pace_guard = "log"` lets a Drama 3 voice render one take per chunk at its own sampling, with no retakes and no take-ladder rungs, and only log its pace. The default is unchanged (`retake`).
+  - **MLX:** a fine-tune voice on the MLX backend is now refused by name when its overlay is missing. Before, it silently rendered the base model's voice. History on MLX is not built yet, and a history batch there is refused by name.
+
 ## 3.11.22 — 2026-12-08
 
 - **`crucible install tts --narrator-engine drama3-mlx` works on a Mac: Crucible pins Python 3.12 for mlx-darwin (CRU-60).** The batched Drama 3 env is built on 3.12, the version its mlx-audio 0.6.8 pins were proven on; 3.11 refused it with `interpreter_not_pinned`.

@@ -53,6 +53,9 @@ BUILTIN_PROMPT = {
 #: The measured base (28.5 GiB, `crucible measure`, 2026-12-08) plus the overlay's dense
 #: tensors growing from Q8_0 to F16 (+1.2 GB, 130 tensors), plus margin. Declared.
 FUSED_ESTIMATE_BYTES = 34_000_000_000
+#: A fused fine-tune renders with its chapter's previous take fed back unless told
+#: otherwise (decision #585, CRU-62).
+DEFAULT_FUSED_HISTORY = "previous"
 
 WORKER_ROOT = Path(__file__).resolve().parent / "jobs" / "tts" / "higgs"
 
@@ -67,6 +70,20 @@ class Installed:
     gguf: Path
     built: bool
     flags: tuple[str, ...]
+
+
+def _installed_voice(voice_id: str) -> dict[str, Any]:
+    """The `[voice]` table an earlier install of this id left, or {} (none, or unreadable:
+    the install then states only what it knows)."""
+    import tomllib
+
+    from .voices import home_voice_path
+
+    path = home_voice_path(voice_id)
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8")).get("voice") or {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _place_overlay(overlay: Path, directory: Path, say: Callable[[str], None]) -> None:
@@ -180,6 +197,10 @@ def install(
     *,
     say: Callable[[str], None] = print,
     run: Callable[..., Any] = subprocess.run,
+    history: str | None = None,
+    target_chars: int | None = None,
+    max_chars: int | None = None,
+    max_chars_basis: str | None = None,
 ) -> Installed:
     if backend_kind != "mlx-darwin":
         raise FusedInstallError(
@@ -248,6 +269,29 @@ def install(
     }
     if test:
         voice[TEST_KEY] = True
+    # CRU-62: how the voice renders and packs. A flag beats voice.json, which beats what an
+    # earlier install of this voice id states (a re-install must not drop a cap or a pace
+    # somebody set since), which beats the default. History defaults to previous for a
+    # Drama 3 fine-tune (Owen's decision #585).
+    before = _installed_voice(voice_id)
+    before_arm = (before.get("backends") or {}).get("mlx-darwin") or {}
+    voice["history"] = (history or document.get("history") or before.get("history")
+                        or DEFAULT_FUSED_HISTORY)
+    if before.get("pace_guard"):
+        voice["pace_guard"] = before["pace_guard"]
+    if not voice["pace"] and isinstance(before.get("pace"), dict):
+        voice["pace"] = dict(before["pace"])
+    target = target_chars if target_chars is not None else document.get("target_chars")
+    if target is not None:
+        voice["pace"] = {**voice["pace"], "target_chars": int(target)}
+    cap = max_chars if max_chars is not None else document.get("max_chars")
+    basis = max_chars_basis or document.get("max_chars_basis")
+    if cap is None and before_arm.get("max_chars") is not None:
+        cap, basis = before_arm["max_chars"], basis or before_arm.get("max_chars_basis")
+    if cap is not None:
+        arm = voice["backends"]["mlx-darwin"]
+        arm["max_chars"] = int(cap)
+        arm["max_chars_basis"] = basis or "placeholder"
     write_home_voice(voice_id, {"voice": voice})
     say(f"installed {voice_id}{' (test: loadable by name, never offered)' if test else ''}")
     return Installed(voice_id=voice_id, gguf=gguf, built=built, flags=flags)

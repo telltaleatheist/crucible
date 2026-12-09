@@ -517,7 +517,8 @@ def test_a_voices_settings_read_back_as_a_document_that_saves_as_the_same_voice(
     assert body["manifest"] == before.manifest_source
     if before.manifest_source == "repo":
         assert body["not_carried"][0] == f"pace_basis = {before.pace_basis!r}"
-        assert any("max_chars_basis" in line for line in body["not_carried"])
+        # CRU-62: a manifest states max_chars_basis itself now, so it is carried.
+        assert not any("max_chars_basis" in line for line in body["not_carried"])
     else:
         assert body["not_carried"] == []
 
@@ -532,9 +533,7 @@ def test_a_voices_settings_read_back_as_a_document_that_saves_as_the_same_voice(
         assert getattr(after, field) == getattr(before, field), field
     assert after.backends.keys() == before.backends.keys()
     for arm, spec in before.backends.items():
-        assert replace(after.backends[arm], max_chars_basis=None) == replace(
-            spec, max_chars_basis=None
-        ), arm
+        assert after.backends[arm] == spec, arm
 
 
 def test_an_unknown_voice_has_no_manifest_to_read(

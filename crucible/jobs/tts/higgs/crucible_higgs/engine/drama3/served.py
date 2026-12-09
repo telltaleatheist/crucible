@@ -159,12 +159,18 @@ def server_config(model_path: str, port: int, *, cache_dir: Optional[str] = None
     }
 
 
-def build_request_body(request: SpeechRequest, text_chunk_size: int) -> dict:
+def build_request_body(request: SpeechRequest, text_chunk_size: int,
+                       previous_takes=None) -> dict:
     """One chunk -> /v1/audio/speech's body.
 
     `text_chunk_size` is at least the chunk's length, so the server renders the chunk
     as ONE generation: Crucible packs the book and judges each take (the truncation
     ladder), which a second chunker inside the server would hide.
+
+    `previous_takes` (CRU-62): earlier accepted takes of the same chapter, oldest first,
+    as (text, wav path) pairs. audio.cpp reads them ONLY as `options.previous_takes`, a
+    JSON STRING of [{text, audio_path}]; a top-level `previous_takes` is silently ignored
+    (finetuning's probe on the Mac, 2026-12-08).
     """
     body = {
         'model': MODEL_ID,
@@ -172,6 +178,10 @@ def build_request_body(request: SpeechRequest, text_chunk_size: int) -> dict:
         'max_tokens': int(request.max_new_tokens),
         'options': {'text_chunk_size': int(text_chunk_size)},
     }
+    if previous_takes:
+        body['options']['previous_takes'] = json.dumps(
+            [{'text': text, 'audio_path': os.path.abspath(path)}
+             for text, path in previous_takes])
     if request.seed is not None:
         body['seed'] = int(request.seed)
     for key in ('temperature', 'top_p', 'top_k'):
@@ -211,6 +221,9 @@ def decode_wav(payload: bytes):
 
 class AudiocppServedBackend:
     """One audiocpp_server, started on one GGUF, owned by this process."""
+
+    #: audio.cpp takes earlier takes as `options.previous_takes` (CRU-62).
+    SUPPORTS_HISTORY = True
 
     def __init__(self, *, server: str, model_path: str, port: int,
                  server_log: Optional[str] = None, cache_dir: Optional[str] = None):
@@ -303,8 +316,8 @@ class AudiocppServedBackend:
                 self._log_handle.close()
                 self._log_handle = None
 
-    def speak(self, request: SpeechRequest, *, text_chunk_size: int):
-        body = build_request_body(request, text_chunk_size)
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int, previous_takes=None):
+        body = build_request_body(request, text_chunk_size, previous_takes)
         data = json.dumps(body).encode('utf-8')
         http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',
                                       headers={'Content-Type': 'application/json'})

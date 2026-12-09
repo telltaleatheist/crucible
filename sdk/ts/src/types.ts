@@ -1982,6 +1982,11 @@ export interface VoiceInfo {
   readonly referenceSecondsCap: number | null;
   /** The inline control tokens this arm allows (`[]` allows none), or null when unstated. */
   readonly allowedControls: readonly string[] | null;
+  /** The render history a tts job uses when it states none (Drama 3): `none`, `previous`
+   * or `anchor+previous`. */
+  readonly history: string;
+  /** The chunk length this voice packs toward, in characters, or null. */
+  readonly targetChars: number | null;
 }
 
 /** The sampling a voice's arm renders take 0 with. */

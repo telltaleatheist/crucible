@@ -4610,6 +4610,8 @@ function readVoiceInfo(entry: Json, where: string): VoiceInfo {
     chunkGap: readVoiceChunkGap(entry, where),
     referenceSecondsCap: optNum(entry, 'reference_seconds_cap', where),
     allowedControls: optStrArray(entry, 'allowed_controls', where),
+    history: optStr(entry, 'history', where) ?? 'none',
+    targetChars: optNum(entry, 'target_chars', where),
   };
 }
 

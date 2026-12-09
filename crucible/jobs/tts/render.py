@@ -4,7 +4,7 @@ import base64
 import binascii
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -16,7 +16,7 @@ from ...errors import ApiError, JobCancelled, JobError
 from ...jobtypes import TTS_JOB
 from ...narratorvoices import take_sampling
 from ...residency import Residency, describe_resident
-from ...voices import VoiceManifest
+from ...voices import HISTORY_ENGINES, VoiceManifest
 from ..base import Job, JobContext, JobTypeStatus, ModelDescriptor
 from ..template import as_job_error, card_guard, parse_params, require_model, run_model
 from .common import (
@@ -49,6 +49,12 @@ class TtsChunk(BaseModel):
         "artifact is `<index>.flac`.",
     )
     text: str = Field(description="The text to speak; not blank.")
+    chapter: int | str | None = Field(
+        default=None,
+        description="The chapter (any group id) this chunk belongs to. Render history "
+        "resets at each chapter, and a chapter's chunks render in index order; null puts "
+        "the chunk in one chapter with every other null.",
+    )
 
     @field_validator("text")
     @classmethod
@@ -58,6 +64,31 @@ class TtsChunk(BaseModel):
                 "a chunk's text must not be blank; narrator refuses an empty "
                 "generate with a whole-request error, which would end the batch"
             )
+        return value
+
+
+class HistorySeed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chapter: int | str | None = Field(
+        default=None, description="The chapter this take belongs to (as on the chunks)."
+    )
+    text: str = Field(description="The text the take speaks; not blank.")
+    input: str = Field(
+        description="The name of the take's audio among the job's `inputs` (any format "
+        "ffmpeg decodes)."
+    )
+    role: Literal["previous", "anchor"] = Field(
+        default="previous",
+        description="`previous`: the chapter's last accepted take. `anchor`: its first "
+        "(anchor+previous only).",
+    )
+
+    @field_validator("text")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        if value.strip() == "":
+            raise ValueError("a history seed's text must not be blank")
         return value
 
 
@@ -96,6 +127,20 @@ class TtsParams(BaseModel):
         description="How many chunks are in flight at once. Null sends none, and the "
         "engine renders at the width it was started at; on cuda-linux a width above "
         "the voice's serving width is refused `width_over_serving`.",
+    )
+    history: Literal["none", "previous", "anchor+previous"] | None = Field(
+        default=None,
+        description="Render history (Drama 3): `previous` generates each chunk with its "
+        "chapter's previous accepted take, text and audio; `anchor+previous` adds the "
+        "chapter's first; `none` renders each chunk alone. Null uses the voice's own "
+        "(`history` on GET /v1/voices). A voice of another engine refuses anything but "
+        "none (`history_unsupported`).",
+    )
+    previous: list[HistorySeed] | None = Field(
+        default=None,
+        description="Resuming a chapter part-way: its last accepted take (and, for "
+        "anchor+previous, its anchor), each as text plus an audio file among the job's "
+        "inputs (an upload or a held artifact). Needs history on.",
     )
 
     @field_validator("language")
@@ -273,6 +318,61 @@ def _require_renderable(
     )
 
 
+def _require_history(manifest: VoiceManifest, params: TtsParams) -> str:
+    """The job's render history: what it states, else the voice's own, else none."""
+    history = params.history or manifest.history or "none"
+    if history != "none" and manifest.narrator_engine not in HISTORY_ENGINES:
+        raise ApiError(
+            400,
+            "history_unsupported",
+            f"history {history!r} on {manifest.id!r}, a {manifest.narrator_engine} voice. "
+            f"Only {sorted(HISTORY_ENGINES)} renders a chunk with earlier takes fed back; "
+            "send history none, or leave it out",
+            {"history": history, "narrator_engine": manifest.narrator_engine},
+        )
+    if params.previous and history == "none":
+        raise ApiError(
+            400,
+            "history_malformed",
+            "`previous` resumes a chapter's history, and this job renders with none "
+            f"(history {params.history!r}, the voice's {manifest.history!r})",
+            {"history": history},
+        )
+    return history
+
+
+def _history_seeds(
+    ffmpeg: str, params: TtsParams, inputs: dict[str, Path], scratch: Path
+) -> list[dict[str, Any]]:
+    """Each resume seed's audio as a 44.1 kHz mono WAV the engine can read, with its
+    chapter, text and role."""
+    seeds = []
+    for at, seed in enumerate(params.previous or ()):
+        source = inputs.get(seed.input)
+        if source is None:
+            raise JobError(
+                "history_malformed",
+                f"previous[{at}] names input {seed.input!r}, and the job's inputs are "
+                f"{sorted(inputs)}",
+            )
+        target = scratch / "history" / f"seed-{at}.wav"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        done = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(source),
+             "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", "-y", str(target)],
+            capture_output=True, timeout=ENCODE_TIMEOUT_SECONDS,
+        )
+        if done.returncode != 0 or not target.is_file():
+            raise JobError(
+                "history_malformed",
+                f"previous[{at}] ({seed.input}) does not decode: "
+                + done.stderr.decode("utf-8", "replace").strip(),
+            )
+        seeds.append({"chapter": seed.chapter, "text": seed.text, "path": str(target),
+                      "role": seed.role})
+    return seeds
+
+
 def _require_item_take(engine: NarratorEngine, take: int, sampling: Any) -> None:
     if take > 0 and not engine.announces_item_take():
         raise JobError(
@@ -294,16 +394,23 @@ def _batch_request(
     sampling: Any,
     band: dict[str, float] | None,
     width: int | None,
+    history: str = "none",
+    seeds: list[dict[str, Any]] | None = None,
+    history_dir: Path | None = None,
 ) -> dict[str, Any]:
+    on = history != "none"
     return {
         "action": "generate_batch",
         "language": params.language,
         "retake": params.retake,
         **({} if band is None else {"band": band}),
         **({} if width is None else {"width": width}),
+        **({} if not on else {"history": history, "previous": list(seeds or ()),
+                              "historyDir": str(history_dir)}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
+            | ({} if chunk.chapter is None else {"chapter": chunk.chapter})
             for chunk in params.chunks
         ],
     }
@@ -616,6 +723,7 @@ class TtsJobType:
         self._residency.refuse_if_claimed("a tts render")
         resident = self._residency.is_resident(KIND_TTS, model)
         _, manifest, spec, _, _, _ = self.requirements(model, checked, resident)
+        _require_history(manifest, checked)
         if not resident:
             self._guard(manifest, spec)
 
@@ -709,9 +817,22 @@ class TtsJobType:
     ) -> None:
         sampling = take_sampling(manifest, params.take)
         _require_item_take(engine, params.take, sampling)
+        history = as_job_error(_require_history, manifest, params)
+        seeds = (
+            _history_seeds(ffmpeg, params, ctx.inputs(), ctx.scratch)
+            if history != "none" and params.previous else []
+        )
         by_index = {chunk.index: chunk for chunk in params.chunks}
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
-        request = _batch_request(params, sampling, band, width)
+        request = _batch_request(
+            params, sampling, band, width, history, seeds, ctx.scratch / "history"
+        )
+        if history != "none":
+            ctx.note(
+                f"history {history}: each chapter renders in order, every chunk with "
+                "its chapter's accepted takes"
+                + (f"; resuming from {len(seeds)} take(s)" if seeds else "")
+            )
 
         ctx.expect_chunks(tally.total)
         ctx.progress(
@@ -752,6 +873,7 @@ class TtsJobType:
                 "identity_basis": spec.identity_basis,
             },
             width=width,
+            history=history,
         )
 
     def _one_row(

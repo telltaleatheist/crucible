@@ -33,6 +33,7 @@ from ..higgs.v3_engine import HiggsV3Budget, HiggsV3Engine
 from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRequest, StopPolicy
 from . import served
+from .history import ChapterHistory, chapter_runs
 
 ENGINE_ID = 'drama3'
 BACKEND_NAME = 'audiocpp'
@@ -116,6 +117,9 @@ class Drama3Config:
     #: The mlx-audio fish_drama3 directory, and a fused fine-tune's overlay (mlx only).
     mlx_dir: Optional[str] = None
     overlay_dir: Optional[str] = None
+    #: `[voice] pace_guard` (CRU-62): 'retake' (the shared ladder, as before) or 'log' (one
+    #: take per chunk at the voice's own sampling, pace logged only).
+    pace_guard: str = 'retake'
 
     def __post_init__(self):
         if not isinstance(self.voice, (ClipsVoice, DefaultVoice)):
@@ -163,20 +167,25 @@ class Drama3Config:
         rung laid over a partial dict must not leave a lever to the server's choice."""
         return self.applied_sampling()
 
-    def cap_frames(self, text: str) -> int:
+    def cap_frames(self, text: str, history: tuple = (0, 0)) -> int:
         """`max_tokens` for one chunk: twice the slowest-band duration plus 6 s, inside
-        what the context leaves after the reference. Refused by name when the context
-        leaves less than 1.2x the expected speech."""
+        what the context leaves after the reference and any render history (CRU-62:
+        `history` is the (audio frames, text characters) the earlier takes add). Refused
+        by name when the context leaves less than 1.2x the expected speech."""
         expected = len(text) / float(self.min_chars_per_sec)
         want = int(math.ceil((2.0 * expected + 6.0) * served.FRAMES_PER_SECOND))
+        history_frames, history_chars = history
         room = (int(self.context_tokens) - reference_frames(self.voice)
+                - int(history_frames) - int(history_chars)
                 - len(text) - Drama3Defaults.CONTEXT_MARGIN_FRAMES)
         floor = int(math.ceil(1.2 * expected * served.FRAMES_PER_SECOND))
         if room < floor:
             raise ValueError(
                 f'Drama 3: a {len(text)}-character chunk needs about {floor} frames and the '
-                f'{self.context_tokens}-frame context leaves {room} after the reference. '
-                'Shorten the chunk or the reference.')
+                f'{self.context_tokens}-frame context leaves {room} after the reference'
+                + (f' and {history_frames} frames of history' if history_frames else '')
+                + '. Shorten the chunk or the reference, or raise [tts.drama3] '
+                'context_length.')
         return max(1, min(want, room))
 
 
@@ -302,15 +311,102 @@ class Drama3Engine(HiggsV3Engine):
             raise ValueError(
                 'Drama3Engine.render_audio(): the chunk has no text once its markers are '
                 f'stripped ({(text or "").strip()!r}).')
-        cap = self._budget.cap_frames(clean)
+        history = getattr(self, '_history', None)
+        chapter =history.chapter_of(index) if history is not None else None
+        takes = history.takes_for(chapter) if history is not None else []
+        if takes:
+            cap = self.config.cap_frames(
+                clean, history.frames_for(chapter, served.FRAMES_PER_SECOND))
+        else:
+            cap = self._budget.cap_frames(clean)
         request = SpeechRequest(
             text=clean, voice=self.voice_ref, max_new_tokens=cap,
             seed=self._request_seed(seed, index, take),
             sampling=self._sampling_for(sampling))
-        audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1)
+        audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
+                                         **({'previous_takes': takes} if takes else {}))
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
+
+    # ---- render history (CRU-62) -------------------------------------------------
+
+    @property
+    def SUPPORTS_HISTORY(self) -> bool:     # noqa: N802 - read like the other flags
+        """The worker asks before it sends a batch with history (serve/worker.py)."""
+        return getattr(self.server, 'SUPPORTS_HISTORY', False)
+
+    def set_history(self, mode, chapters=None, seeds=None, directory=None) -> None:
+        """The next `render_many`'s history: `mode` none | previous | anchor+previous,
+        `chapters` {chunk index: chapter}, `seeds` [{chapter, text, path, role}] for a
+        resumed chapter. None clears it (the worker does, after every batch)."""
+        if mode is None:
+            self._history = None
+            return
+        import tempfile
+        if directory is None:
+            directory = tempfile.mkdtemp(prefix='drama3-history-')
+        history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
+        for seed in seeds or ():
+            import soundfile as sf
+            seconds = sf.info(seed['path']).duration
+            history.seed(seed.get('chapter'), seed['text'], seed['path'], seconds,
+                         seed.get('role', 'previous'))
+        self._history = history if history.active else None
+        if self._history is not None:
+            log(f'[DRAMA3] history {mode}: {len(set(history.chapters.values()) or {None})} '
+                f'chapter(s), {len(seeds or ())} resume seed(s), takes under {directory}',
+                flush=True)
+
+    def render_many(self, rows, in_flight=None, sampling_by_index=None,
+                    take_by_index=None, *, tracker, width=None):
+        """With history on, each chapter's chunks render IN ORDER, each one generated
+        with the chapter's accepted takes so far (`history.ChapterHistory`), through the
+        same guarded driver one chunk at a time. Without history this is Higgs's driver,
+        unchanged.
+
+        `pace_guard = 'log'` on the voice (CRU-62): no retakes and no rung sampling. Each
+        chunk is rendered once at the voice's own sampling (its take's seed lane still
+        applies), and its pace against the batch's band is logged, never acted on."""
+        if getattr(self.config, 'pace_guard', 'retake') != 'log':
+            yield from self._render_rows(rows, in_flight, sampling_by_index, take_by_index,
+                                         tracker, width)
+            return
+        band = None
+        if tracker is not None:
+            band = (tracker.seed_pace / tracker.long_ratio, tracker.seed_pace,
+                    tracker.seed_pace * tracker.short_ratio)
+        log('[DRAMA3] pace_guard log: one take per chunk at the voice\'s sampling, no '
+            'retakes' + (f'; pace logged against {band[0]:.2f}-{band[2]:.2f} chars/s'
+                         if band else ''), flush=True)
+        texts = {int(index): text for index, text in rows}
+        for out in self._render_rows(rows, in_flight, None, take_by_index, None, width):
+            index, audio = out[0], out[1]
+            if audio is not None and len(audio):
+                pace = len(texts.get(index, '')) / (len(audio) / float(self.SAMPLE_RATE))
+                where = ('' if band is None else
+                         ' (slow)' if pace < band[0] else ' (fast)' if pace > band[2]
+                         else ' (in band)')
+                log(f'[DRAMA3] pace chunk {index}: {pace:.2f} chars/s{where}', flush=True)
+            yield out
+
+    def _render_rows(self, rows, in_flight, sampling_by_index, take_by_index, tracker, width):
+        history = getattr(self, '_history', None)
+        if history is None:
+            yield from super().render_many(
+                rows, in_flight, sampling_by_index, take_by_index,
+                tracker=tracker, width=width)
+            return
+        for chapter, chapter_rows in chapter_runs(rows, history.chapters):
+            for row in chapter_rows:
+                index, clean = int(row[0]), row[1]
+                for out in super().render_many(
+                        [row], in_flight, sampling_by_index, take_by_index,
+                        tracker=tracker, width=1):
+                    audio = out[1]
+                    if out[0] == index and audio is not None and len(audio):
+                        history.accept(chapter, index, clean, audio)
+                    yield out
 
     def _pace_tracker(self):
         tracker = getattr(self, '_pace', None)
@@ -361,6 +457,15 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         mlx_dir = (os.environ.get(mlx_served.MODEL_ENV) or '').strip() or None
         overlay_dir = (entry.get('overlayDir')
                        or (os.environ.get(mlx_served.OVERLAY_ENV) or '').strip() or None)
+        if entry.get('kind') == 'checkpoint' and not overlay_dir:
+            # A fine-tune's weights ARE the voice. Without its overlay the MLX base would
+            # render the base model's own voice under the fine-tune's name (seen live,
+            # CRU-60: a voice installed before install-fused kept the overlay).
+            raise ValueError(
+                f"Drama 3 voice '{name}' is a fine-tune, and on the MLX backend it needs its "
+                f'overlay beside the fused GGUF in {directory}; there is none. Run '
+                '`crucible voices install-fused <export> --id ' + name + '` again, which '
+                'places it.')
     if check_only:
         if backend == MLX_BACKEND:
             if not mlx_dir or not os.path.isfile(os.path.join(mlx_dir, 'config.json')):
@@ -373,7 +478,8 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         sampling=getattr(resolved, 'sampling', None),
         max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
         context_tokens=served.context_length(),
-        backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir)
+        backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir,
+        pace_guard=entry.get('paceGuard') or 'retake')
     where = gguf_path if backend != MLX_BACKEND else (
         f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else ''))
     log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {backend} {where}, sampling "

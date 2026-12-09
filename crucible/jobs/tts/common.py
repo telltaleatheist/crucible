@@ -158,6 +158,7 @@ VOICE_ROW_FIELDS: dict[str, Any] = {
     "update_checked_at": None, "update_error": None,
     "sampling": None, "edge_fade_ms": None, "edges": None, "chunk_gap": None,
     "reference_seconds_cap": None, "allowed_controls": None,
+    "history": "none", "target_chars": None,
 }
 
 
@@ -284,6 +285,8 @@ def _served_voice_row(
         needs_reference=manifest.kind == "zeroshot",
         pace=manifest.pace.to_dict(),
         chunk_gap=None if manifest.chunk_gap is None else manifest.chunk_gap.to_dict(),
+        history=manifest.history or "none",
+        target_chars=manifest.pace.target_chars,
         **ref_state(config.home, manifest),
         **on_backend,
     )
@@ -445,12 +448,22 @@ def _serving_width(manifest: VoiceManifest, serving_width: int | None) -> int | 
     return min(serving_width, manifest.serving.max_num_seqs)
 
 
-def _drama3_context_length() -> int | None:
-    """`[tts.drama3] context_length` on this box, or None (the worker's own 4096)."""
+#: CRU-62: a voice that renders with history holds one or two earlier takes (text and
+#: ~30 s of audio each) in its prompt, so its server starts with at least this context
+#: (finetuning's carry-over runs on the Mac used 6144).
+DRAMA3_HISTORY_CONTEXT = 6144
+
+
+def _drama3_context_length(manifest: VoiceManifest | None = None) -> int | None:
+    """`[tts.drama3] context_length` on this box, or None (the worker's own 4096); at
+    least DRAMA3_HISTORY_CONTEXT for a voice whose `history` is on."""
     from ...voicecatalog import machine_footprint_of
 
     footprint = machine_footprint_of(DRAMA3)
-    return None if footprint is None else footprint.context_length
+    stated = None if footprint is None else footprint.context_length
+    if manifest is not None and (manifest.history or "none") != "none":
+        return max(stated or 0, DRAMA3_HISTORY_CONTEXT)
+    return stated
 
 
 def _build_narrator(
@@ -478,7 +491,7 @@ def _build_narrator(
         max_num_seqs=_serving_width(manifest, serving_width),
         mem_fraction=None if serving is None else serving.mem_fraction,
         context_length=(
-            _drama3_context_length()
+            _drama3_context_length(manifest)
             if manifest.narrator_engine == DRAMA3
             else None if serving is None else serving.context_length
         ),

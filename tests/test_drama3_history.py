@@ -1,0 +1,226 @@
+"""Drama 3 render history (CRU-62): none | previous | anchor+previous, by chapter."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from crucible.errors import ApiError
+from crucible.jobs.tts.render import TtsParams, _batch_request, _require_history
+from crucible.voices import VoiceError, parse_voice
+
+WORKER_ROOT = Path(__file__).resolve().parent.parent / "crucible/jobs/tts/higgs"
+GGUF = "drama-3-backbone-8bit-F32-routers-BF16-embed-head-experts-Q4_K_S.gguf"
+
+
+def _voice_text(engine: str = "drama3", history: str | None = "previous",
+                cap: str = "max_chars = 1000\nmax_chars_basis = \"measured\"") -> str:
+    files = f'files = ["{GGUF}"]' if engine == "drama3" else ""
+    repo = "Jmica/Drama-3-GGUF" if engine == "drama3" else "bosonai/higgs"
+    sampling = ("{ temperature = 0.8, top_p = 0.95, top_k = 30 }" if engine == "drama3"
+                else "{ temperature = 0.8, top_p = 0.95, top_k = 50 }")
+    head = f'history = "{history}"\n' if history else ""
+    return f"""
+[voice]
+id = "ft"
+display = "ft"
+kind = "checkpoint"
+narrator_engine = "{engine}"
+language = "en"
+sample_rate = {44100 if engine == "drama3" else 24000}
+{head}
+[voice.pace]
+target_chars = 550
+
+[voice.backends.mlx-darwin]
+hf_repo = "{repo}"
+revision = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
+{files}
+memory_bytes_estimate = 34_000_000_000
+estimate_basis = "declared"
+estimate_note = "a note"
+{cap}
+sampling = {sampling}
+sampling_reason = "the fine-tune's own"
+"""
+
+
+def test_a_voice_states_its_history_and_its_cap_basis() -> None:
+    voice = parse_voice(_voice_text(), Path("ft.toml"), "ft")
+    assert voice.history == "previous" and voice.pace.target_chars == 550
+    assert voice.spec("mlx-darwin").max_chars_basis == "measured"
+    assert parse_voice(_voice_text(history=None), Path("ft.toml"), "ft").history is None
+    with pytest.raises(VoiceError, match="not one of"):
+        parse_voice(_voice_text(history="last"), Path("ft.toml"), "ft")
+    with pytest.raises(VoiceError, match="only"):
+        parse_voice(_voice_text(engine="higgs-v3"), Path("ft.toml"), "ft")
+    with pytest.raises(VoiceError, match="max_chars_basis"):
+        parse_voice(_voice_text(cap='max_chars = 900\nmax_chars_basis = "guessed"'),
+                    Path("ft.toml"), "ft")
+
+
+def _params(**kwargs) -> TtsParams:
+    return TtsParams.model_validate({
+        "language": "en", "take": 0,
+        "chunks": [{"index": 0, "text": "One.", "chapter": 8},
+                   {"index": 1, "text": "Two.", "chapter": 8},
+                   {"index": 2, "text": "Three."}],
+        **kwargs})
+
+
+def test_the_job_takes_the_voices_history_unless_it_states_one() -> None:
+    voice = parse_voice(_voice_text(), Path("ft.toml"), "ft")
+    assert _require_history(voice, _params()) == "previous"
+    assert _require_history(voice, _params(history="none")) == "none"
+    assert _require_history(voice, _params(history="anchor+previous")) == "anchor+previous"
+    plain = parse_voice(_voice_text(history=None), Path("ft.toml"), "ft")
+    assert _require_history(plain, _params()) == "none"
+    with pytest.raises(ApiError) as refused:
+        _require_history(plain, _params(previous=[{"text": "x", "input": "a.wav"}]))
+    assert refused.value.code == "history_malformed"
+
+
+def test_the_batch_carries_chapters_history_and_seeds() -> None:
+    request = _batch_request(_params(), None, None, None, "previous",
+                             [{"chapter": 8, "text": "Zero.", "path": "/s.wav", "role": "previous"}],
+                             Path("/scratch/history"))
+    assert request["history"] == "previous" and request["historyDir"].endswith("history")
+    assert request["previous"][0]["path"] == "/s.wav"
+    assert [it.get("chapter") for it in request["items"]] == [8, 8, None]
+    bare = _batch_request(_params(), None, None, None)
+    assert "history" not in bare and "previous" not in bare
+
+
+@pytest.fixture()
+def worker(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(WORKER_ROOT))
+    from crucible_higgs.engine.drama3 import engine, history, served
+    from crucible_higgs.serve import worker as serve_worker
+    return engine, history, served, serve_worker
+
+
+def test_previous_takes_go_under_options_as_a_json_string(worker, tmp_path) -> None:
+    _, _, served, _ = worker
+    from crucible_higgs.engine.protocol import DefaultVoice, SpeechRequest
+    body = served.build_request_body(
+        SpeechRequest(text="Next.", voice=DefaultVoice(name="ft"), max_new_tokens=100, seed=1),
+        text_chunk_size=6, previous_takes=[("Before.", str(tmp_path / "a.wav"))])
+    assert "previous_takes" not in body
+    taken = json.loads(body["options"]["previous_takes"])
+    assert taken == [{"text": "Before.", "audio_path": str((tmp_path / "a.wav").resolve())}]
+
+
+def test_history_resets_per_chapter_and_keeps_the_anchor(worker, tmp_path) -> None:
+    _, history, _, _ = worker
+    tone = np.zeros(4410, dtype=np.float32)
+    h = history.ChapterHistory("anchor+previous", str(tmp_path), 44100)
+    assert h.takes_for(1) == []
+    a = h.accept(1, 0, "first", tone)
+    assert h.takes_for(1) == [("first", a)]
+    b = h.accept(1, 1, "second", tone)
+    assert h.takes_for(1) == [("first", a), ("second", b)]
+    assert h.takes_for(2) == []
+    assert h.frames_for(1, 21.5) == (5, len("first") + len("second"))
+    p = history.ChapterHistory("previous", str(tmp_path), 44100)
+    p.accept(1, 0, "first", tone)
+    p.accept(1, 1, "second", tone)
+    assert [text for text, _ in p.takes_for(1)] == ["second"]
+    seeded = history.ChapterHistory("previous", str(tmp_path), 44100)
+    seeded.seed(7, "resumed", a, 0.1)
+    assert seeded.takes_for(7) == [("resumed", a)]
+    runs = history.chapter_runs([(3, "c"), (0, "a"), (2, "b"), (1, "x")], {0: 1, 1: 2, 2: 1, 3: 1})
+    assert runs == [(1, [(0, "a"), (2, "b"), (3, "c")]), (2, [(1, "x")])]
+
+
+def test_a_chapter_renders_in_order_each_chunk_with_the_last_take(worker, tmp_path) -> None:
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None):
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    assert built.SUPPORTS_HISTORY
+    built.set_history("previous", chapters={0: "a", 1: "b", 2: "a"},
+                      directory=str(tmp_path / "h"))
+    out = [index for index, *_ in built.render_many(
+        [(2, "Three."), (0, "One."), (1, "Two.")], tracker=None)]
+    assert out == [0, 2, 1]
+    assert asked == [("One.", []), ("Three.", ["One."]), ("Two.", [])]
+    built.set_history(None)
+    assert built._history is None
+
+
+def test_the_worker_refuses_history_it_cannot_render(worker) -> None:
+    _, _, _, serve_worker = worker
+
+    class Plain:
+        ENGINE_ID = "higgs-v3"
+
+    class Drama:
+        ENGINE_ID = "drama3"
+        SUPPORTS_HISTORY = True
+
+    assert serve_worker.parse_history(None, None, False, Plain()) is None
+    assert serve_worker.parse_history("previous", [], False, Drama()) == "previous"
+    for value, previous, streaming, engine, code in (
+            ("previous", None, False, Plain(), "history_unsupported"),
+            ("last", None, False, Drama(), "history_malformed"),
+            ("previous", None, True, Drama(), "history_with_stream"),
+            (None, [{"text": "x", "path": "/a"}], False, Drama(), "history_malformed"),
+            ("previous", [{"text": "x"}], False, Drama(), "history_malformed")):
+        with pytest.raises(serve_worker.BatchRefused) as refused:
+            serve_worker.parse_history(value, previous, streaming, engine)
+        assert code in str(refused.value) or refused.value.args[0] == code
+
+
+def test_a_drama3_voice_can_log_pace_instead_of_retaking() -> None:
+    text = _voice_text().replace('history = "previous"', 'history = "previous"\npace_guard = "log"')
+    assert parse_voice(text, Path("ft.toml"), "ft").pace_guard == "log"
+    assert parse_voice(_voice_text(), Path("ft.toml"), "ft").pace_guard is None
+    higgs = _voice_text(engine="higgs-v3", history=None).replace(
+        'sample_rate = 24000', 'sample_rate = 24000\npace_guard = "log"')
+    with pytest.raises(VoiceError, match="pace_guard"):
+        parse_voice(higgs, Path("ft.toml"), "ft")
+
+
+def test_pace_guard_log_renders_one_take_at_the_voices_sampling(worker, tmp_path) -> None:
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 sampling={"temperature": 0.8, "top_p": 0.95, "top_k": 30},
+                                 pace_guard="log")
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None):
+            asked.append(dict(request.sampling))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    out = list(built.render_many([(0, "One two three.")],
+                                 sampling_by_index={0: {"temperature": 1.3}},
+                                 take_by_index={0: 2}, tracker=None))
+    assert [o[0] for o in out] == [0] and out[0][2] is None
+    assert asked == [{"temperature": 0.8, "top_p": 0.95, "top_k": 30}]

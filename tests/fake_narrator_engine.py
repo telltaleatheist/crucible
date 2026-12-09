@@ -43,6 +43,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> list[FakeNarratorEngine]:
         stall_guard: str | None,
         voices: VoicesDocument | None,
         mlx_total_bytes: int | None,
+        audiocpp_server: Path | None = None,
+        drama3_cache_dir: Path | None = None,
+        drama3_mlx: object = None,
     ) -> FakeNarratorEngine:
         engine = FakeNarratorEngine(
             narrator_engine=narrator_engine,
