@@ -224,3 +224,34 @@ def test_pace_guard_log_renders_one_take_at_the_voices_sampling(worker, tmp_path
                                  take_by_index={0: 2}, tracker=None))
     assert [o[0] for o in out] == [0] and out[0][2] is None
     assert asked == [{"temperature": 0.8, "top_p": 0.95, "top_k": 30}]
+
+
+def test_chapters_render_side_by_side_each_in_order(worker, tmp_path) -> None:
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = 2
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None):
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    built.set_history("previous", chapters={0: 1, 1: 1, 2: 2, 3: 2},
+                      directory=str(tmp_path / "h"))
+    out = sorted(index for index, *_ in built.render_many(
+        [(0, "A1."), (1, "A2."), (2, "B1."), (3, "B2.")], tracker=None))
+    assert out == [0, 1, 2, 3]
+    seen = dict(asked)
+    assert seen == {"A1.": [], "A2.": ["A1."], "B1.": [], "B2.": ["B1."]}
+    assert [t for t, _ in asked if t.startswith("A")] == ["A1.", "A2."]

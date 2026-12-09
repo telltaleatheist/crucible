@@ -64,7 +64,7 @@ def cache_limit_gb() -> float:
     return value
 
 
-def row_request(request: SpeechRequest):
+def row_request(request: SpeechRequest, previous_takes=None):
     """A SpeechRequest as the batcher's RowRequest (same voice and sampling rules as the
     audio.cpp body)."""
     from .mlx_batch import RowRequest
@@ -93,11 +93,15 @@ def row_request(request: SpeechRequest):
         temperature=float(sampling.get('temperature', 1.0)),
         top_k=None if top_k is None else int(top_k),
         top_p=float(sampling.get('top_p', 0.9)),
-        ref_audio=ref_audio, ref_text=ref_text)
+        ref_audio=ref_audio, ref_text=ref_text,
+        history=tuple((str(text), os.path.abspath(path)) for text, path in previous_takes or ()))
 
 
 class MlxBatchedBackend:
     """mlx-audio's fish_drama3 model, owned by one thread, batching every caller."""
+
+    #: Earlier takes are laid into a row's prompt as audio.cpp lays them (CRU-62).
+    SUPPORTS_HISTORY = True
 
     def __init__(self, *, model_dir: str, width: int, overlay_dir: Optional[str] = None):
         if not model_dir or not os.path.isfile(os.path.join(model_dir, 'config.json')):
@@ -168,10 +172,11 @@ class MlxBatchedBackend:
 
     # ---- requests -----------------------------------------------------------------
 
-    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0):
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None):
         """One chunk, rendered as one row of the running batch. `text_chunk_size` is
-        accepted for the audio.cpp surface; a row is always one generation."""
-        row = row_request(request)
+        accepted for the audio.cpp surface; a row is always one generation.
+        `previous_takes` (CRU-62): (text, wav path) of the chapter's earlier takes."""
+        row = row_request(request, previous_takes)
         future: Future = Future()
         row.tag = future
         with self._lock:

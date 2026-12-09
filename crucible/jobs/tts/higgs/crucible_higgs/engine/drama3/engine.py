@@ -397,16 +397,67 @@ class Drama3Engine(HiggsV3Engine):
                 rows, in_flight, sampling_by_index, take_by_index,
                 tracker=tracker, width=width)
             return
-        for chapter, chapter_rows in chapter_runs(rows, history.chapters):
+        runs = chapter_runs(rows, history.chapters)
+        parent = super()
+
+        def chapter_outputs(chapter, chapter_rows):
             for row in chapter_rows:
                 index, clean = int(row[0]), row[1]
-                for out in super().render_many(
+                for out in parent.render_many(
                         [row], in_flight, sampling_by_index, take_by_index,
                         tracker=tracker, width=1):
                     audio = out[1]
                     if out[0] == index and audio is not None and len(audio):
                         history.accept(chapter, index, clean, audio)
                     yield out
+
+        lanes = min(int(width or self.BATCH_SIZE or 1), len(runs))
+        if lanes <= 1:
+            for chapter, chapter_rows in runs:
+                yield from chapter_outputs(chapter, chapter_rows)
+            return
+        # Several chapters at once (the MLX batch): each lane renders whole chapters, in
+        # order, one chunk at a time; their chunks meet as rows of one running batch.
+        import queue
+        import threading
+        done = object()
+        outputs: queue.Queue = queue.Queue()
+        pending = list(runs)
+        lock = threading.Lock()
+        stop = threading.Event()
+
+        def lane():
+            try:
+                while not stop.is_set():
+                    with lock:
+                        if not pending:
+                            return
+                        chapter, chapter_rows = pending.pop(0)
+                    for out in chapter_outputs(chapter, chapter_rows):
+                        outputs.put(out)
+                        if stop.is_set():
+                            return
+            except BaseException as exc:      # noqa: BLE001 - handed to the caller
+                outputs.put(exc)
+            finally:
+                outputs.put(done)
+
+        threads = [threading.Thread(target=lane, name=f'drama3-chapter-{n}', daemon=True)
+                   for n in range(lanes)]
+        for thread in threads:
+            thread.start()
+        finished = 0
+        try:
+            while finished < lanes:
+                item = outputs.get()
+                if item is done:
+                    finished += 1
+                elif isinstance(item, BaseException):
+                    raise item
+                else:
+                    yield item
+        finally:
+            stop.set()
 
     def _pace_tracker(self):
         tracker = getattr(self, '_pace', None)

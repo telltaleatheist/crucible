@@ -64,6 +64,8 @@ class RowRequest:
     ref_audio: object = None
     ref_text: Optional[str] = None
     tag: object = None
+    #: CRU-62: (text, wav path) of earlier accepted takes, oldest first.
+    history: tuple = ()
 
     def sampling_key(self):
         return (float(self.temperature), _norm_top_k(self.top_k), float(self.top_p))
@@ -403,7 +405,13 @@ class Drama3Batcher:
         model = self.model
         validate_text(request.text, 'text')
         voice = model._voice(request.ref_audio, request.ref_text)
-        frames, system_rows = model.build_frames(voice.references, [], request.text)
+        # CRU-62: earlier accepted takes, as audio.cpp's `previous_takes` takes them: each
+        # take's AUDIO re-encoded by the codec (fish_drama3 session.cpp conditioning_take)
+        # and laid in as a user/assistant turn before this chunk's (prompt.cpp; mlx-audio's
+        # build_frames lays `history` out the same way).
+        turns = [(text, model._encode_audio(model._samples(path)))
+                 for text, path in (request.history or ())]
+        frames, system_rows = model.build_frames(voice.references, turns, request.text)
         caches = model._start_caches(frames, system_rows, voice)
         hidden = model._prefill(frames, caches, system_rows, frames.shape[0])
         history = frames[-RAS_WINDOW:, 0][None]

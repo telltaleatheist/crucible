@@ -12,7 +12,7 @@ notes.
   - **The voice:** `[voice] history` is the default a job uses when it states none, and /v1/voices shows it with `target_chars`. `crucible voices install-fused` writes history `previous` (or `--history`), `--target-chars`, and `--max-chars` with `--max-chars-basis`. A re-install keeps the cap, the pace and the history the voice already states. A local manifest may now state `max_chars_basis` (measured or placeholder).
   - **audio.cpp:** earlier takes go in as `options.previous_takes`, a JSON string (a top-level `previous_takes` is ignored). A voice with history starts its server at a context of at least 6144.
   - **Not tied to Higgs:** `[voice] pace_guard = "log"` lets a Drama 3 voice render one take per chunk at its own sampling, with no retakes and no take-ladder rungs, and only log its pace. The default is unchanged (`retake`).
-  - **MLX:** a fine-tune voice on the MLX backend is now refused by name when its overlay is missing. Before, it silently rendered the base model's voice. History on MLX is not built yet, and a history batch there is refused by name.
+  - **MLX:** each row's prompt carries its earlier takes the way audio.cpp lays them (each take's audio re-encoded by the codec, as a user/assistant turn). Up to `max_num_seqs` chapters render side by side, each in order. A fine-tune voice on MLX is now refused by name when its overlay is missing. Before, it silently rendered the base model's voice.
 
 ## 3.11.22 — 2026-12-08
 
