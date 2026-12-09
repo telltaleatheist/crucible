@@ -48,6 +48,8 @@ BACKEND_NAME = 'mlx'
 #: fine-tune was trained to); 8 or 4 re-quantizes them (MLX group quantization, group 64)
 #: after the fuse, to run as the base's 8-bit dense layers do (CRU-67 speed sweep).
 OVERLAY_BITS_ENV = 'DRAMA3_MLX_OVERLAY_BITS'
+#: CRU-67 sweep only: run the DAC codec in float16 or bfloat16 (unset is fp32).
+CODEC_DTYPE_ENV = 'DRAMA3_MLX_CODEC_DTYPE'
 
 
 def overlay_bits():
@@ -213,7 +215,7 @@ class MlxBatchedBackend:
         audio = result.audio
         log(f'[DRAMA3] {len(request.text)} chars -> {len(audio) / served.SAMPLE_RATE:.2f} s '
             f'({result.frames} frames, {result.ended}, row wall {result.wall_s:.2f} s, '
-            f'decode {result.decode_s:.2f} s)', flush=True)
+            f'prefill {result.prefill_s:.2f} s, decode {result.decode_s:.2f} s)', flush=True)
         return audio, served.SAMPLE_RATE
 
     def _pull(self):
@@ -246,6 +248,15 @@ class MlxBatchedBackend:
             from .mlx_fused import apply_overlay
             apply_overlay(model, self.overlay_dir, bits=overlay_bits(),
                           log=lambda m: log(f'[DRAMA3] {m}', flush=True))
+        codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
+        if codec_dtype:
+            # CRU-67 sweep: the DAC in half precision (fp32 is mlx-audio's and the default).
+            from mlx.utils import tree_map
+            dtype = {'float16': mx.float16, 'bfloat16': mx.bfloat16}[codec_dtype]
+            model.codec.update(tree_map(
+                lambda a: a.astype(dtype) if a.dtype == mx.float32 else a,
+                model.codec.parameters()))
+            log(f'[DRAMA3] codec weights in {codec_dtype}', flush=True)
         mx.eval(model.parameters())
         mx.set_cache_limit(int(cache_limit_gb() * 2 ** 30))
         log(f'[DRAMA3] MLX model loaded from {self.model_dir} in '
@@ -276,6 +287,9 @@ class MlxBatchedBackend:
             self.stats['rows'] += 1
             self.stats['steps'] = batcher.steps
             self.stats['row_steps'] = batcher.row_steps
+            self.stats['prefill_s'] = round(batcher.time_prefill, 1)
+            self.stats['decode_s'] = round(batcher.time_decode, 1)
+            self.stats['prefix_hits'] = batcher.prefix_hits
             if not future.done():
                 future.set_result(result)
 

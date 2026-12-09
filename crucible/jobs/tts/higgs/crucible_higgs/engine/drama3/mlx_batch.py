@@ -310,6 +310,9 @@ class Drama3Batcher:
         self._prefix_cache: "OrderedDict" = OrderedDict()
         self.prefix_hits = 0
         self.prefix_misses = 0
+        # CRU-67: where the batch thread's time goes; prefill and decode stall every row.
+        self.time_prefill = 0.0
+        self.time_decode = 0.0
 
     # ---- sampling ---------------------------------------------------------------
 
@@ -510,6 +513,7 @@ class Drama3Batcher:
             self._state = (mx.concatenate([h, hidden]), mx.concatenate([f, frame]),
                            mx.concatenate([hist, history]))
         prefill_s = time.perf_counter() - started
+        self.time_prefill += prefill_s
         keeper = FrameKeeper(request.max_frames, self.model.eos_id, self.model.semantic_begin)
         row = _Row(request, keeper, mx.random.key(int(request.seed)), started, prefill_s)
         self._rows.append(row)
@@ -556,6 +560,7 @@ class Drama3Batcher:
             started = time.perf_counter()
             audio = self.decode_codes(codes)
             decode_s = time.perf_counter() - started
+            self.time_decode += decode_s
         on_retire(RowResult(
             request=row.request, codes=codes, audio=audio, frames=int(codes.shape[1]),
             ended=row.keeper.ended, mains=list(row.mains), prefill_s=row.prefill_s,
