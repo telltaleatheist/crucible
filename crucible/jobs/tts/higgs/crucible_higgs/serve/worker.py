@@ -2275,7 +2275,10 @@ class StreamServer:
                     'i': it.get('i'),
                     'message': 'cancelled' if cancelled else 'No audio generated',
                 })
-            send_response('batch_done', {'count': len(items)})
+            # CRU-66: how a history batch was laid out in lanes, when the engine split one.
+            layout = getattr(self.orph, 'last_lane_layout', None)
+            send_response('batch_done', {'count': len(items),
+                                         **({'lanes': layout} if layout else {})})
 
     def generate(self, text: str, language: str = 'en', stream: bool = False,
                  voice: str = None, sampling=None, take=None, **_ignored):

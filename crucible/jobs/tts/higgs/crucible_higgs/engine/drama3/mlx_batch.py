@@ -38,6 +38,7 @@ the worker's registry can import it on any machine.
 from __future__ import annotations
 
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
@@ -45,6 +46,11 @@ import numpy as np
 
 #: Draws per row per step, in mlx-audio's order: main, RAS retry, codebooks 1..9.
 DRAWS_PER_STEP = 11
+
+#: CRU-65: encoded takes and anchor-prefix snapshots kept. A snapshot is the KV of the
+#: system block plus one ~30 s take (roughly 100 MB); one per chapter in flight is enough.
+CODES_CACHE_SIZE = 64
+PREFIX_CACHE_SIZE = 16
 
 #: Frames per codec call when a row is decoded (mlx-audio's DECODE_FRAMES): the codec's
 #: working set grows with the frames of one call.
@@ -66,6 +72,9 @@ class RowRequest:
     tag: object = None
     #: CRU-62: (text, wav path) of earlier accepted takes, oldest first.
     history: tuple = ()
+    #: CRU-65: the first history take is the chapter's anchor (anchor+previous), so the
+    #: prompt through its turn is the same for every chunk of the chapter and is reused.
+    history_anchor: bool = False
 
     def sampling_key(self):
         return (float(self.temperature), _norm_top_k(self.top_k), float(self.top_p))
@@ -290,6 +299,12 @@ class Drama3Batcher:
         _rows_kv_cache_class()
         self.steps = 0
         self.row_steps = 0
+        # CRU-65: a chapter's anchor never changes, so its codes and the KV of the prompt
+        # through its turn are kept (bounded; least recently used goes first).
+        self._codes_cache: "OrderedDict" = OrderedDict()
+        self._prefix_cache: "OrderedDict" = OrderedDict()
+        self.prefix_hits = 0
+        self.prefix_misses = 0
 
     # ---- sampling ---------------------------------------------------------------
 
@@ -409,13 +424,61 @@ class Drama3Batcher:
         # take's AUDIO re-encoded by the codec (fish_drama3 session.cpp conditioning_take)
         # and laid in as a user/assistant turn before this chunk's (prompt.cpp; mlx-audio's
         # build_frames lays `history` out the same way).
-        turns = [(text, model._encode_audio(model._samples(path)))
-                 for text, path in (request.history or ())]
+        turns = [(text, self._codes_of(path)) for text, path in (request.history or ())]
         frames, system_rows = model.build_frames(voice.references, turns, request.text)
-        caches = model._start_caches(frames, system_rows, voice)
-        hidden = model._prefill(frames, caches, system_rows, frames.shape[0])
+        if request.history_anchor and turns:
+            caches, start = self._anchor_caches(voice, turns, request.text, frames, system_rows)
+        else:
+            caches, start = model._start_caches(frames, system_rows, voice), system_rows
+        hidden = model._prefill(frames, caches, start, frames.shape[0])
         history = frames[-RAS_WINDOW:, 0][None]
         return caches, hidden, frames[None, -1:], history
+
+    def _codes_of(self, path: str):
+        """A take's codes, encoded once per file (CRU-65): the anchor is fed back with every
+        chunk of its chapter."""
+        import os
+        model = self.model
+        stat = os.stat(path)
+        key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
+        codes = self._codes_cache.pop(key, None)
+        if codes is None:
+            codes = model._encode_audio(model._samples(path))
+        self._codes_cache[key] = codes
+        while len(self._codes_cache) > CODES_CACHE_SIZE:
+            self._codes_cache.popitem(last=False)
+        return codes
+
+    def _anchor_caches(self, voice, turns, text, frames, system_rows):
+        """Caches holding the prompt through the anchor turn (the first history turn), and
+        the row this chunk's prefill starts at (CRU-65).
+
+        The prefix is the same rows in the same order as the full prompt: the system block,
+        then the anchor's user/assistant turn. It is prefilled once per chapter from THIS
+        prompt's frames, as mlx-audio prefills a voice's system block: the tower is
+        teacher-forced up to the turn's last row with the next row's label, which is the
+        `<|im_start|>` of the following turn in every chunk's prompt. Each chunk copies it and
+        prefills only the rest (the previous take and its own text)."""
+        from mlx_audio.tts.models.fish_drama3.drama3 import _copy_cache
+        model = self.model
+        anchor_text, anchor_codes = turns[0]
+        with_anchor, _ = model.build_frames(voice.references, turns[:1], text)
+        without, _ = model.build_frames(voice.references, [], text)
+        end = system_rows + (with_anchor.shape[0] - without.shape[0])
+        key = (id(voice), anchor_text, tuple(anchor_codes.shape),
+               int(anchor_codes.sum().item()), end)
+        snapshot = self._prefix_cache.pop(key, None)
+        if snapshot is None:
+            self.prefix_misses += 1
+            caches = model._start_caches(frames, system_rows, voice)
+            model._prefill(frames, caches, system_rows, end)
+            snapshot = tuple([_copy_cache(c) for c in group] for group in caches)
+        else:
+            self.prefix_hits += 1
+        self._prefix_cache[key] = snapshot
+        while len(self._prefix_cache) > PREFIX_CACHE_SIZE:
+            self._prefix_cache.popitem(last=False)
+        return tuple([_copy_cache(c) for c in group] for group in snapshot), end
 
     def _join(self, request: RowRequest):
         import mlx.core as mx

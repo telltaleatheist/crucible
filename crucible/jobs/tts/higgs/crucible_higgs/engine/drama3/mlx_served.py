@@ -64,7 +64,7 @@ def cache_limit_gb() -> float:
     return value
 
 
-def row_request(request: SpeechRequest, previous_takes=None):
+def row_request(request: SpeechRequest, previous_takes=None, history_anchor: bool = False):
     """A SpeechRequest as the batcher's RowRequest (same voice and sampling rules as the
     audio.cpp body)."""
     from .mlx_batch import RowRequest
@@ -94,7 +94,8 @@ def row_request(request: SpeechRequest, previous_takes=None):
         top_k=None if top_k is None else int(top_k),
         top_p=float(sampling.get('top_p', 0.9)),
         ref_audio=ref_audio, ref_text=ref_text,
-        history=tuple((str(text), os.path.abspath(path)) for text, path in previous_takes or ()))
+        history=tuple((str(text), os.path.abspath(path)) for text, path in previous_takes or ()),
+        history_anchor=bool(history_anchor and previous_takes))
 
 
 class MlxBatchedBackend:
@@ -177,11 +178,12 @@ class MlxBatchedBackend:
         chunk's need is met; memory is the limit."""
         return int(needed)
 
-    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None):
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
+              history_anchor: bool = False):
         """One chunk, rendered as one row of the running batch. `text_chunk_size` is
         accepted for the audio.cpp surface; a row is always one generation.
         `previous_takes` (CRU-62): (text, wav path) of the chapter's earlier takes."""
-        row = row_request(request, previous_takes)
+        row = row_request(request, previous_takes, history_anchor)
         future: Future = Future()
         row.tag = future
         with self._lock:

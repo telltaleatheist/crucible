@@ -919,6 +919,7 @@ class TtsJobType:
             if history != "none" and params.previous else []
         )
         by_index = {chunk.index: chunk for chunk in params.chunks}
+        lanes = None
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
         request = _batch_request(
             params, sampling, band, width, history, seeds, ctx.scratch / "history"
@@ -942,6 +943,8 @@ class TtsJobType:
             silence_timeout=RENDER_SILENCE_TIMEOUT_SECONDS,
             cancelled=lambda: ctx.cancelled,
         ):
+            if message.get("type") == "batch_done" and message.get("lanes"):
+                lanes = message["lanes"]
             index = tally.claim(message)
             if index is None:
                 continue
@@ -975,6 +978,7 @@ class TtsJobType:
             width=width,
             history=history,
             **({} if options is None else {"render_options": options.to_dict()}),
+            **({} if lanes is None else {"lanes": lanes}),
         )
 
     def _one_row(

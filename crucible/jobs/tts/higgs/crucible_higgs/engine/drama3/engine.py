@@ -33,7 +33,7 @@ from ..higgs.v3_engine import HiggsV3Budget, HiggsV3Engine
 from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRequest, StopPolicy
 from . import served
-from .history import ChapterHistory, chapter_runs
+from .history import ANCHOR_PREVIOUS, ChapterHistory, chapter_runs, plan_lanes
 
 ENGINE_ID = 'drama3'
 BACKEND_NAME = 'audiocpp'
@@ -328,8 +328,10 @@ class Drama3Engine(HiggsV3Engine):
                 f'stripped ({(text or "").strip()!r}).')
         history = getattr(self, '_history', None)
         chapter = history.chapter_of(index) if history is not None else None
-        takes = history.takes_for(chapter) if history is not None else []
-        used = (history.frames_for(chapter, served.FRAMES_PER_SECOND) if takes else (0, 0))
+        lane = history.lane_of(index) if history is not None else None
+        takes = history.takes_for(chapter, lane) if history is not None else []
+        used = (history.frames_for(chapter, served.FRAMES_PER_SECOND, lane) if takes
+                else (0, 0))
         # CRU-63: the context is sized to the chunk, never a refusal. The configured
         # context is a floor: MLX has no fixed context, and an audio.cpp server that was
         # started smaller is restarted larger (served.ensure_context) before this request.
@@ -344,7 +346,9 @@ class Drama3Engine(HiggsV3Engine):
             seed=self._request_seed(seed, index, take),
             sampling=self._sampling_for(sampling))
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
-                                         **({'previous_takes': takes} if takes else {}))
+                                         **({'previous_takes': takes,
+                                             'history_anchor': history.mode == 'anchor+previous'}
+                                            if takes else {}))
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
@@ -412,37 +416,70 @@ class Drama3Engine(HiggsV3Engine):
 
     def _render_rows(self, rows, in_flight, sampling_by_index, take_by_index, tracker, width):
         history = getattr(self, '_history', None)
+        self.last_lane_layout = None
         if history is None:
             yield from super().render_many(
                 rows, in_flight, sampling_by_index, take_by_index,
                 tracker=tracker, width=width)
             return
-        runs = chapter_runs(rows, history.chapters)
         parent = super()
+        texts = {int(index): text for index, text in rows}
 
-        def chapter_outputs(chapter, chapter_rows):
-            for row in chapter_rows:
-                index, clean = int(row[0]), row[1]
+        def run_outputs(chapter, lane, indices):
+            for index in indices:
+                row = (index, texts[index])
+                history.lanes[index] = lane
                 for out in parent.render_many(
                         [row], in_flight, sampling_by_index, take_by_index,
                         tracker=tracker, width=1):
                     audio = out[1]
                     if out[0] == index and audio is not None and len(audio):
-                        history.accept(chapter, index, clean, audio)
+                        history.accept(chapter, index, texts[index], audio, lane=lane)
                     yield out
 
-        lanes = min(int(width or self.BATCH_SIZE or 1), len(runs))
-        if lanes <= 1:
-            for chapter, chapter_rows in runs:
-                yield from chapter_outputs(chapter, chapter_rows)
+        workers = int(width or self.BATCH_SIZE or 1)
+        runs = chapter_runs(rows, history.chapters)
+        if history.mode == ANCHOR_PREVIOUS and workers > 1:
+            # CRU-66: every chapter's anchor first, then each chapter's lanes side by side,
+            # each lane in order with the anchor plus its own previous take.
+            layout = plan_lanes(rows, history.chapters, workers)
+            self.last_lane_layout = [
+                {'chapter': plan['chapter'], 'anchor': plan['anchor'], 'lanes': plan['lanes']}
+                for plan in layout]
+            log('[DRAMA3] lanes: ' + '; '.join(
+                f"chapter {plan['chapter']!r}: anchor {plan['anchor']}, "
+                f"{len(plan['lanes'])} lane(s) {[len(lane) for lane in plan['lanes']]}"
+                for plan in layout), flush=True)
+            yield from self._side_by_side(
+                [(plan['chapter'], None, [plan['anchor']]) for plan in layout],
+                run_outputs, workers)
+            yield from self._side_by_side(
+                [(plan['chapter'], n, lane) for plan in layout
+                 for n, lane in enumerate(plan['lanes'], 1)],
+                run_outputs, workers)
             return
-        # Several chapters at once (the MLX batch): each lane renders whole chapters, in
+        jobs = [(chapter, None, [int(index) for index, _ in chapter_rows])
+                for chapter, chapter_rows in runs]
+        if min(workers, len(jobs)) <= 1:
+            for chapter, lane, indices in jobs:
+                yield from run_outputs(chapter, lane, indices)
+            return
+        # Several chapters at once (the MLX batch): each worker renders whole chapters, in
         # order, one chunk at a time; their chunks meet as rows of one running batch.
+        yield from self._side_by_side(jobs, run_outputs, workers)
+
+    @staticmethod
+    def _side_by_side(jobs, run_outputs, workers):
+        """Run `jobs` ((chapter, lane, indices)) on up to `workers` threads, each job in
+        order, yielding every output as it lands."""
         import queue
         import threading
+        if not jobs:
+            return
+        lanes = min(int(workers), len(jobs))
         done = object()
         outputs: queue.Queue = queue.Queue()
-        pending = list(runs)
+        pending = list(jobs)
         lock = threading.Lock()
         stop = threading.Event()
 
@@ -452,8 +489,8 @@ class Drama3Engine(HiggsV3Engine):
                     with lock:
                         if not pending:
                             return
-                        chapter, chapter_rows = pending.pop(0)
-                    for out in chapter_outputs(chapter, chapter_rows):
+                        chapter, run, indices = pending.pop(0)
+                    for out in run_outputs(chapter, run, indices):
                         outputs.put(out)
                         if stop.is_set():
                             return
@@ -462,7 +499,7 @@ class Drama3Engine(HiggsV3Engine):
             finally:
                 outputs.put(done)
 
-        threads = [threading.Thread(target=lane, name=f'drama3-chapter-{n}', daemon=True)
+        threads = [threading.Thread(target=lane, name=f'drama3-lane-{n}', daemon=True)
                    for n in range(lanes)]
         for thread in threads:
             thread.start()

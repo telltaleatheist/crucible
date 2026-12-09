@@ -341,7 +341,8 @@ class AudiocppServedBackend:
                 f'{READY_TIMEOUT_SECONDS:.0f}s; its log is {self.server_log}')
         return grown
 
-    def speak(self, request: SpeechRequest, *, text_chunk_size: int, previous_takes=None):
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int, previous_takes=None,
+              history_anchor: bool = False):
         body = build_request_body(request, text_chunk_size, previous_takes)
         data = json.dumps(body).encode('utf-8')
         http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',

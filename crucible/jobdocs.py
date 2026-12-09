@@ -220,7 +220,8 @@ JOB_DOCS: dict[str, JobDoc] = {
         "`history` (the history it rendered with). A Drama 3 job's `done` also gives "
         "`render_options`: `engine`, `width`, `context_length`, `history` and each "
         "`sampling` key as `{value, source}`, the source being `job`, `setting`, `voice` "
-        "or `default`.",
+        "or `default`; and, when anchor+previous history ran in lanes, `lanes`: per "
+        "chapter `{chapter, anchor, lanes: [[index, ...], ...]}`.",
         example={
             "type": "tts",
             "model": "deathstalker",
@@ -255,6 +256,12 @@ JOB_DOCS: dict[str, JobDoc] = {
             "engines: on mlx it caps the main token and the codebook heads take "
             "min(top_k, 30); on audiocpp one top_k caps both. 4097 is every main-token "
             "candidate. Other engines refuse these options (`option_unsupported`).",
+            "With `anchor+previous` and a width above 1, a chapter renders its first chunk "
+            "(the anchor) alone, then splits the rest into contiguous lanes balanced by "
+            "characters (the width shared over the chapters by length); each lane renders "
+            "in order with the anchor plus its own previous take, and a lane's first chunk "
+            "gets the anchor alone. With as many chapters as the width, each chapter is one "
+            "lane. `previous` history never splits a chapter.",
             "A chunk that fails is listed in `failed` and does not fail the job; "
             "re-submit only those indexes, at the next take if you like.",
             "`retake: true` needs `band` (`pace_chars_per_sec`, `min_chars_per_sec`, "

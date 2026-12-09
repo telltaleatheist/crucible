@@ -151,7 +151,7 @@ def test_a_chapter_renders_in_order_each_chunk_with_the_last_take(worker, tmp_pa
     class Server:
         SUPPORTS_HISTORY = True
 
-        def speak(self, request, *, text_chunk_size, previous_takes=None):
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
             asked.append((request.text, [t for t, _ in previous_takes or ()]))
             return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
 
@@ -216,7 +216,7 @@ def test_pace_guard_log_renders_one_take_at_the_voices_sampling(worker, tmp_path
     class Server:
         SUPPORTS_HISTORY = True
 
-        def speak(self, request, *, text_chunk_size, previous_takes=None):
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
             asked.append(dict(request.sampling))
             return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
 
@@ -244,7 +244,7 @@ def test_chapters_render_side_by_side_each_in_order(worker, tmp_path) -> None:
     class Server:
         SUPPORTS_HISTORY = True
 
-        def speak(self, request, *, text_chunk_size, previous_takes=None):
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
             asked.append((request.text, [t for t, _ in previous_takes or ()]))
             return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
 
@@ -291,3 +291,49 @@ def test_a_drama3_voice_may_turn_the_pause_cap_back_on() -> None:
         'sample_rate = 24000', 'sample_rate = 24000\npause_cap_s = 1.5')
     with pytest.raises(VoiceError, match="pause_cap_s"):
         parse_voice(higgs, Path("ft.toml"), "ft")
+
+
+def test_lanes_split_a_chapter_after_its_anchor_balanced_by_characters(worker) -> None:
+    _, history, _, _ = worker
+    rows = [(i, "x" * n) for i, n in enumerate([500, 400, 450, 500, 380, 420, 470, 410, 390])]
+    one = history.plan_lanes(rows, {i: 8 for i in range(9)}, 4)
+    assert one == [{"chapter": 8, "anchor": 0, "lanes": [[1, 2], [3, 4], [5, 6], [7, 8]]}]
+    two = history.plan_lanes(rows, {i: (1 if i < 3 else 2) for i in range(9)}, 4)
+    assert [p["anchor"] for p in two] == [0, 3]
+    assert sum(len(p["lanes"]) for p in two) == 4
+    assert [i for p in two for lane in p["lanes"] for i in lane] == [1, 2, 4, 5, 6, 7, 8]
+    many = history.plan_lanes(rows, {i: i % 5 for i in range(9)}, 4)
+    assert all(len(p["lanes"]) <= 1 for p in many)
+
+
+def test_a_lane_starts_from_the_anchor_alone_then_carries_its_own_previous(worker, tmp_path) -> None:
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = 2
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    built.set_history("anchor+previous", chapters={i: 1 for i in range(5)},
+                      directory=str(tmp_path / "h"))
+    rows = [(0, "Anchor."), (1, "One."), (2, "Two."), (3, "Three."), (4, "Four.")]
+    out = sorted(index for index, *_ in built.render_many(rows, tracker=None))
+    assert out == [0, 1, 2, 3, 4]
+    seen = dict(asked)
+    assert seen["Anchor."] == []
+    assert seen["One."] == ["Anchor."] and seen["Two."] == ["Anchor.", "One."]
+    assert seen["Three."] == ["Anchor."] and seen["Four."] == ["Anchor.", "Three."]
+    assert built.last_lane_layout == [{"chapter": 1, "anchor": 0, "lanes": [[1, 2], [3, 4]]}]

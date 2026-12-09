@@ -54,7 +54,10 @@ class ChapterHistory:
         self.sample_rate = int(sample_rate)
         #: chunk index -> chapter (None: the batch is one chapter).
         self.chapters = dict(chapters or {})
+        #: CRU-66: chunk index -> lane within its chapter (None: the chapter's own run).
+        self.lanes: Dict[int, object] = {}
         self._anchor: Dict[object, _Take] = {}
+        #: (chapter, lane) -> that run's last accepted take.
         self._previous: Dict[object, _Take] = {}
 
     @property
@@ -63,6 +66,9 @@ class ChapterHistory:
 
     def chapter_of(self, index: int):
         return self.chapters.get(index)
+
+    def lane_of(self, index: int):
+        return self.lanes.get(int(index))
 
     def seed(self, chapter, text: str, path: str, seconds: float, role: str = 'previous') -> None:
         """A take accepted before this render (a resume). `role` anchor or previous."""
@@ -74,33 +80,35 @@ class ChapterHistory:
         if role == 'anchor':
             self._anchor[chapter] = take
         else:
-            self._previous[chapter] = take
+            self._previous[(chapter, None)] = take
             self._anchor.setdefault(chapter, take)
 
-    def takes_for(self, chapter) -> List[Tuple[str, str]]:
-        """(text, wav path) pairs, oldest first, for the chapter's next chunk."""
-        return [(t.text, t.path) for t in self._takes(chapter)]
+    def takes_for(self, chapter, lane=None) -> List[Tuple[str, str]]:
+        """(text, wav path) pairs, oldest first, for the next chunk of the chapter's run
+        (`lane`, CRU-66; None is the chapter's own)."""
+        return [(t.text, t.path) for t in self._takes(chapter, lane)]
 
-    def frames_for(self, chapter, frames_per_second: float) -> Tuple[int, int]:
+    def frames_for(self, chapter, frames_per_second: float, lane=None) -> Tuple[int, int]:
         """(audio frames, text characters) the history adds to the next prompt."""
-        takes = self._takes(chapter)
+        takes = self._takes(chapter, lane)
         return (int(sum(t.seconds for t in takes) * frames_per_second + 0.999),
                 sum(len(t.text) for t in takes))
 
-    def _takes(self, chapter) -> List[_Take]:
+    def _takes(self, chapter, lane=None) -> List[_Take]:
         if self.mode == NONE:
             return []
-        previous = self._previous.get(chapter)
-        if previous is None:
-            return []
-        if self.mode == PREVIOUS:
-            return [previous]
+        previous = self._previous.get((chapter, lane))
         anchor = self._anchor.get(chapter)
+        if self.mode == PREVIOUS:
+            return [] if previous is None else [previous]
+        if previous is None:
+            # A lane's first chunk (CRU-66): the chapter's anchor alone.
+            return [] if anchor is None else [anchor]
         if anchor is None or anchor is previous:
             return [previous]
         return [anchor, previous]
 
-    def accept(self, chapter, index: int, text: str, audio) -> str:
+    def accept(self, chapter, index: int, text: str, audio, lane=None) -> str:
         """Keep a chunk's accepted take as the chapter's history; returns its wav path."""
         import soundfile as sf
         os.makedirs(self.directory, exist_ok=True)
@@ -108,7 +116,7 @@ class ChapterHistory:
         sf.write(path, audio, self.sample_rate, subtype='PCM_16')
         take = _Take(text, path, len(audio) / float(self.sample_rate))
         self._anchor.setdefault(chapter, take)
-        self._previous[chapter] = take
+        self._previous[(chapter, lane)] = take
         return path
 
 
@@ -124,3 +132,59 @@ def chapter_runs(rows, chapters: Dict[int, object]):
             order.append(chapter)
         groups[chapter].append(row)
     return [(chapter, groups[chapter]) for chapter in order]
+
+
+def plan_lanes(rows, chapters: Dict[int, object], width: int):
+    """CRU-66: lay a history batch out in lanes so `width` rows can run at once.
+
+    Each chapter's first chunk is its ANCHOR and renders first, alone. The rest of the
+    chapter splits into contiguous lanes, balanced by characters, cut only at chunk
+    boundaries; every lane renders in order with the anchor plus its own previous take,
+    and a lane's first chunk gets the anchor alone. Lanes are shared out over the chapters
+    in proportion to their characters, at least one each, never more than a chapter has
+    chunks; with as many chapters as the width, each chapter is one lane (no split).
+
+    Returns [{'chapter', 'anchor': index, 'lanes': [[index, ...], ...]}] in chapter order.
+    """
+    runs = chapter_runs(rows, chapters)
+    plans = []
+    for chapter, chapter_rows in runs:
+        rest = chapter_rows[1:]
+        plans.append({'chapter': chapter, 'anchor': int(chapter_rows[0][0]), 'rest': rest,
+                      'chars': sum(len(text) for _, text in rest), 'count': 1 if rest else 0})
+    spare = max(0, int(width) - sum(plan['count'] for plan in plans))
+    while spare > 0:
+        best = max((plan for plan in plans if plan['count'] < len(plan['rest'])),
+                   key=lambda plan: plan['chars'] / max(plan['count'], 1), default=None)
+        if best is None:
+            break
+        best['count'] += 1
+        spare -= 1
+    out = []
+    for plan in plans:
+        lanes = _split(plan['rest'], plan['count']) if plan['rest'] else []
+        out.append({'chapter': plan['chapter'], 'anchor': plan['anchor'],
+                    'lanes': [[int(index) for index, _ in lane] for lane in lanes]})
+    return out
+
+
+def _split(rows, count: int):
+    """`rows` into `count` contiguous, non-empty parts with characters as even as the chunk
+    boundaries allow: each part closes at the boundary nearest its share of the total."""
+    count = max(1, min(int(count), len(rows)))
+    total = sum(len(text) for _, text in rows)
+    parts, current, running = [], [], 0
+    for at, row in enumerate(rows):
+        cuts_left = count - len(parts) - 1
+        rows_left = len(rows) - at          # this row included
+        if current and cuts_left > 0:
+            target = total * (len(parts) + 1) / count
+            overshoot = running + len(row[1]) - target
+            if overshoot > target - running or rows_left == cuts_left:
+                parts.append(current)
+                current = []
+        current.append(row)
+        running += len(row[1])
+    if current:
+        parts.append(current)
+    return parts
