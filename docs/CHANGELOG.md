@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.27 — 2026-12-09
+
 - **Every Drama 3 render setting is now a machine default you can change through Crucible, and a tts job can override each one (CRU-63).** Owen: "if they arent activated, it just renders without either".
   - **Machine defaults:** set in `[tts.drama3]`, changed with `PUT /v1/settings/tts/drama3`, each with a note.
     - `serving_env`: the engine. `"mlx"`, or unset for audio.cpp.
