@@ -53,6 +53,10 @@ BUILTIN_PROMPT = {
 #: The measured base (28.5 GiB, `crucible measure`, 2026-12-08) plus the overlay's dense
 #: tensors growing from Q8_0 to F16 (+1.2 GB, 130 tensors), plus margin. Declared.
 FUSED_ESTIMATE_BYTES = 34_000_000_000
+#: Drama 3 chunks (Owen, 2026-12-09): "chunks about 300 - 500 chars each". A fine-tune
+#: packs toward 400 under a cap of 500 unless its export or a flag says otherwise.
+DEFAULT_TARGET_CHARS = 400
+DEFAULT_MAX_CHARS = 500
 
 WORKER_ROOT = Path(__file__).resolve().parent / "jobs" / "tts" / "higgs"
 
@@ -279,6 +283,8 @@ def install(
         voice["pace"] = dict(before["pace"])
         carried = True
     target = target_chars if target_chars is not None else document.get("target_chars")
+    if target is None and not voice["pace"]:
+        target = DEFAULT_TARGET_CHARS
     if target is not None:
         pace = dict(voice["pace"])
         if carried:
@@ -294,6 +300,8 @@ def install(
     basis = max_chars_basis or document.get("max_chars_basis")
     if cap is None and before_arm.get("max_chars") is not None:
         cap, basis = before_arm["max_chars"], basis or before_arm.get("max_chars_basis")
+    if cap is None:
+        cap = DEFAULT_MAX_CHARS
     if cap is not None:
         arm = voice["backends"]["mlx-darwin"]
         arm["max_chars"] = int(cap)

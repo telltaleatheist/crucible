@@ -8,7 +8,8 @@ falls back to a voice's manifest for history, and nothing is a hand edit.
   width     job `width` > `max_num_seqs` > 1. audio.cpp always renders 1 at a time.
   context   job `context_length` > `context_length` > 4096, as a FLOOR: the worker sizes
             each chunk's context to what it needs and only memory limits it.
-  history   job `history` > `history` > none
+  history   job `history` > `history` > anchor+previous (Owen, 2026-12-09, replacing
+            decision #585: "anchor+history enabled, chunks about 300 - 500 chars each")
   sampling  per key, job `sampling` > `temperature`/`top_p`/`top_k` > the voice's own
 
 The `done` event reports each value with its source: job, setting, voice or default.
@@ -24,6 +25,8 @@ AUDIOCPP = "audiocpp"
 MLX = DRAMA3_MLX_SERVING_ENV
 ENGINES = (AUDIOCPP, MLX)
 HISTORY_MODES = ("none", "previous", "anchor+previous")
+#: Drama 3's history when neither the job nor the machine says (Owen, 2026-12-09).
+DEFAULT_HISTORY = "anchor+previous"
 SAMPLING_KEYS = ("temperature", "top_p", "top_k")
 
 
@@ -94,7 +97,8 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                               None if footprint is None else footprint.context_length,
                               DRAMA3_CONTEXT_LENGTH))
     chosen_history = pick("history", history,
-                          None if footprint is None else footprint.history, "none")
+                          None if footprint is None else footprint.history,
+                          DEFAULT_HISTORY)
     if chosen_history not in HISTORY_MODES:
         raise ValueError(f"history {chosen_history!r} is not one of {list(HISTORY_MODES)}")
     merged: dict[str, float] = {}
