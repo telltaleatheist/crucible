@@ -77,6 +77,12 @@ HISTORY_ENGINES = frozenset({DRAMA3})
 PACE_GUARD_KEY = "pace_guard"
 PACE_GUARD_MODES = ("retake", "log")
 
+# `[voice] pause_cap_s` (CRU-63, Owen: no Higgs protections on Drama 3 until tests show
+# they help). The render door's interior-pause trim is OFF for a Drama 3 voice unless the
+# voice states the longest interior pause it may keep, in seconds (Higgs's is 1.5).
+# Drama 3 only: Higgs keeps NARRATOR_MAX_INTERIOR_PAUSE_S.
+PAUSE_CAP_KEY = "pause_cap_s"
+
 PINS_FILE = "pins.toml"
 RESERVED_VOICE_IDS = frozenset({"pins"})
 
@@ -389,6 +395,8 @@ class VoiceManifest:
     history: str | None = None
     #: `[voice] pace_guard` (CRU-62); None states none, which is `retake`.
     pace_guard: str | None = None
+    #: `[voice] pause_cap_s` (CRU-63); None is no interior-pause cap (Drama 3).
+    pause_cap_s: float | None = None
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -454,6 +462,7 @@ class VoiceManifest:
             "test": self.test,
             "history": self.history,
             "pace_guard": self.pace_guard,
+            "pause_cap_s": self.pause_cap_s,
         }
 
 
@@ -1039,6 +1048,8 @@ def parse_document(
         test=bool(voice.get(TEST_KEY, False)),
         history=voice.get(HISTORY_KEY),
         pace_guard=voice.get(PACE_GUARD_KEY),
+        pause_cap_s=(None if voice.get(PAUSE_CAP_KEY) is None
+                     else float(voice[PAUSE_CAP_KEY])),
     )
 
 
@@ -1084,8 +1095,21 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
     }
     check_table(
         f"{path.name} [voice]", scalars, _VOICE_REQUIRED,
-        {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str}, error=VoiceError
+        {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str, PAUSE_CAP_KEY: object},
+        error=VoiceError
     )
+    cap = voice.get(PAUSE_CAP_KEY)
+    if cap is not None:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
+            raise VoiceError(
+                f"{path.name}: voice.pause_cap_s {cap!r} is not a length in seconds above 0; "
+                "leave it out for no cap"
+            )
+        if voice["narrator_engine"] != DRAMA3:
+            raise VoiceError(
+                f"{path.name}: voice.pause_cap_s is for a {DRAMA3} voice; a "
+                f"{voice['narrator_engine']} voice takes NARRATOR_MAX_INTERIOR_PAUSE_S"
+            )
     guard = voice.get(PACE_GUARD_KEY)
     if guard is not None:
         if guard not in PACE_GUARD_MODES:
@@ -1337,6 +1361,8 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
         voice[HISTORY_KEY] = manifest.history
     if manifest.pace_guard is not None:
         voice[PACE_GUARD_KEY] = manifest.pace_guard
+    if manifest.pause_cap_s is not None:
+        voice[PAUSE_CAP_KEY] = manifest.pause_cap_s
 
     pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:

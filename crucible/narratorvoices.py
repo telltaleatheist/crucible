@@ -154,6 +154,8 @@ def voice_entry(
             entry["overlayDir"] = str(weights_dir)
         if manifest.pace_guard is not None:
             entry["paceGuard"] = manifest.pace_guard
+        if manifest.pause_cap_s is not None:
+            entry["pauseCapS"] = manifest.pause_cap_s
     if clip is not None:
         entry["clips"] = [clip.to_dict()]
     if spec.max_chars is not None:

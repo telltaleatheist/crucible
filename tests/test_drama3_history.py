@@ -255,3 +255,37 @@ def test_chapters_render_side_by_side_each_in_order(worker, tmp_path) -> None:
     seen = dict(asked)
     assert seen == {"A1.": [], "A2.": ["A1."], "B1.": [], "B2.": ["B1."]}
     assert [t for t, _ in asked if t.startswith("A")] == ["A1.", "A2."]
+
+
+def test_drama3_trims_no_interior_pause_unless_its_voice_asks(worker, monkeypatch, tmp_path) -> None:
+    engine, _, _, serve_worker = worker
+    monkeypatch.delenv("NARRATOR_MAX_INTERIOR_PAUSE_S", raising=False)
+
+    class Higgs:
+        SAMPLE_RATE = 24000
+
+    serve_worker.set_active_engine_audio(24000, False, engine=Higgs())
+    assert serve_worker.render_pause_cap() == 1.5
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf))
+    serve_worker.set_active_engine_audio(44100, False, engine=built)
+    assert serve_worker.render_pause_cap() is None
+    built.config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                       pause_cap_s=2.0)
+    assert serve_worker.render_pause_cap() == 2.0
+    serve_worker.set_active_engine_audio(24000, False)
+
+
+def test_a_drama3_voice_may_turn_the_pause_cap_back_on() -> None:
+    text = _voice_text().replace('history = "previous"', 'history = "previous"\npause_cap_s = 1.5')
+    assert parse_voice(text, Path("ft.toml"), "ft").pause_cap_s == 1.5
+    assert parse_voice(_voice_text(), Path("ft.toml"), "ft").pause_cap_s is None
+    with pytest.raises(VoiceError, match="pause_cap_s"):
+        parse_voice(text.replace("pause_cap_s = 1.5", "pause_cap_s = 0"), Path("ft.toml"), "ft")
+    higgs = _voice_text(engine="higgs-v3", history=None).replace(
+        'sample_rate = 24000', 'sample_rate = 24000\npause_cap_s = 1.5')
+    with pytest.raises(VoiceError, match="pause_cap_s"):
+        parse_voice(higgs, Path("ft.toml"), "ft")

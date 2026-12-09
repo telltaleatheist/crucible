@@ -120,6 +120,9 @@ class Drama3Config:
     #: `[voice] pace_guard` (CRU-62): 'retake' (the shared ladder, as before) or 'log' (one
     #: take per chunk at the voice's own sampling, pace logged only).
     pace_guard: str = 'retake'
+    #: `[voice] pause_cap_s` (CRU-63): the longest interior pause the render door keeps;
+    #: None (the default) trims nothing - no Higgs protection runs on Drama 3 unasked.
+    pause_cap_s: Optional[float] = None
 
     def __post_init__(self):
         if not isinstance(self.voice, (ClipsVoice, DefaultVoice)):
@@ -459,6 +462,12 @@ class Drama3Engine(HiggsV3Engine):
         finally:
             stop.set()
 
+    def pause_cap_seconds(self):
+        """The render door's interior-pause cap for this voice (serve/worker.py
+        render_pause_cap): None, off, unless the voice states `pause_cap_s` (CRU-63)."""
+        cap = getattr(self.config, 'pause_cap_s', None)
+        return None if cap is None else float(cap)
+
     def _pace_tracker(self):
         tracker = getattr(self, '_pace', None)
         if tracker is None:
@@ -530,7 +539,8 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
         context_tokens=served.context_length(),
         backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir,
-        pace_guard=entry.get('paceGuard') or 'retake')
+        pace_guard=entry.get('paceGuard') or 'retake',
+        pause_cap_s=entry.get('pauseCapS'))
     where = gguf_path if backend != MLX_BACKEND else (
         f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else ''))
     log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {backend} {where}, sampling "

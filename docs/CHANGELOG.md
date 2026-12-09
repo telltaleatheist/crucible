@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 no longer trims long interior pauses unless its voice asks (CRU-63).** The 1.5 s interior-pause cap is a Higgs protection, and Owen's ruling is that none run on Drama 3 until tests show they help. A Drama 3 voice turns it back on with `[voice] pause_cap_s = <seconds>`. Higgs keeps `NARRATOR_MAX_INTERIOR_PAUSE_S` (1.5 s) as before.
+
 ## 3.11.25 — 2026-12-08
 
 - **`crucible voices install-fused --target-chars` replaces a band an earlier install left (CRU-62).** A voice packs to a band or to a target, never both, so re-installing deathstalker-drama3 with `--target-chars 550` was refused while its manifest kept the old 300–1000 band. Now the target replaces the carried band and says so. A band the export's own voice.json states, stated together with a target, is still refused.

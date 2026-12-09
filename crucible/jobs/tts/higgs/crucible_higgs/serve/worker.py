@@ -643,11 +643,27 @@ def active_samplerate() -> int:
     return _ACTIVE_SAMPLERATE
 
 
-def set_active_engine_audio(samplerate: int, pads: bool) -> None:
+#: The loaded engine's own interior-pause cap, when it states one (CRU-63): an engine
+#: with `pause_cap_seconds()` decides for itself (Drama 3: off unless its voice turns it
+#: on); every other engine keeps NARRATOR_MAX_INTERIOR_PAUSE_S (Higgs: 1.5 s).
+_ENGINE_PAUSE_CAP = None
+
+
+def set_active_engine_audio(samplerate: int, pads: bool, engine=None) -> None:
     """Adopt the loaded engine's audio facts. Called once per engine load."""
-    global _ACTIVE_SAMPLERATE, _ACTIVE_PADS
+    global _ACTIVE_SAMPLERATE, _ACTIVE_PADS, _ENGINE_PAUSE_CAP
     _ACTIVE_SAMPLERATE = int(samplerate)
     _ACTIVE_PADS = bool(pads)
+    own = getattr(engine, 'pause_cap_seconds', None)
+    _ENGINE_PAUSE_CAP = own if callable(own) else None
+
+
+def render_pause_cap():
+    """The interior-pause cap the render door applies now: the engine's own answer when
+    it has one, else the environment's (pause_cap.max_pause_seconds). None is off."""
+    if _ENGINE_PAUSE_CAP is not None:
+        return _ENGINE_PAUSE_CAP()
+    return max_pause_seconds()
 
 
 class BatchRefused(ValueError):
@@ -1043,7 +1059,8 @@ class StreamServer:
             # trim describe THIS engine instead of a module constant.
             set_active_engine_audio(getattr(self.orph, 'SAMPLE_RATE',
                                             DEFAULT_SAMPLERATE),
-                                    bool(getattr(self.orph, 'pads', True)))
+                                    bool(getattr(self.orph, 'pads', True)),
+                                    engine=self.orph)
             send_response('status', {'message': 'Model loaded'})
         else:
             # Warm engine. NOT EVERY ENGINE CAN SWITCH IN PLACE, and an engine
@@ -1520,7 +1537,7 @@ class StreamServer:
             cuts = None
             if door == FOR_RENDER:
                 audio, cuts = cap_interior_pauses(
-                    audio, active_samplerate(), max_pause_seconds())
+                    audio, active_samplerate(), render_pause_cap())
                 for cut in cuts:
                     print(f'[narrator.serve] PAUSE CUT row {it.get("i")}: an interior '
                           f'pause of {cut["fromS"]:.2f}s at {cut["atS"]:.2f}s cut to '
