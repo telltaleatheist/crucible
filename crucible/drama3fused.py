@@ -279,11 +279,22 @@ def install(
                         or DEFAULT_FUSED_HISTORY)
     if before.get("pace_guard"):
         voice["pace_guard"] = before["pace_guard"]
+    carried = False
     if not voice["pace"] and isinstance(before.get("pace"), dict):
         voice["pace"] = dict(before["pace"])
+        carried = True
     target = target_chars if target_chars is not None else document.get("target_chars")
     if target is not None:
-        voice["pace"] = {**voice["pace"], "target_chars": int(target)}
+        pace = dict(voice["pace"])
+        if carried:
+            # A voice packs to a band or to a target, never both. A target stated now
+            # replaces the band an earlier install left; a band voice.json states is the
+            # export's own, and stating both there is still refused.
+            for key in ("safe_min_chars", "safe_max_chars"):
+                if pace.pop(key, None) is not None:
+                    say(f"[voice.pace] {key} from the earlier install is dropped: the "
+                        f"voice now packs to target_chars {int(target)}")
+        voice["pace"] = {**pace, "target_chars": int(target)}
     cap = max_chars if max_chars is not None else document.get("max_chars")
     basis = max_chars_basis or document.get("max_chars_basis")
     if cap is None and before_arm.get("max_chars") is not None:

@@ -184,3 +184,50 @@ def test_a_relative_export_is_read_from_the_callers_directory(
     assert cli.caller_path(str(tmp_path / "abs")) == tmp_path / "abs"
     monkeypatch.chdir(caller)                     # run from a checkout: plain cwd
     assert cli.caller_path("export") == (caller / "export").resolve()
+
+
+def _reinstall(monkeypatch, tmp_path, **flags):
+    """install() for a cached build: the GGUF and its stamp are already there."""
+    import hashlib
+
+    monkeypatch.setenv("CRUCIBLE_HOME", str(tmp_path / "home"))
+    export = tmp_path / "export"
+    export.mkdir(exist_ok=True)
+    (export / "overlay.safetensors").write_bytes(b"overlay")
+    sha = hashlib.sha256(b"overlay").hexdigest()
+    document = json.loads(json.dumps(EXPORT))
+    document.update(status="release", fused={"sha256": sha}, band_chars=None)
+    (export / "voice.json").write_text(json.dumps(document), encoding="utf-8")
+    revision = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"
+    base_file = "base.gguf"
+    monkeypatch.setattr(drama3fused, "_base",
+                        lambda config, doc: (tmp_path / base_file, revision, base_file))
+    directory = tmp_path / "home" / "voices" / "_fused" / f"{revision[:12]}-{sha[:12]}"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / base_file).write_bytes(b"GGUF")
+    (directory / drama3fused.FUSED_STAMP).write_text("{}", encoding="utf-8")
+    said = []
+    drama3fused.install(None, "mlx-darwin", export, "ds", say=said.append, **flags)
+    path = tmp_path / "home" / "voices" / "ds.toml"
+    return parse_voice(path.read_text(encoding="utf-8"), path, "ds"), said, directory
+
+
+def test_a_reinstall_keeps_the_cap_and_a_stated_target_replaces_the_old_band(
+        monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    voice, _, directory = _reinstall(monkeypatch, tmp_path, max_chars=1000,
+                                     max_chars_basis="placeholder")
+    assert voice.history == "previous" and (directory / "overlay.safetensors").is_file()
+    assert voice.spec("mlx-darwin").max_chars == 1000
+    # an earlier install (or a hand edit) left a band; the next install keeps it...
+    path = tmp_path / "home" / "voices" / "ds.toml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("[voice.pace]\n", "[voice.pace]\nsafe_min_chars = 300\n"
+                                 "safe_max_chars = 1000\n", 1), encoding="utf-8")
+    voice, _, _ = _reinstall(monkeypatch, tmp_path)
+    assert (voice.pace.safe_min_chars, voice.pace.safe_max_chars) == (300, 1000)
+    assert voice.spec("mlx-darwin").max_chars == 1000
+    assert voice.spec("mlx-darwin").max_chars_basis == "placeholder"
+    # ...until a target is stated, which replaces it.
+    voice, said, _ = _reinstall(monkeypatch, tmp_path, target_chars=550)
+    assert voice.pace.target_chars == 550 and voice.pace.safe_max_chars is None
+    assert any("safe_max_chars" in line for line in said)
