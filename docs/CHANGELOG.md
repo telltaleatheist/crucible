@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.56 — 2026-12-10
+
 - **Drama 3 keeps the batch full across chapters (Owen, 2026-12-10).** In an anchor+previous job, a chapter's lanes now start the moment its own anchor is accepted, instead of after every chapter's anchor. Any free worker takes the next ready lane from any chapter. The lane plan is unchanged, so every chunk is prompted exactly as before; only the order of the work moves.
 
 ## 3.11.54 — 2026-12-10
