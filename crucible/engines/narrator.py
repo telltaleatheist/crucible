@@ -62,6 +62,8 @@ class Drama3Mlx:
     #: of it (`overlay_scope`, DRAMA3_MLX_OVERLAY_SCOPE).
     overlay_bits: int | None = None
     overlay_scope: str | None = None
+    #: CRU-67: history as generated codes or re-encoded audio (DRAMA3_MLX_HISTORY_CODES).
+    history_codes: str | None = None
 
 STACK_ENV_PREFIX_VARIABLE: dict[str, str] = {
     "sglang-omni": "HIGGS_SGL_ENV",
@@ -502,6 +504,8 @@ class NarratorEngine(SubprocessEngine):
                 environment["DRAMA3_MLX_OVERLAY_BITS"] = str(self._drama3_mlx.overlay_bits)
             if self._drama3_mlx.overlay_scope:
                 environment["DRAMA3_MLX_OVERLAY_SCOPE"] = self._drama3_mlx.overlay_scope
+            if self._drama3_mlx.history_codes:
+                environment["DRAMA3_MLX_HISTORY_CODES"] = self._drama3_mlx.history_codes
         return environment
 
     def stdio(self, log_handle: Any) -> dict[str, Any]:

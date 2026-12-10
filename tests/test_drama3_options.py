@@ -22,7 +22,8 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
         "audiocpp", "anchor+previous", 4096)
     assert options.sampling == VOICE
     assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
-                                "overlay_bits": None, "overlay_scope": None}
+                                "overlay_bits": None, "overlay_scope": None,
+                                "history_codes": None}
     shown = options.to_dict()
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
@@ -44,7 +45,8 @@ def test_the_machine_setting_then_the_job_win() -> None:
     assert (options.engine, options.width, options.history) == ("mlx", 4, "previous")
     assert options.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
     assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192,
-                                "overlay_bits": 8, "overlay_scope": "backbone"}
+                                "overlay_bits": 8, "overlay_scope": "backbone",
+                                "history_codes": "generated"}
     job = resolve(footprint, VOICE, engine="audiocpp", history="anchor+previous",
                   sampling={"top_k": 30}, context_length=12288, width=2)
     assert job.engine == "audiocpp" and job.launch()["max_num_seqs"] == 1
@@ -157,3 +159,17 @@ def test_a_resident_zeroshot_voice_on_another_engine_is_refused_not_unloaded() -
             _Ctx(), manifest, None, None, None,
             launch={"serving_env": None, "max_num_seqs": 8})
     assert caught.value.code == "voice_options_differ" and residency.unloaded == []
+
+
+def test_history_codes_default_generated_and_reencode_is_a_switch() -> None:
+    """CRU-67, Owen 2026-12-09: "F sounds fine to me"."""
+    footprint = tts_engine_record(DRAMA3, _block(serving_env="mlx", serving_env_note="n"))
+    assert resolve(footprint, VOICE).to_dict()["history_codes"] == {
+        "value": "generated", "source": "default"}
+    assert resolve(footprint, VOICE, history_codes="reencode").launch()["history_codes"] == "reencode"
+    setting = tts_engine_record(DRAMA3, _block(serving_env="mlx", serving_env_note="n",
+                                               history_codes="reencode",
+                                               history_codes_note="n"))
+    assert resolve(setting, VOICE).to_dict()["history_codes"]["source"] == "setting"
+    with pytest.raises(ConfigError, match="history_codes"):
+        tts_engine_record(DRAMA3, _block(history_codes="audio", history_codes_note="n"))

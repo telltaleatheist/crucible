@@ -183,6 +183,13 @@ class TtsParams(BaseModel):
         "`backbone` (the default; the tower, the fine acoustic detail, stays bf16) or "
         "`all`. Null uses `[tts.drama3] overlay_scope`, else backbone.",
     )
+    history_codes: Literal["generated", "reencode"] | None = Field(
+        default=None,
+        description="Drama 3 on mlx with history: how earlier takes are fed back, as the "
+        "codes they were generated from (`generated`, the default, faster) or their audio "
+        "re-encoded (`reencode`, as audio.cpp does). Null uses `[tts.drama3] history_codes`, "
+        "else generated. A resident voice started the other way is reloaded.",
+    )
     min_lane_chunks: int | None = Field(
         default=None,
         ge=1,
@@ -350,7 +357,7 @@ def _require_width(
 
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
-                                "overlay_bits", "overlay_scope")
+                                "overlay_bits", "overlay_scope", "history_codes")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -377,7 +384,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             engine=params.engine, width=params.width,
             context_length=params.context_length, history=params.history,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
-            overlay_scope=params.overlay_scope,
+            overlay_scope=params.overlay_scope, history_codes=params.history_codes,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
         )

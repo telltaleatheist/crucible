@@ -45,6 +45,8 @@ LEVER_KEYS: tuple[str, ...] = (
     "overlay_bits_note",
     "overlay_scope",
     "overlay_scope_note",
+    "history_codes",
+    "history_codes_note",
 )
 
 UNSET = "engine_footprint_unset"

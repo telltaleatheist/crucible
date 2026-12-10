@@ -37,6 +37,10 @@ DEFAULT_OVERLAY_BITS = 8
 DEFAULT_OVERLAY_SCOPE = "backbone"
 OVERLAY_BITS = (4, 8, 16)
 OVERLAY_SCOPES = ("backbone", "all")
+#: CRU-67, Owen 2026-12-09 ("F sounds fine to me"): on MLX a chunk's history turns carry the
+#: codes the earlier takes were generated from; reencode re-encodes their audio (audio.cpp's way).
+DEFAULT_HISTORY_CODES = "generated"
+HISTORY_CODES = ("generated", "reencode")
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,7 @@ class Drama3Options:
     min_lane_chunks: int = 3
     overlay_bits: int = DEFAULT_OVERLAY_BITS
     overlay_scope: str = DEFAULT_OVERLAY_SCOPE
+    history_codes: str = DEFAULT_HISTORY_CODES
 
     @property
     def serving_env(self) -> str | None:
@@ -62,7 +67,8 @@ class Drama3Options:
                 "max_num_seqs": self.width if self.engine == MLX else 1,
                 "context_length": self.context_length,
                 "overlay_bits": self.overlay_bits if self.engine == MLX else None,
-                "overlay_scope": self.overlay_scope if self.engine == MLX else None}
+                "overlay_scope": self.overlay_scope if self.engine == MLX else None,
+                "history_codes": self.history_codes if self.engine == MLX else None}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -80,6 +86,8 @@ class Drama3Options:
                              "source": self.sources["overlay_bits"]},
             "overlay_scope": {"value": self.overlay_scope if self.engine == MLX else None,
                               "source": self.sources["overlay_scope"]},
+            "history_codes": {"value": self.history_codes if self.engine == MLX else None,
+                              "source": self.sources["history_codes"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
                          for key, value in self.sampling.items()},
         }
@@ -90,7 +98,8 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             history: str | None = None, sampling: dict[str, Any] | None = None,
             min_lane_chunks: int | None = None,
             overlay_bits: int | None = None,
-            overlay_scope: str | None = None) -> Drama3Options:
+            overlay_scope: str | None = None,
+            history_codes: str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
     sources: dict[str, Any] = {}
@@ -151,7 +160,13 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                         DEFAULT_OVERLAY_SCOPE)
     if chosen_scope not in OVERLAY_SCOPES:
         raise ValueError(f"overlay_scope {chosen_scope!r} is backbone or all")
+    chosen_codes = pick("history_codes", history_codes,
+                        None if footprint is None else getattr(footprint, "history_codes", None),
+                        DEFAULT_HISTORY_CODES)
+    if chosen_codes not in HISTORY_CODES:
+        raise ValueError(f"history_codes {chosen_codes!r} is generated or reencode")
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
-                         overlay_bits=int(chosen_bits), overlay_scope=chosen_scope)
+                         overlay_bits=int(chosen_bits), overlay_scope=chosen_scope,
+                         history_codes=chosen_codes)

@@ -54,13 +54,14 @@ OVERLAY_SCOPE_ENV = 'DRAMA3_MLX_OVERLAY_SCOPE'
 CODEC_DTYPE_ENV = 'DRAMA3_MLX_CODEC_DTYPE'
 
 
-#: CRU-67: 'generated' prompts history with the codes a take was generated from; unset or
-#: 'reencode' re-encodes the take's audio, as audio.cpp's previous_takes does.
+#: CRU-67: 'generated' (unset; Owen 2026-12-09 "F sounds fine to me") prompts history with
+#: the codes a take was generated from; 'reencode' re-encodes the take's audio, as audio.cpp's
+#: previous_takes does.
 HISTORY_CODES_ENV = 'DRAMA3_MLX_HISTORY_CODES'
 
 
 def history_codes() -> str:
-    raw = (os.environ.get(HISTORY_CODES_ENV) or 'reencode').strip()
+    raw = (os.environ.get(HISTORY_CODES_ENV) or 'generated').strip()
     if raw not in ('reencode', 'generated'):
         raise ValueError(f'{HISTORY_CODES_ENV}={raw}: reencode or generated.')
     return raw

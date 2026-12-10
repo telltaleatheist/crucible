@@ -2142,6 +2142,9 @@ export interface RenderOptions {
   /** Drama 3 on mlx: which overlay linears overlayBits covers; backbone (default) keeps the
    * tower bf16. */
   readonly overlayScope?: 'backbone' | 'all';
+  /** Drama 3 on mlx with history: earlier takes as their generated codes (default) or their
+   * audio re-encoded, as audio.cpp does. */
+  readonly historyCodes?: 'generated' | 'reencode';
   /** Aborts the submit itself, not a job that was already queued. */
   readonly signal?: AbortSignal;
 }

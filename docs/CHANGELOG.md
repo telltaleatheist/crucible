@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on MLX now feeds a chunk's history (the chapter anchor and the previous take) as the codes those takes were generated from, instead of re-encoding their audio (CRU-67).** Owen compared the two by ear: "F sounds fine to me". The prompt keeps audio.cpp's turn layout.
+  - The job skips about 33 s of re-encoding, and its prefill drops from about 100 s to 66 s.
+  - Speed, on owens-mac-studio, width 8, D overlay, 48-chunk anchor+previous job: 3.17x realtime before, 3.53x now.
+  - `[tts.drama3] history_codes = "reencode"` or `params.history_codes` switches back. `render_options` shows the value and its source.
+
 - **A GPU tracker on every machine: any program can mark the GPU as in use and say who it is (CRU-67).** Owen: "its just a method of keeping track of who's using what and when". A mark blocks nothing.
   - **Marking:** `POST /v1/gpu/marks` takes `{who, why?, pid?, pid_space?, until?}`. `PUT` refreshes a mark, and `DELETE` releases any mark, whoever set it.
   - **Seeing it:** `GET /v1/gpu` shows the marks next to Crucible's own use (resident, claim, update hold, running jobs) and a `free` flag. The same picture is mirrored to `~/.crucible/gpu.json`, and the desktop app shows "Marked in use".

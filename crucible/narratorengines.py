@@ -133,6 +133,9 @@ class EngineFootprint:
     overlay_bits_note: str | None = None
     overlay_scope: str | None = None
     overlay_scope_note: str | None = None
+    # CRU-67: earlier takes as their generated codes (unset) or re-encoded audio, on MLX.
+    history_codes: str | None = None
+    history_codes_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -152,6 +155,7 @@ class EngineFootprint:
             "min_lane_chunks", "min_lane_chunks_note",
             "overlay_bits", "overlay_bits_note",
             "overlay_scope", "overlay_scope_note",
+            "history_codes", "history_codes_note",
         ):
             value = getattr(self, key)
             if value is not None:

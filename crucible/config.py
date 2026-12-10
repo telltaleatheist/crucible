@@ -972,6 +972,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "overlay_bits_note": str,
     "overlay_scope": str,
     "overlay_scope_note": str,
+    "history_codes": str,
+    "history_codes_note": str,
 }
 
 
@@ -1090,6 +1092,13 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
             raise ConfigError(
                 f"{where}: overlay_bits is Drama 3's MLX fine-tune overlay precision: 8 (the "
                 "default), 4, or 16 for bf16 as trained")
+        history_codes = _tts_engine_lever(where, block, "history_codes")
+        if history_codes is not None and (engine != DRAMA3
+                                          or history_codes not in ("generated", "reencode")):
+            raise ConfigError(
+                f"{where}: history_codes is how Drama 3 on MLX feeds earlier takes back: "
+                "generated (the default; the codes each take was generated from) or reencode "
+                "(its audio re-encoded, as audio.cpp does)")
         overlay_scope = _tts_engine_lever(where, block, "overlay_scope")
         if overlay_scope is not None and (engine != DRAMA3
                                           or overlay_scope not in ("backbone", "all")):
@@ -1137,6 +1146,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 overlay_bits_note=block.get("overlay_bits_note"),
                 overlay_scope=overlay_scope,
                 overlay_scope_note=block.get("overlay_scope_note"),
+                history_codes=history_codes,
+                history_codes_note=block.get("history_codes_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
             )
         )
