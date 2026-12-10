@@ -40,8 +40,7 @@ AUDIOCPP_HEADS_NOTE = ("audio.cpp applies one top_k to the main token and the co
                        "heads, so the heads are uncapped here too (mlx and sglang cap them "
                        "at 30)")
 SGLANG_NO_SEED = "sglang-omni refuses a seed, so a PC take can't be reproduced"
-SGLANG_REENCODE = ("sglang-omni returns audio only, so the earlier takes' audio is "
-                   "re-encoded")
+
 HISTORY_MODES = ("none", "previous", "anchor+previous")
 #: Drama 3's history when neither the job nor the machine says (Owen, 2026-12-09).
 DEFAULT_HISTORY = "anchor+previous"
@@ -86,7 +85,7 @@ class Drama3Options:
                 "context_length": self.context_length,
                 "overlay_bits": self.overlay_bits if self.engine == MLX else None,
                 "overlay_scope": self.overlay_scope if self.engine == MLX else None,
-                "history_codes": self.history_codes if self.engine == MLX else None}
+                "history_codes": self.history_codes if self.engine in BATCHED else None}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -105,11 +104,8 @@ class Drama3Options:
                              "source": self.sources["overlay_bits"]},
             "overlay_scope": {"value": self.overlay_scope if self.engine == MLX else None,
                               "source": self.sources["overlay_scope"]},
-            "history_codes": (
-                {"value": "reencode", "source": "engine", "note": SGLANG_REENCODE}
-                if self.engine == SGLANG
-                else {"value": self.history_codes if self.engine == MLX else None,
-                      "source": self.sources["history_codes"]}),
+            "history_codes": {"value": self.history_codes if self.engine in BATCHED else None,
+                              "source": self.sources["history_codes"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key],
                                **({"note": AUDIOCPP_HEADS_NOTE}
                                   if key == "top_k" and self.engine == AUDIOCPP

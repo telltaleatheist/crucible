@@ -224,8 +224,9 @@ JOB_DOCS: dict[str, JobDoc] = {
         "chapter `{chapter, anchor, lanes: [[index, ...], ...], seams: [{at, "
         "paragraph_start}]}`. On a cuda-linux machine Drama 3 runs on `sglang` "
         "(sglang-omni, source `machine`): it takes no seed, so `render_options.seed` is "
-        "null and a take can't be reproduced, and history re-encodes the earlier takes' "
-        "audio (`history_codes` `reencode`).",
+        "null and a take can't be reproduced. History sends the codes the earlier takes "
+        "were generated from (`history_codes` `generated`, the default; `reencode` sends "
+        "their audio for the server to encode).",
         example={
             "type": "tts",
             "model": "deathstalker",

@@ -77,6 +77,8 @@ class Drama3Sgl:
     codec_dir: Path
     #: sglang's max_running_requests, the render width.
     width: int
+    #: History as the generated codes (the drama3-codes-out patch) or re-encoded audio.
+    history_codes: str | None = None
 
 
 DRAMA3_SGL_ENV_VARIABLE = "DRAMA3_SGL_ENV"
@@ -572,6 +574,8 @@ class NarratorEngine(SubprocessEngine):
             environment[DRAMA3_SGL_MODEL_VARIABLE] = str(self._drama3_sgl.model_dir)
             environment[DRAMA3_SGL_CODEC_VARIABLE] = str(self._drama3_sgl.codec_dir)
             environment[DRAMA3_SGL_WIDTH_VARIABLE] = str(self._drama3_sgl.width)
+            if self._drama3_sgl.history_codes:
+                environment["DRAMA3_HISTORY_CODES"] = self._drama3_sgl.history_codes
             environment[DRAMA3_SGL_PORT_VARIABLE] = str(find_free_port())
             log_path = Path(self.log_path)
             environment[DRAMA3_SERVER_LOG_VARIABLE] = str(

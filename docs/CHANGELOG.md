@@ -7,6 +7,10 @@ notes.
 
 ## Unreleased
 
+- **On the PC, a Drama 3 chapter's history goes back as the codes its takes were generated from (CRU-56).** The server no longer re-encodes those takes on the CPU, which cost about 35 s a chunk on owens-pc and made anchor+previous render at 1.7x realtime against 7.2x without history.
+  - A new env patch, `sglang-omni-drama3-codes-out`, writes each request's codes for narrator to read. The narrator applies it at load.
+  - `history_codes` (`generated`, the default, or `reencode`) now works on sglang as it does on MLX.
+
 - **`PUT /v1/settings/tts/drama3` works on a PC that predates Drama 3 there (CRU-56).** It used to be refused as `engine_footprint_unset`, because `crucible init` never wrote that table on cuda-linux. The first lever change now starts the table from the PC's numbers: width 4 and a context floor of 8192.
 
 - **Every Drama 3 voice renders at Fish's own sampling (CRU-71).** That is temperature 1.0, top_p 0.9 and the main token uncapped (top_k 4097). On mlx and sglang the codebook heads cap at 30. Owen, 2026-12-10: "I want to use fish sampling across the board for everything. Old sampling can just be Higgs sampling".

@@ -117,7 +117,9 @@ def test_on_the_pc_the_options_are_sglang_with_its_limits_said() -> None:
     shown = options.to_dict()
     assert shown["engine"] == {"value": SGLANG, "source": "machine"}
     assert shown["seed"]["value"] is None and "refuses a seed" in shown["seed"]["note"]
-    assert shown["history_codes"]["value"] == "reencode"
+    assert shown["history_codes"] == {"value": "generated", "source": "default"}
+    assert resolve(None, {}, backend_kind="cuda-linux",
+                   history_codes="reencode").launch()["history_codes"] == "reencode"
     assert resolve(None, {}, backend_kind="cuda-linux", width=2).launch()["max_num_seqs"] == 2
     with pytest.raises(ValueError, match="doesn't run on this PC"):
         resolve(None, {}, backend_kind="cuda-linux", engine="mlx")
@@ -175,3 +177,49 @@ def test_the_narrator_applies_missing_drama3_patches_before_it_starts(
         stall_guard=None, voices=_Voices(tmp_path), mlx_total_bytes=None, drama3_sgl=sgl)
     narrator._require_drama3_patched(env)
     assert seen == [(envpatches.DRAMA3_SGL_PATCHES, env)]
+
+
+def test_history_with_known_codes_sends_them_instead_of_the_audio(worker, tmp_path) -> None:
+    _, sgl_served, protocol = worker
+    anchor = _wav(tmp_path / "a.wav", b"anchor")
+    previous = _wav(tmp_path / "p.wav", b"previous")
+    request = protocol.SpeechRequest(text="Now.", voice=protocol.DefaultVoice(name="ds"),
+                                     max_new_tokens=10)
+    codes = [[1, 2, 3]] * 10
+    body = sgl_served.build_request_body(
+        request, [("Anchor.", str(anchor)), ("Previous.", str(previous))],
+        {str(anchor.resolve()): codes})
+    first, second = body["references"]
+    assert first == {"vq_codes": codes, "text": DRAMA3_HISTORY_MARK + "Anchor."}
+    assert "data" in second and "vq_codes" not in second      # no codes known: the audio
+
+
+def test_the_backend_takes_the_codes_the_server_wrote_and_pins_them_to_the_take(
+    worker, tmp_path, monkeypatch
+) -> None:
+    import numpy as np
+    _, sgl_served, _ = worker
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.delenv(sgl_served.HISTORY_CODES_ENV, raising=False)
+    backend = sgl_served.SglServedBackend(env_prefix=str(tmp_path), model_dir=str(model),
+                                         port=1)
+    assert backend.history_codes == "generated"
+    assert backend.launch_environment()[sgl_served.CODES_DIR_ENV] == backend.codes_dir
+    import os
+    os.makedirs(backend.codes_dir, exist_ok=True)
+    written = np.arange(30, dtype=np.int16).reshape(10, 3)
+    np.save(os.path.join(backend.codes_dir, "speech-abc.npy"), written)
+    codes = backend._take_codes("speech-abc")
+    assert codes == written.astype(int).tolist()
+    assert not os.listdir(backend.codes_dir)                   # read once, removed
+    audio = np.zeros(10, dtype=np.float32)
+    backend._recent_codes.append((audio, codes))
+    assert backend.note_take(str(tmp_path / "take-1.wav"), audio)
+    assert backend._codes_by_path[str((tmp_path / "take-1.wav").resolve())] == codes
+    assert not backend.note_take(str(tmp_path / "take-2.wav"), np.zeros(10, np.float32))
+    monkeypatch.setenv(sgl_served.HISTORY_CODES_ENV, "reencode")
+    off = sgl_served.SglServedBackend(env_prefix=str(tmp_path), model_dir=str(model), port=2)
+    assert sgl_served.CODES_DIR_ENV not in off.launch_environment()
+    assert off._take_codes("speech-abc") is None

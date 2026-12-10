@@ -545,7 +545,7 @@ def _drama3_sgl(home: Path, launch: dict[str, Any], weights_dir: Path,
     return engines.Drama3Sgl(
         env_prefix=Path(python).parent.parent, model_dir=Path(weights_dir),
         codec_dir=_drama3_codec_dir(home, Path(weights_dir)),
-        width=int(launch["max_num_seqs"]))
+        width=int(launch["max_num_seqs"]), history_codes=launch.get("history_codes"))
 
 
 def _drama3_codec_dir(home: Path, weights_dir: Path) -> Path:

@@ -674,6 +674,29 @@ def _drama3_history_patch(rel: str, stem: str) -> EnvPatch:
     )
 
 
+DRAMA3_CODES_OUT_SCRIPT = "patch_sglang_omni_drama3_codes_out.py"
+DRAMA3_CODES_OUT_TAG = (
+    "# PATCH (crucible drama3-codes-out v1, envs/tts/patches/patch_sglang_omni_drama3_codes_out.py)"
+)
+#: The server variable naming where the engine stage writes a request's codes.
+DRAMA3_CODES_DIR_ENV = "CRUCIBLE_DRAMA3_CODES_DIR"
+SGLANG_OMNI_DRAMA3_CODES_OUT = EnvPatch(
+    id="sglang-omni-drama3-codes-out",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/request_builders.py",
+    marker=DRAMA3_CODES_OUT_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_CODES_OUT_SCRIPT,
+    why=(
+        "sglang-omni 0.2.0 returns Drama 3's audio only, so Crucible's history re-encoded "
+        "every earlier take on the CPU (~35 s a chunk on owens-pc). The patch writes each "
+        "request's generated codes to CRUCIBLE_DRAMA3_CODES_DIR (unset: nothing), and "
+        "narrator sends them back as the history's codes (CRU-56)"
+    ),
+    versions=("0.2.0",),
+)
+
 SGLANG_OMNI_DRAMA3_HISTORY_PROMPT = _drama3_history_patch("prompt.py", "prompt")
 SGLANG_OMNI_DRAMA3_HISTORY_REQUEST = _drama3_history_patch("speech_request.py", "request")
 
@@ -686,6 +709,7 @@ DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER,
     SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
     SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
+    SGLANG_OMNI_DRAMA3_CODES_OUT,
 )
 
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
@@ -706,6 +730,7 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER,
     SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
     SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
+    SGLANG_OMNI_DRAMA3_CODES_OUT,
 )
 
 

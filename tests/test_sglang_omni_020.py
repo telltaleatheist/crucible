@@ -50,6 +50,7 @@ DRAMA3_IDS = {
     envpatches.SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER.id,
     envpatches.SGLANG_OMNI_DRAMA3_HISTORY_PROMPT.id,
     envpatches.SGLANG_OMNI_DRAMA3_HISTORY_REQUEST.id,
+    envpatches.SGLANG_OMNI_DRAMA3_CODES_OUT.id,
 }
 DRAMA3_FIXTURES = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3"
 HISTORY_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_HISTORY_SCRIPT
@@ -76,7 +77,7 @@ def make_020_env(root: Path, *, s2pro: dict[str, str] | None = None) -> Path:
         handle.write(DRAMA3_STOCK.read_text(encoding="utf-8"))
     with open(env / VOCODER_REL, "w", encoding="utf-8", newline="") as handle:
         handle.write(VOCODER_STOCK.read_text(encoding="utf-8"))
-    for name in ("prompt.py", "speech_request.py"):
+    for name in ("prompt.py", "speech_request.py", "request_builders.py"):
         with open(env / DRAMA3_PACKAGE_REL / name, "w", encoding="utf-8", newline="") as handle:
             handle.write((DRAMA3_FIXTURES / f"{name}.txt").read_text(encoding="utf-8"))
     return env
@@ -244,6 +245,7 @@ def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) 
         envpatches.DRAMA3_DECODE_ONLY_VOCODER_SCRIPT,
         envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT,
         envpatches.DRAMA3_HISTORY_SCRIPT,
+        envpatches.DRAMA3_CODES_OUT_SCRIPT,
     ])
     every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
     assert {rows[i] for i in every} == {"applied"}
@@ -658,3 +660,40 @@ def test_drama3_history_refuses_a_drifted_anchor_and_writes_nothing(tmp_path: Pa
     assert done.returncode == 2 and "ANCHOR_NOT_FOUND" in done.stderr
     assert target.read_text(encoding="utf-8") == drifted
     assert not (env / DRAMA3_PACKAGE_REL / "prompt.py.orig").exists()
+
+
+CODES_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_CODES_OUT_SCRIPT
+
+
+def test_drama3_codes_out_writes_each_requests_codes_where_narrator_reads_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import torch
+
+    env = make_020_env(tmp_path)
+    done = subprocess.run([sys.executable, str(CODES_SCRIPT), str(env)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    body = (env / DRAMA3_PACKAGE_REL / "request_builders.py").read_text(encoding="utf-8")
+    compile(body, "request_builders.py", "exec")
+    assert body.count(envpatches.DRAMA3_CODES_OUT_TAG) == 3
+    assert envpatches.DRAMA3_CODES_DIR_ENV in body
+    # The writer on its own: frames [T, 1 + 10] -> int16 [10, T] under the request id.
+    start = body.index("def _crucible_write_codes")
+    end = body.index("class Drama3ResultAdapter")
+    scope = {"os": __import__("os"), "torch": torch}
+    exec(body[start:end], scope)
+    out = tmp_path / "codes"
+    monkeypatch.setenv(envpatches.DRAMA3_CODES_DIR_ENV, str(out))
+    frames = torch.arange(3 * 11, dtype=torch.int64).reshape(3, 11)
+    scope["_crucible_write_codes"]("speech-1/x", frames)
+    import numpy as np
+    saved = np.load(out / "speech-1_x.npy")
+    assert saved.dtype == np.int16 and saved.shape == (10, 3)
+    assert (saved == frames[:, 1:].T.numpy()).all()
+    monkeypatch.delenv(envpatches.DRAMA3_CODES_DIR_ENV)
+    scope["_crucible_write_codes"]("speech-2", frames)
+    assert not (out / "speech-2.npy").exists()
+    again = subprocess.run([sys.executable, str(CODES_SCRIPT), str(env)],
+                           capture_output=True, text=True, timeout=60)
+    assert again.returncode == 0 and "ALREADY_PATCHED " in again.stdout

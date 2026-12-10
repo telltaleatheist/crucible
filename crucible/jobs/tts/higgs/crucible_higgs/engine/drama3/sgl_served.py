@@ -23,6 +23,9 @@ fishaudio_drama3, 0.2.0):
             sglang-omni-drama3-history: each rides the request's `references` with its
             text marked (HISTORY_MARK). The take's audio goes as a WAV and the server's
             preprocessing encodes it (on the CPU), as audio.cpp re-encodes it.
+  codes     the server writes each request's generated codes (the drama3-codes-out
+            patch) and the history sends those back as `vq_codes`, so no take is
+            re-encoded (~35 s a chunk on the CPU, owens-pc); `reencode` sends the audio.
   prefix    no reuse: Drama 3 runs with the radix cache off (engine_builder.py).
 """
 from __future__ import annotations
@@ -58,6 +61,11 @@ WIDTH_ENV = 'DRAMA3_SGL_WIDTH'
 CONTEXT_ENV = 'DRAMA3_SGL_CONTEXT'
 FRACTION_ENV = 'DRAMA3_SGL_FRACTION'
 SERVER_LOG_ENV = 'DRAMA3_SERVER_LOG'
+#: 'generated' (unset) sends a take's history as the codes it was generated from, which the
+#: drama3-codes-out patch writes; 'reencode' sends its audio for the server to encode.
+HISTORY_CODES_ENV = 'DRAMA3_HISTORY_CODES'
+#: The server variable the drama3-codes-out patch writes a request's codes under.
+CODES_DIR_ENV = 'CRUCIBLE_DRAMA3_CODES_DIR'
 #: `[tts.drama3] context_length` (Crucible writes it for every engine under this name).
 CONTEXT_LENGTH_ENV = 'HIGGS_CONTEXT_LENGTH'
 
@@ -115,7 +123,15 @@ def _wav_b64(path: str) -> str:
         return base64.b64encode(handle.read()).decode('ascii')
 
 
-def build_request_body(request: SpeechRequest, previous_takes=None) -> dict:
+def history_codes() -> str:
+    raw = (os.environ.get(HISTORY_CODES_ENV) or 'generated').strip()
+    if raw not in ('generated', 'reencode'):
+        raise ValueError(f'{HISTORY_CODES_ENV}={raw}: generated or reencode.')
+    return raw
+
+
+def build_request_body(request: SpeechRequest, previous_takes=None,
+                       codes_by_path=None) -> dict:
     """One chunk -> /v1/audio/speech's body: the text, the frame cap, the sampling, the
     voice's reference clip (a zero-shot voice) and the history turns, oldest first."""
     body = {'input': request.text, 'response_format': 'wav',
@@ -142,8 +158,13 @@ def build_request_body(request: SpeechRequest, previous_takes=None) -> dict:
         raise ValueError(
             f'Drama 3 takes a reference clip or no reference; got {type(voice).__name__}.')
     for text, path in previous_takes or ():
-        references.append({'data': _wav_b64(path), 'media_type': 'audio/wav',
-                           'text': HISTORY_MARK + text})
+        codes = (codes_by_path or {}).get(os.path.abspath(path))
+        if codes is not None:
+            # The codes the take was generated from: nothing for the server to encode.
+            references.append({'vq_codes': codes, 'text': HISTORY_MARK + text})
+        else:
+            references.append({'data': _wav_b64(path), 'media_type': 'audio/wav',
+                               'text': HISTORY_MARK + text})
     if references:
         body['references'] = references
     return body
@@ -180,6 +201,14 @@ class SglServedBackend:
         #: The context the server runs with: the configured floor, grown by restart when
         #: a chunk needs more (`ensure_context`, as audio.cpp's).
         self.context = context_length()
+        self.history_codes = history_codes()
+        self.codes_dir = os.path.join(tempfile.gettempdir(),
+                                      f'drama3-codes-{os.getpid()}-{self.port}')
+        #: (audio, codes) of the latest takes, matched to a written take by identity, and
+        #: the codes of each take written as history (by its absolute path).
+        self._recent_codes: list = []
+        self._codes_by_path: dict = {}
+        self._codes_lock = __import__('threading').Lock()
 
     @property
     def spec(self) -> BackendSpec:
@@ -189,6 +218,8 @@ class SglServedBackend:
 
     def launch_environment(self) -> dict:
         env = dict(os.environ)
+        if self.history_codes == 'generated':
+            env[CODES_DIR_ENV] = self.codes_dir
         env.update({ENV_PREFIX_ENV: self.env_prefix, MODEL_ENV: self.model_dir,
                     CODEC_ENV: self.codec_dir, PORT_ENV: str(self.port),
                     WIDTH_ENV: str(self.width), CONTEXT_ENV: str(self.context),
@@ -266,12 +297,41 @@ class SglServedBackend:
                 f'{READY_TIMEOUT_SECONDS:.0f}s; its log is {self.server_log}')
         return grown
 
+    def _take_codes(self, request_id):
+        """The codes the server wrote for `request_id` (drama3-codes-out), read and removed;
+        None when it wrote none (history_codes reencode, or an unpatched server)."""
+        if self.history_codes != 'generated' or not request_id:
+            return None
+        import glob
+        import numpy as np
+        name = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in str(request_id))
+        for path in glob.glob(os.path.join(self.codes_dir, f'*{name}*.npy')):
+            try:
+                codes = np.load(path).astype(int).tolist()
+                os.remove(path)
+                return codes
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def note_take(self, path: str, audio) -> bool:
+        """A take written to `path` as history: when `audio` is what a request returned
+        with its codes, later chunks send those codes instead of the file."""
+        with self._codes_lock:
+            for kept, codes in self._recent_codes:
+                if kept is audio:
+                    self._codes_by_path[os.path.abspath(path)] = codes
+                    return True
+        return False
+
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
               history_anchor: bool = False):
         """One chunk -> (float32 mono, 44100). `text_chunk_size` is the audio.cpp surface's
         and has no meaning here (one request is one generation); `history_anchor` is the
         MLX backend's prefix reuse, which this server can't do."""
-        body = build_request_body(request, previous_takes)
+        with self._codes_lock:
+            known = dict(self._codes_by_path)
+        body = build_request_body(request, previous_takes, known)
         data = json.dumps(body).encode('utf-8')
         http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',
                                       headers={'Content-Type': 'application/json'})
@@ -279,6 +339,7 @@ class SglServedBackend:
         try:
             with urllib.request.urlopen(http, timeout=REQUEST_TIMEOUT_SECONDS) as answer:
                 payload = answer.read()
+                request_id = answer.headers.get('X-Request-Id')
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:2000].decode('utf-8', 'replace')
             raise Drama3ServerError(f'Drama 3 (sglang) answered {exc.code}: {detail}') from None
@@ -295,6 +356,11 @@ class SglServedBackend:
         if rate != SAMPLE_RATE:
             raise Drama3ServerError(
                 f'Drama 3 returned {rate} Hz audio; this engine renders at {SAMPLE_RATE}.')
+        codes = self._take_codes(request_id)
+        if codes is not None:
+            with self._codes_lock:
+                self._recent_codes.append((audio, codes))
+                del self._recent_codes[:-64]
         wall = time.perf_counter() - started
         seconds = len(audio) / float(rate)
         log(f'[DRAMA3] {len(request.text)} chars -> {seconds:.2f} s in {wall:.2f} s '
