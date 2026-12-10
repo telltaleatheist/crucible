@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.58 — 2026-12-10
+
 - **Drama 3 on the PC sends a lane's next chunk as soon as the previous take's codes exist, without waiting for its audio (Owen, 2026-12-10).** That wait was about 2.6 s a chunk, the vocoder's decode, measured on owens-pc.
   - A new env patch, `sglang-omni-drama3-codes-key`, lets the request name its codes file. The narrator applies it at load.
   - The take becomes the lane's previous from its codes, and its audio is written when it arrives. Every prompt is the one the audio would have given, so the output is unchanged.
