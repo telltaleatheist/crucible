@@ -313,6 +313,7 @@ class Drama3Batcher:
         # CRU-67: where the batch thread's time goes; prefill and decode stall every row.
         self.time_prefill = 0.0
         self.time_decode = 0.0
+        self.time_encode = 0.0
 
     # ---- sampling ---------------------------------------------------------------
 
@@ -458,7 +459,11 @@ class Drama3Batcher:
         key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
         codes = self._codes_cache.pop(key, None)
         if codes is None:
+            import mlx.core as mx
+            started = time.perf_counter()
             codes = model._encode_audio(model._samples(path))
+            mx.eval(codes)
+            self.time_encode += time.perf_counter() - started
         self._codes_cache[key] = codes
         while len(self._codes_cache) > CODES_CACHE_SIZE:
             self._codes_cache.popitem(last=False)

@@ -289,6 +289,7 @@ class MlxBatchedBackend:
             self.stats['row_steps'] = batcher.row_steps
             self.stats['prefill_s'] = round(batcher.time_prefill, 1)
             self.stats['decode_s'] = round(batcher.time_decode, 1)
+            self.stats['encode_s'] = round(batcher.time_encode, 1)
             self.stats['prefix_hits'] = batcher.prefix_hits
             if not future.done():
                 future.set_result(result)
