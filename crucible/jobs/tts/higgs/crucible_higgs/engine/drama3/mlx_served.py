@@ -274,16 +274,19 @@ class MlxBatchedBackend:
         self._ready.set()
         batcher = Drama3Batcher(self._model, self.width)
         in_flight: list = []
+        flight_lock = threading.Lock()   # retire may run on the decode thread (CRU-67)
 
         def pull():
             row = self._pull()
             if row is not None:
-                in_flight.append(row)
+                with flight_lock:
+                    in_flight.append(row)
             return row
 
         def retire(result):
             future = result.request.tag
-            in_flight[:] = [row for row in in_flight if row is not result.request]
+            with flight_lock:
+                in_flight[:] = [row for row in in_flight if row is not result.request]
             self.stats['rows'] += 1
             self.stats['steps'] = batcher.steps
             self.stats['row_steps'] = batcher.row_steps
@@ -291,7 +294,12 @@ class MlxBatchedBackend:
             self.stats['decode_s'] = round(batcher.time_decode, 1)
             self.stats['encode_s'] = round(batcher.time_encode, 1)
             self.stats['prefix_hits'] = batcher.prefix_hits
-            if not future.done():
+            if future.done():
+                return
+            if result.error is not None:
+                future.set_exception(Drama3ServerError(
+                    f'Drama 3 MLX decode failed: {result.error}'))
+            else:
                 future.set_result(result)
 
         while not self._stopping:

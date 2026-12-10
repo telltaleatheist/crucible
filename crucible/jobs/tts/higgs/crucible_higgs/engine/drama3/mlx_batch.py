@@ -56,6 +56,9 @@ PREFIX_CACHE_SIZE = 16
 #: row (DRAMA3_MLX_FAST_SAMPLING=1). Off by default: it changes the tokens a seed gives.
 import os as _os
 FAST_SAMPLING = (_os.environ.get('DRAMA3_MLX_FAST_SAMPLING') or '').strip() == '1'
+#: CRU-67: decode a retired row's codes on a second thread and MLX stream, so the batch keeps
+#: stepping instead of stalling every row for the codec (DRAMA3_MLX_DECODE_THREAD=1).
+DECODE_THREAD = (_os.environ.get('DRAMA3_MLX_DECODE_THREAD') or '').strip() == '1'
 
 #: Frames per codec call when a row is decoded (mlx-audio's DECODE_FRAMES): the codec's
 #: working set grows with the frames of one call.
@@ -98,6 +101,7 @@ class RowResult:
     prefill_s: float = 0.0
     wall_s: float = 0.0           # from admission to retirement
     decode_s: float = 0.0
+    error: Optional[BaseException] = None   # the decode failed (decode thread only)
 
 
 def _norm_top_k(top_k):
@@ -314,6 +318,7 @@ class Drama3Batcher:
         self.time_prefill = 0.0
         self.time_decode = 0.0
         self.time_encode = 0.0
+        self._decoder = None          # (executor, stream) when DECODE_THREAD
 
     # ---- sampling ---------------------------------------------------------------
 
@@ -561,6 +566,9 @@ class Drama3Batcher:
     def _retire(self, row: _Row, on_retire) -> None:
         codes = self._codes(row)
         audio, decode_s = None, 0.0
+        if self.decode and DECODE_THREAD:
+            self._decode_aside(row, codes, on_retire)
+            return
         if self.decode:
             started = time.perf_counter()
             audio = self.decode_codes(codes)
@@ -570,6 +578,33 @@ class Drama3Batcher:
             request=row.request, codes=codes, audio=audio, frames=int(codes.shape[1]),
             ended=row.keeper.ended, mains=list(row.mains), prefill_s=row.prefill_s,
             wall_s=time.perf_counter() - row.admitted, decode_s=decode_s))
+
+    def _decode_aside(self, row: _Row, codes, on_retire) -> None:
+        """CRU-67: decode on one worker thread with its own stream; the result goes to
+        `on_retire` from that thread. One worker keeps the codec's streaming state single."""
+        import mlx.core as mx
+        if self._decoder is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._decoder = (ThreadPoolExecutor(1, thread_name_prefix='drama3-decode'),
+                             mx.new_stream(mx.default_device()))
+        executor, stream = self._decoder
+
+        def work():
+            started = time.perf_counter()
+            audio, error = None, None
+            try:
+                with mx.stream(stream):
+                    audio = self.decode_codes(codes)
+            except BaseException as exc:     # noqa: BLE001 - handed to the caller
+                error = exc
+            decode_s = time.perf_counter() - started
+            self.time_decode += decode_s
+            on_retire(RowResult(
+                request=row.request, codes=codes, audio=audio, frames=int(codes.shape[1]),
+                ended=row.keeper.ended, mains=list(row.mains), prefill_s=row.prefill_s,
+                wall_s=time.perf_counter() - row.admitted, decode_s=decode_s, error=error))
+
+        executor.submit(work)
 
     # ---- the loop -----------------------------------------------------------------
 
