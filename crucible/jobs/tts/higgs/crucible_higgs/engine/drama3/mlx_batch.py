@@ -585,15 +585,16 @@ class Drama3Batcher:
         import mlx.core as mx
         if self._decoder is None:
             from concurrent.futures import ThreadPoolExecutor
-            self._decoder = (ThreadPoolExecutor(1, thread_name_prefix='drama3-decode'),
-                             mx.new_stream(mx.default_device()))
-        executor, stream = self._decoder
+            self._decoder = (ThreadPoolExecutor(1, thread_name_prefix='drama3-decode'), [])
+        executor, streams = self._decoder
 
         def work():
             started = time.perf_counter()
             audio, error = None, None
             try:
-                with mx.stream(stream):
+                if not streams:              # MLX streams belong to the thread that made them
+                    streams.append(mx.new_stream(mx.default_device()))
+                with mx.stream(streams[0]):
                     audio = self.decode_codes(codes)
             except BaseException as exc:     # noqa: BLE001 - handed to the caller
                 error = exc
