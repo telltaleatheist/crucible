@@ -140,8 +140,16 @@ MIN_LANE_CHUNKS = 3
 PREFERRED_LANE_CHUNKS = 4
 
 
+#: How far (a fraction of a lane's share of characters) a seam moves to land on a chapter
+#: start (Owen, 2026-12-10: book lanes, a seam at a chapter start loses nothing).
+CHAPTER_SNAP = 0.10
+#: Lane plans: `chapter` (CRU-66, one anchor and its lanes per chapter) or `book` (Owen,
+#: 2026-12-10: one anchor for the whole job, `width` lanes over all of it).
+LANE_SCOPES = ('chapter', 'book')
+
+
 def plan_lanes(rows, chapters: Dict[int, object], width: int,
-               min_lane: int = MIN_LANE_CHUNKS, paragraph_starts=None):
+               min_lane: int = MIN_LANE_CHUNKS, paragraph_starts=None, chapter_starts=None):
     """CRU-66: lay a history batch out in lanes so `width` rows can run at once.
 
     Each chapter's first chunk is its ANCHOR and renders first, alone. The rest of the
@@ -157,6 +165,10 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int,
     start of a chapter's 2nd, 3rd... lane) moves to a paragraph start when one lies within
     a third of a lane's share of characters of the balanced cut and the min-lane rule allows it.
     None or empty is no preference. A seam never crosses a chapter.
+
+    `chapter_starts` (book lanes: the job is ONE run, `chapters` all None): a seam moves to
+    a chapter start first, when one lies within CHAPTER_SNAP of a lane's share of the
+    balanced cut, before it looks for a paragraph start.
 
     Returns [{'chapter', 'anchor': index, 'lanes': [[index, ...], ...],
     'seams': [{'at': index, 'paragraph_start': bool}, ...]}] in chapter order.
@@ -188,18 +200,82 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int,
         best['count'] += 1
         spare -= 1
     starts = {int(i) for i in (paragraph_starts or ())}
+    heads = {int(i) for i in (chapter_starts or ())}
     out = []
     for plan in plans:
-        lanes = (_split(plan['rest'], plan['count'], min_lane, starts)
+        lanes = (_split(plan['rest'], plan['count'], min_lane, starts, heads)
                  if plan['rest'] else [])
         indices = [[int(index) for index, _ in lane] for lane in lanes]
         out.append({'chapter': plan['chapter'], 'anchor': plan['anchor'], 'lanes': indices,
-                    'seams': [{'at': lane[0], 'paragraph_start': lane[0] in starts}
+                    'seams': [{'at': lane[0], 'paragraph_start': lane[0] in starts,
+                               **({'chapter_start': lane[0] in heads}
+                                  if chapter_starts is not None else {})}
                               for lane in indices[1:]]})
     return out
 
 
-def _split(rows, count: int, min_lane: int = 1, starts=frozenset()):
+#: Whole-chapter lanes fall back to splitting by chunks when one lane would carry more than
+#: this many times the average lane's characters (Owen, 2026-12-10).
+CHAPTER_LANE_LIMIT = 1.5
+
+
+def plan_book_lanes(rows, chapters: Dict[int, object], width: int,
+                    min_lane: int = MIN_LANE_CHUNKS, paragraph_starts=None):
+    """Owen, 2026-12-10: ONE anchor for the whole job (its first chunk) and `width` lanes over
+    the rest, each lane in order with the anchor plus its own previous take, carried across
+    a chapter boundary inside it.
+
+      chapters  (at least as many chapters after the anchor as lanes) whole chapters are
+                grouped into contiguous lanes balanced by characters, so every seam is a
+                chapter start; when that leaves a lane over CHAPTER_LANE_LIMIT times the
+                average, the plan falls back to chunks;
+      chunks    (fewer chapters, none, or that fallback) the rest is cut into lanes balanced
+                by characters at chunk boundaries, a seam moving to a chapter start within
+                CHAPTER_SNAP of a lane's share, else a paragraph start within a third.
+
+    The lane count is plan_lanes' for one run (floor(rest / 4) lanes where that fills the
+    width, else floor(rest / min_lane), at most `width`). Returns the one plan in a list:
+    {'chapter': None, 'scope': 'book', 'mode', 'anchor', 'lanes', 'seams'}.
+    """
+    ordered = sorted(rows, key=lambda r: int(r[0]))
+    if not ordered:
+        return []
+    anchor, rest = int(ordered[0][0]), ordered[1:]
+    starts = {int(i) for i in (paragraph_starts or ())}
+    heads = set()
+    for n, (index, _) in enumerate(ordered):
+        if n and chapters.get(int(index)) != chapters.get(int(ordered[n - 1][0])):
+            heads.add(int(index))
+    one = plan_lanes(ordered, {int(i): None for i, _ in ordered}, width, min_lane)
+    count = len(one[0]['lanes']) if one else 0
+    groups, current = [], []
+    for index, text in rest:
+        if current and int(index) in heads:
+            groups.append(current)
+            current = []
+        current.append((index, text))
+    if current:
+        groups.append(current)
+    mode, lanes = 'chunks', None
+    if count and len(groups) >= count:
+        bins = _split([(g[0][0], ''.join(t for _, t in g)) for g in groups], count, 1)
+        packed, at = [], 0
+        for part in bins:
+            packed.append([row for g in groups[at:at + len(part)] for row in g])
+            at += len(part)
+        sizes = [sum(len(t) for _, t in lane) for lane in packed]
+        if max(sizes) <= CHAPTER_LANE_LIMIT * (sum(sizes) / len(sizes)):
+            mode, lanes = 'chapters', packed
+    if lanes is None:
+        lanes = _split(rest, count, min_lane, starts, heads) if count else []
+    indices = [[int(index) for index, _ in lane] for lane in lanes]
+    return [{'chapter': None, 'scope': 'book', 'mode': mode, 'anchor': anchor,
+             'lanes': indices,
+             'seams': [{'at': lane[0], 'chapter_start': lane[0] in heads,
+                        'paragraph_start': lane[0] in starts} for lane in indices[1:]]}]
+
+
+def _split(rows, count: int, min_lane: int = 1, starts=frozenset(), heads=frozenset()):
     """`rows` into `count` contiguous parts, each at least `min_lane` rows where the count
     allows, with characters as even as the chunk boundaries allow. Each cut goes to the
     boundary nearest its share of the total; with paragraph starts given, to the nearest
@@ -218,9 +294,12 @@ def _split(rows, count: int, min_lane: int = 1, starts=frozenset()):
         target = share * k
         allowed = range(lowest, highest + 1)
         nearest = min(allowed, key=lambda j: (abs(cumulative[j] - target), j))
+        chaptered = [j for j in allowed if int(rows[j][0]) in heads
+                     and abs(cumulative[j] - target) <= share * CHAPTER_SNAP]
         marked = [j for j in allowed if int(rows[j][0]) in starts
                   and abs(cumulative[j] - target) <= share / 3]
-        cut = min(marked, key=lambda j: (abs(cumulative[j] - target), j)) if marked else nearest
+        closest = lambda js: min(js, key=lambda j: (abs(cumulative[j] - target), j))  # noqa: E731
+        cut = (closest(chaptered) if chaptered else closest(marked) if marked else nearest)
         cuts.append(cut)
         previous = cut
     bounds = [0, *cuts, len(rows)]

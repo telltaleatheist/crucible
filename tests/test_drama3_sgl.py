@@ -114,7 +114,7 @@ def test_the_worker_resolves_a_voice_to_the_sglang_model_dir(
 def test_on_the_pc_the_options_are_sglang_with_its_limits_said() -> None:
     options = resolve(None, {"temperature": 1.0}, backend_kind="cuda-linux")
     assert options.engine == SGLANG and options.launch()["serving_env"] == SGLANG
-    assert options.launch()["max_num_seqs"] == 4
+    assert options.launch()["max_num_seqs"] == 6        # Owen, 2026-12-10
     shown = options.to_dict()
     assert shown["engine"] == {"value": SGLANG, "source": "machine"}
     assert shown["seed"]["value"] is None and "refuses a seed" in shown["seed"]["note"]

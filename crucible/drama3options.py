@@ -33,7 +33,11 @@ BATCHED = (MLX, SGLANG)
 #: What sglang-omni can't do, said in render_options (CRU-56).
 #: sglang's width when neither the job nor the machine says: CRU-57's measured 4 (6.1x
 #: realtime with the int8 fine-tune) on the 3090 Ti.
-SGLANG_DEFAULT_WIDTH = 4
+SGLANG_DEFAULT_WIDTH = 6
+#: Anchor+previous lane plans (Owen, 2026-12-10): `book`, one anchor for the job and
+#: `width` lanes over all of it; `chapter`, the CRU-66 plan of an anchor and lanes per chapter.
+LANE_SCOPES = ("book", "chapter")
+DEFAULT_LANE_SCOPE = "book"
 #: audio.cpp has one top_k for the main token and the codebook heads (CRU-71): Fish's
 #: "main uncapped, heads 30" can't be had there, and 4097 uncaps the heads too.
 AUDIOCPP_HEADS_NOTE = ("audio.cpp applies one top_k to the main token and the codebook "
@@ -69,6 +73,7 @@ class Drama3Options:
     sampling: dict[str, float]
     sources: dict[str, Any] = field(default_factory=dict)
     min_lane_chunks: int = 3
+    lane_scope: str = "book"
     overlay_bits: int = DEFAULT_OVERLAY_BITS
     overlay_scope: str = DEFAULT_OVERLAY_SCOPE
     history_codes: str = DEFAULT_HISTORY_CODES
@@ -100,6 +105,7 @@ class Drama3Options:
             "history": {"value": self.history, "source": self.sources["history"]},
             "min_lane_chunks": {"value": self.min_lane_chunks,
                                 "source": self.sources["min_lane_chunks"]},
+            "lane_scope": {"value": self.lane_scope, "source": self.sources["lane_scope"]},
             "overlay_bits": {"value": self.overlay_bits if self.engine == MLX else None,
                              "source": self.sources["overlay_bits"]},
             "overlay_scope": {"value": self.overlay_scope if self.engine == MLX else None,
@@ -120,6 +126,7 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             width: int | None = None, context_length: int | None = None,
             history: str | None = None, sampling: dict[str, Any] | None = None,
             min_lane_chunks: int | None = None,
+            lane_scope: str | None = None,
             overlay_bits: int | None = None,
             overlay_scope: str | None = None,
             history_codes: str | None = None,
@@ -184,6 +191,12 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
     unknown = sorted(set(sampling or {}) - set(SAMPLING_KEYS))
     if unknown:
         raise ValueError(f"sampling takes {list(SAMPLING_KEYS)}; got {unknown}")
+    chosen_scope_lanes = pick("lane_scope", lane_scope,
+                              None if footprint is None
+                              else getattr(footprint, "lane_scope", None),
+                              DEFAULT_LANE_SCOPE)
+    if chosen_scope_lanes not in LANE_SCOPES:
+        raise ValueError(f"lane_scope {chosen_scope_lanes!r} is book or chapter")
     chosen_lane = int(pick("min_lane_chunks", min_lane_chunks,
                            None if footprint is None
                            else getattr(footprint, "min_lane_chunks", None),
@@ -206,5 +219,6 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
+                         lane_scope=chosen_scope_lanes,
                          overlay_bits=int(chosen_bits), overlay_scope=chosen_scope,
                          history_codes=chosen_codes)

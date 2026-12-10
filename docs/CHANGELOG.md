@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 anchor+previous renders in book-wide lanes by default (Owen, 2026-12-10).** The job's first chunk is the one anchor, and the rest splits into `width` lanes. Each lane runs in order with the anchor plus its own previous take, carried across chapter boundaries inside the lane.
+  - **At least as many chapters as lanes:** whole chapters are grouped into lanes, balanced by characters, so every seam is a chapter start. If one lane would carry more than 1.5x the average, the plan splits by chunks instead.
+  - **Fewer chapters:** lanes are cut by characters at chunk boundaries. A seam moves to a chapter start within 10% of a lane's share, else to a paragraph start.
+  - `lane_scope` (`book`, the default, or `chapter`, the old plan of an anchor and lanes per chapter) is a `[tts.drama3]` setting and a job option.
+  - `done.lanes` reports `scope`, `mode` and each seam's `chapter_start` and `paragraph_start`.
+- **Drama 3 on the PC defaults to width 6 (Owen, 2026-12-10).** A 3-chapter, 36-chunk anchor+previous job ran at 9.71x realtime at width 6, against 6.80x at width 4, within the card.
+
 ## 3.11.56 — 2026-12-10
 
 - **Drama 3 keeps the batch full across chapters (Owen, 2026-12-10).** In an anchor+previous job, a chapter's lanes now start the moment its own anchor is accepted, instead of after every chapter's anchor. Any free worker takes the next ready lane from any chapter. The lane plan is unchanged, so every chunk is prompted exactly as before; only the order of the work moves.

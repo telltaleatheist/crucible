@@ -555,7 +555,7 @@ def test_the_pc_starts_a_drama3_table_when_a_lever_is_set(home: Path) -> None:
     ttslevers.set_levers(load_config(home), DRAMA3, {
         "temperature": 1.0, "top_p": 0.9, "top_k": 4097, "sampling_note": "Fish"})
     found = load_config(home).engine_footprint(DRAMA3)
-    assert found is not None and found.top_k == 4097 and found.max_num_seqs == 4
+    assert found is not None and found.top_k == 4097 and found.max_num_seqs == 6
     assert found.context_length == 8192
     assert load_config(home).engine_footprint(HIGGS_V3) is not None
 

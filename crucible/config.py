@@ -968,6 +968,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "sampling_note": str,
     "min_lane_chunks": int,
     "min_lane_chunks_note": str,
+    "lane_scope": str,
+    "lane_scope_note": str,
     "overlay_bits": int,
     "overlay_bits_note": str,
     "overlay_scope": str,
@@ -1105,6 +1107,12 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
             raise ConfigError(
                 f"{where}: overlay_scope is which of Drama 3's MLX overlay linears "
                 "overlay_bits re-quantizes: backbone (the default; the tower stays bf16) or all")
+        lane_scope = _tts_engine_lever(where, block, "lane_scope")
+        if lane_scope is not None and (engine != DRAMA3 or lane_scope not in ("book", "chapter")):
+            raise ConfigError(
+                f"{where}: lane_scope is Drama 3's anchor+previous lane plan: book (one "
+                "anchor, width lanes over the whole job) or chapter (an anchor and lanes per "
+                "chapter)")
         min_lane = _tts_engine_lever(where, block, "min_lane_chunks")
         if min_lane is not None and (engine != DRAMA3 or min_lane < 1):
             raise ConfigError(
@@ -1149,6 +1157,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 history_codes=history_codes,
                 history_codes_note=block.get("history_codes_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
+                lane_scope=lane_scope,
+                lane_scope_note=block.get("lane_scope_note"),
             )
         )
     return tuple(found)

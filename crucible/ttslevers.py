@@ -41,6 +41,8 @@ LEVER_KEYS: tuple[str, ...] = (
     "sampling_note",
     "min_lane_chunks",
     "min_lane_chunks_note",
+    "lane_scope",
+    "lane_scope_note",
     "overlay_bits",
     "overlay_bits_note",
     "overlay_scope",

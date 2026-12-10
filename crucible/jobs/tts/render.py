@@ -190,6 +190,15 @@ class TtsParams(BaseModel):
         "re-encoded (`reencode`, as audio.cpp does). Null uses `[tts.drama3] history_codes`, "
         "else generated. A resident voice started the other way is reloaded.",
     )
+    lane_scope: Literal["book", "chapter"] | None = Field(
+        default=None,
+        description="Drama 3 with anchor+previous: the lane plan. `book` (the default): one "
+        "anchor, the job's first chunk, and `width` lanes over the whole job, balanced by "
+        "characters, each seam moved to a chapter start within 10% of a lane, else a "
+        "paragraph start; a lane's previous take carries across a chapter inside it. "
+        "`chapter`: an anchor and its lanes per chapter. Null uses `[tts.drama3] "
+        "lane_scope`, else book.",
+    )
     min_lane_chunks: int | None = Field(
         default=None,
         ge=1,
@@ -357,6 +366,7 @@ def _require_width(
 
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
+                                "lane_scope",
                                 "overlay_bits", "overlay_scope", "history_codes")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
@@ -384,6 +394,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             engine=params.engine, width=params.width,
             context_length=params.context_length, history=params.history,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
+            lane_scope=params.lane_scope,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
             backend_kind=backend_kind,
             sampling=None if params.sampling is None
@@ -513,6 +524,7 @@ def _batch_request(
     seeds: list[dict[str, Any]] | None = None,
     history_dir: Path | None = None,
     min_lane_chunks: int | None = None,
+    lane_scope: str | None = None,
 ) -> dict[str, Any]:
     on = history != "none"
     return {
@@ -525,6 +537,7 @@ def _batch_request(
                               "historyDir": str(history_dir)}),
         **({} if not on or min_lane_chunks is None
            else {"minLaneChunks": int(min_lane_chunks)}),
+        **({} if not on or lane_scope is None else {"laneScope": lane_scope}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
@@ -985,6 +998,7 @@ class TtsJobType:
         request = _batch_request(
             params, sampling, band, width, history, seeds, ctx.scratch / "history",
             None if options is None else options.min_lane_chunks,
+            None if options is None else options.lane_scope,
         )
         if history != "none":
             ctx.note(

@@ -35,6 +35,8 @@ from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRe
 from . import served
 from .history import (
     ANCHOR_PREVIOUS,
+    LANE_SCOPES,
+    plan_book_lanes,
     MIN_LANE_CHUNKS,
     ChapterHistory,
     chapter_runs,
@@ -403,7 +405,7 @@ class Drama3Engine(HiggsV3Engine):
         return getattr(self.server, 'SUPPORTS_HISTORY', False)
 
     def set_history(self, mode, chapters=None, seeds=None, directory=None,
-                    min_lane=None, paragraph_starts=None) -> None:
+                    min_lane=None, paragraph_starts=None, lane_scope=None) -> None:
         """The next `render_many`'s history: `mode` none | previous | anchor+previous,
         `chapters` {chunk index: chapter}, `seeds` [{chapter, text, path, role}] for a
         resumed chapter. None clears it (the worker does, after every batch)."""
@@ -413,9 +415,27 @@ class Drama3Engine(HiggsV3Engine):
         import tempfile
         if directory is None:
             directory = tempfile.mkdtemp(prefix='drama3-history-')
+        scope = lane_scope or 'book'
+        if scope not in LANE_SCOPES:
+            raise ValueError(f'lane_scope {scope!r} is not one of {list(LANE_SCOPES)}.')
+        chapters = dict(chapters or {})
+        chapter_starts = None
+        book_chapters = dict(chapters)
+        if scope == 'book':
+            # Owen, 2026-12-10: one anchor for the whole job and `width` lanes over all of
+            # it; a lane's previous take carries across a chapter boundary inside it. The
+            # chapters only steer where a seam falls.
+            order = sorted(int(i) for i in chapters)
+            chapter_starts = {i for n, i in enumerate(order)
+                              if n == 0 or chapters[i] != chapters[order[n - 1]]}
+            chapters = {i: None for i in chapters}
+            seeds = [{**seed, 'chapter': None} for seed in seeds or ()]
         history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
         history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
         history.paragraph_starts = set(paragraph_starts or ())
+        history.lane_scope = scope
+        history.chapter_starts = chapter_starts
+        history.book_chapters = book_chapters
         for seed in seeds or ():
             import soundfile as sf
             seconds = sf.info(seed['path']).duration
@@ -504,9 +524,16 @@ class Drama3Engine(HiggsV3Engine):
         if history.mode == ANCHOR_PREVIOUS and workers > 1:
             # CRU-66: every chapter's anchor first, then each chapter's lanes side by side,
             # each lane in order with the anchor plus its own previous take.
-            layout = plan_lanes(rows, history.chapters, workers,
-                                getattr(history, 'min_lane', MIN_LANE_CHUNKS),
-                                getattr(history, 'paragraph_starts', None))
+            if getattr(history, 'lane_scope', 'chapter') == 'book':
+                layout = plan_book_lanes(rows, history.book_chapters, workers,
+                                         getattr(history, 'min_lane', MIN_LANE_CHUNKS),
+                                         getattr(history, 'paragraph_starts', None))
+            else:
+                layout = plan_lanes(rows, history.chapters, workers,
+                                    getattr(history, 'min_lane', MIN_LANE_CHUNKS),
+                                    getattr(history, 'paragraph_starts', None))
+                for plan in layout:
+                    plan['scope'] = 'chapter'
             self.last_lane_layout = layout
             log('[DRAMA3] lanes: ' + '; '.join(
                 f"chapter {plan['chapter']!r}: anchor {plan['anchor']}, "

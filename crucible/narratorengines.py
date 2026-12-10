@@ -118,6 +118,9 @@ class EngineFootprint:
     # CRU-66: the shortest lane an anchor+previous chapter is split into.
     min_lane_chunks: int | None = None
     min_lane_chunks_note: str | None = None
+    # Owen 2026-12-10: the anchor+previous lane plan, book (default) or chapter.
+    lane_scope: str | None = None
+    lane_scope_note: str | None = None
     # CRU-67: a fused fine-tune's overlay precision on MLX (8, 4 or 16 for bf16; unset is
     # 8) and which linears it covers (backbone or all; unset is backbone).
     overlay_bits: int | None = None
@@ -144,6 +147,7 @@ class EngineFootprint:
             "history", "history_note",
             "temperature", "top_p", "top_k", "sampling_note",
             "min_lane_chunks", "min_lane_chunks_note",
+            "lane_scope", "lane_scope_note",
             "overlay_bits", "overlay_bits_note",
             "overlay_scope", "overlay_scope_note",
             "history_codes", "history_codes_note",
@@ -172,10 +176,11 @@ def lever_table_start(engine: str, backend_kind: str) -> "EngineFootprint | None
                 "windowed vocoder, >= 0.78 GB of the card left free at width 4. A "
                 "voice's own estimate governs its load."
             ),
-            max_num_seqs=4,
+            max_num_seqs=6,
             max_num_seqs_note=(
-                "sglang's max_running_requests: 4 measured 6.1x (CRU-57) and 7.2-7.4x "
-                "(CRU-56, the int8 2100 fine-tune, no history) on owens-pc."
+                "sglang's max_running_requests: 6, Owen 2026-12-10. Measured on owens-pc "
+                "(2700 int8, 3 chapters x 12 chunks, anchor+previous, async decode): 9.71x "
+                "at 6 against 6.80x at 4, within the card."
             ),
             context_length=8192,
             context_length_note=(

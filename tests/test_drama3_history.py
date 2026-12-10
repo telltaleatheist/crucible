@@ -157,7 +157,7 @@ def test_a_chapter_renders_in_order_each_chunk_with_the_last_take(worker, tmp_pa
 
     built.server = Server()
     assert built.SUPPORTS_HISTORY
-    built.set_history("previous", chapters={0: "a", 1: "b", 2: "a"},
+    built.set_history("previous", chapters={0: "a", 1: "b", 2: "a"}, lane_scope="chapter",
                       directory=str(tmp_path / "h"))
     out = [index for index, *_ in built.render_many(
         [(2, "Three."), (0, "One."), (1, "Two.")], tracker=None)]
@@ -249,7 +249,7 @@ def test_chapters_render_side_by_side_each_in_order(worker, tmp_path) -> None:
             return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
 
     built.server = Server()
-    built.set_history("previous", chapters={0: 1, 1: 1, 2: 2, 3: 2},
+    built.set_history("previous", chapters={0: 1, 1: 1, 2: 2, 3: 2}, lane_scope="chapter",
                       directory=str(tmp_path / "h"))
     out = sorted(index for index, *_ in built.render_many(
         [(0, "A1."), (1, "A2."), (2, "B1."), (3, "B2.")], tracker=None))
@@ -335,7 +335,7 @@ def test_a_lane_starts_from_the_anchor_alone_then_carries_its_own_previous(worke
             return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
 
     built.server = Server()
-    built.set_history("anchor+previous", chapters={i: 1 for i in range(5)},
+    built.set_history("anchor+previous", chapters={i: 1 for i in range(5)}, lane_scope="chapter",
                       directory=str(tmp_path / "h"), min_lane=1)
     rows = [(0, "Anchor."), (1, "One."), (2, "Two."), (3, "Three."), (4, "Four.")]
     out = sorted(index for index, *_ in built.render_many(rows, tracker=None))
@@ -346,7 +346,8 @@ def test_a_lane_starts_from_the_anchor_alone_then_carries_its_own_previous(worke
     assert seen["Three."] == ["Anchor."] and seen["Four."] == ["Anchor.", "Three."]
     assert built.last_lane_layout == [{"chapter": 1, "anchor": 0, "lanes": [[1, 2], [3, 4]],
                                        "seams": [{"at": 3, "paragraph_start": False}],
-                                       "anchor_tries": 1, "anchor_capped": [False]}]
+                                       "anchor_tries": 1, "anchor_capped": [False],
+                                       "scope": "chapter"}]
 
 
 def test_seams_prefer_paragraph_starts_near_the_balanced_cut(worker) -> None:
@@ -406,7 +407,7 @@ def test_a_chapters_lanes_start_before_a_slower_chapters_anchor_finishes(worker,
 
     built.server = Server()
     chapters = {0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 2}
-    built.set_history("anchor+previous", chapters=chapters,
+    built.set_history("anchor+previous", chapters=chapters, lane_scope="chapter",
                       directory=str(tmp_path / "h"), min_lane=1)
     rows = [(0, "One anchor."), (1, "One a."), (2, "One b."),
             (3, "Two anchor."), (4, "Two a."), (5, "Two b.")]
@@ -420,3 +421,63 @@ def test_a_chapters_lanes_start_before_a_slower_chapters_anchor_finishes(worker,
         for lane in layout[chapter]["lanes"]:
             first = rows[lane[0]][1]
             assert seen[first] == [anchor_text]
+
+
+def test_book_lanes_group_whole_chapters_when_there_are_enough(worker) -> None:
+    """Owen, 2026-12-10: at least `width` chapters -> whole chapters per lane, every seam a
+    chapter start; fewer -> chunk lanes snapped to a chapter start when one is near."""
+    _, history, _, _ = worker
+    rows = [(i, "x" * 400) for i in range(100)]
+    plan = history.plan_book_lanes(rows, {i: i // 10 for i in range(100)}, 6)[0]
+    assert (plan["scope"], plan["mode"], plan["anchor"]) == ("book", "chapters", 0)
+    assert len(plan["lanes"]) == 6 and all(s["chapter_start"] for s in plan["seams"])
+    assert [i for lane in plan["lanes"] for i in lane] == list(range(1, 100))
+    few = history.plan_book_lanes(rows[:36], {i: 8 + i // 12 for i in range(36)}, 6)[0]
+    assert few["mode"] == "chunks" and len(few["lanes"]) == 6
+    assert [i for lane in few["lanes"] for i in lane] == list(range(1, 36))
+    # One chapter far longer than a lane's share: whole chapters would leave a lane over
+    # 1.5x the average, so the plan splits by chunks.
+    lopsided = {i: (0 if i < 60 else 1 + (i - 60) // 5) for i in range(100)}
+    assert history.plan_book_lanes(rows, lopsided, 6)[0]["mode"] == "chunks"
+    # No chapters, a short job: fewer lanes, none shorter than min_lane.
+    short = history.plan_book_lanes(rows[:12], {}, 6)[0]
+    assert short["mode"] == "chunks" and [len(l) for l in short["lanes"]] == [4, 3, 4]
+
+
+def test_book_scope_has_one_anchor_and_a_lane_carries_previous_across_chapters(
+    worker, tmp_path
+) -> None:
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = 2
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    rows = [(0, "A0."), (1, "A1."), (2, "A2."), (3, "B0."), (4, "B1."), (5, "B2."), (6, "B3.")]
+    built.set_history("anchor+previous", chapters={0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 2, 6: 2},
+                      directory=str(tmp_path / "h"), min_lane=1)
+    out = sorted(index for index, *_ in built.render_many(rows, tracker=None))
+    assert out == list(range(7))
+    seen = dict(asked)
+    assert seen["A0."] == []                                   # the one anchor
+    plan = built.last_lane_layout[0]
+    assert plan["scope"] == "book" and plan["anchor"] == 0 and len(plan["lanes"]) == 2
+    for lane in plan["lanes"]:
+        texts = [rows[i][1] for i in lane]
+        assert seen[texts[0]] == ["A0."]                       # chapter B gets no anchor of its own
+        for before, after in zip(texts, texts[1:]):
+            assert seen[after] == ["A0.", before]              # previous carries across chapters
