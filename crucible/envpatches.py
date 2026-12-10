@@ -645,6 +645,38 @@ SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER = EnvPatch(
     versions=("0.2.0",),
 )
 
+DRAMA3_HISTORY_SCRIPT = "patch_sglang_omni_drama3_history.py"
+DRAMA3_HISTORY_TAG = (
+    "# PATCH (crucible drama3-history v1, envs/tts/patches/patch_sglang_omni_drama3_history.py)"
+)
+#: What starts a history turn's reference `text` on the wire (the patch's HISTORY_MARK).
+DRAMA3_HISTORY_MARK = "[crucible-history] "
+DRAMA3_HISTORY_WHY = (
+    "sglang-omni 0.2.0's Drama 3 prompt builder only lays voice references into the "
+    "system block, so a render can't feed back a chapter's earlier takes (its anchor and "
+    "previous take) as the user/assistant turns audio.cpp and MLX use (CRU-62). The patch "
+    "adds those turns, carried in on the request's references with a marked text; without "
+    "a marked reference the prompt is upstream's (CRU-56)"
+)
+
+
+def _drama3_history_patch(rel: str, stem: str) -> EnvPatch:
+    return EnvPatch(
+        id=f"sglang-omni-drama3-history-{stem}",
+        distribution="sglang-omni",
+        rel_path=f"sglang_omni/models/fishaudio_drama3/{rel}",
+        marker=DRAMA3_HISTORY_TAG,
+        absent_marker=None,
+        stale_marker=None,
+        script=DRAMA3_HISTORY_SCRIPT,
+        why=DRAMA3_HISTORY_WHY,
+        versions=("0.2.0",),
+    )
+
+
+SGLANG_OMNI_DRAMA3_HISTORY_PROMPT = _drama3_history_patch("prompt.py", "prompt")
+SGLANG_OMNI_DRAMA3_HISTORY_REQUEST = _drama3_history_patch("speech_request.py", "request")
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -661,6 +693,8 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_HOST_EMBED,
     SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER,
     SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER,
+    SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
+    SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
 )
 
 

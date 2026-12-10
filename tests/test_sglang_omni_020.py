@@ -48,7 +48,12 @@ DRAMA3_IDS = {
     envpatches.SGLANG_OMNI_DRAMA3_HOST_EMBED.id,
     envpatches.SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER.id,
     envpatches.SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER.id,
+    envpatches.SGLANG_OMNI_DRAMA3_HISTORY_PROMPT.id,
+    envpatches.SGLANG_OMNI_DRAMA3_HISTORY_REQUEST.id,
 }
+DRAMA3_FIXTURES = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3"
+HISTORY_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_HISTORY_SCRIPT
+DRAMA3_PACKAGE_REL = "lib/python3.12/site-packages/sglang_omni/models/fishaudio_drama3"
 WINDOWED_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT
 
 
@@ -71,6 +76,9 @@ def make_020_env(root: Path, *, s2pro: dict[str, str] | None = None) -> Path:
         handle.write(DRAMA3_STOCK.read_text(encoding="utf-8"))
     with open(env / VOCODER_REL, "w", encoding="utf-8", newline="") as handle:
         handle.write(VOCODER_STOCK.read_text(encoding="utf-8"))
+    for name in ("prompt.py", "speech_request.py"):
+        with open(env / DRAMA3_PACKAGE_REL / name, "w", encoding="utf-8", newline="") as handle:
+            handle.write((DRAMA3_FIXTURES / f"{name}.txt").read_text(encoding="utf-8"))
     return env
 
 
@@ -235,6 +243,7 @@ def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) 
         envpatches.DRAMA3_HOST_EMBED_SCRIPT,
         envpatches.DRAMA3_DECODE_ONLY_VOCODER_SCRIPT,
         envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT,
+        envpatches.DRAMA3_HISTORY_SCRIPT,
     ])
     every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
     assert {rows[i] for i in every} == {"applied"}
@@ -531,3 +540,105 @@ def test_settings_can_set_and_clear_it(home: Path) -> None:
         load_config(home), HIGGS_V3, {"serving_env": None, "serving_env_note": None}
     )
     assert jobenv.tts_env(HIGGS_V3, "cuda-linux").key == "tts-higgs-v3"
+
+
+# ---------------------------------------------------------------- Drama 3 history turns (CRU-56)
+
+
+class _Ids:
+    def __init__(self, ids: list[int]) -> None:
+        self.ids = ids
+
+
+class _Tokenizer:
+    """One id per character, so a test can read the rows back; the specials are ids."""
+
+    SPECIAL = {"<|semantic:0|>": 9000}
+
+    def token_to_id(self, token: str) -> int | None:
+        return self.SPECIAL.get(token)
+
+    def encode(self, text: str) -> _Ids:
+        return _Ids([ord(c) for c in text])
+
+
+def _patched_prompt(tmp_path: Path):
+    import importlib.util
+
+    env = make_020_env(tmp_path)
+    done = subprocess.run([sys.executable, str(HISTORY_SCRIPT), str(env)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    path = env / DRAMA3_PACKAGE_REL / "prompt.py"
+    spec = importlib.util.spec_from_file_location("drama3_prompt_patched", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module          # a dataclass looks its module up
+    spec.loader.exec_module(module)
+    return env, module
+
+
+def _decode(rows) -> str:
+    """Text rows back to text; an audio row as `#`."""
+    return "".join("#" if int(r[1]) or int(r[0]) >= 9000 else chr(int(r[0])) for r in rows)
+
+
+def test_drama3_history_lays_turns_out_as_mlx_and_audiocpp_do(tmp_path: Path) -> None:
+    import torch
+
+    env, prompt = _patched_prompt(tmp_path)
+    codes = torch.ones((10, 3), dtype=torch.long)
+    history = [prompt.ReferencePart(transcript="Anchor text.", audio_codes=codes),
+               prompt.ReferencePart(transcript="Previous text.", audio_codes=codes)]
+    rows = prompt.build_prompt_rows("Now this.", [], _Tokenizer(), num_codebooks=10,
+                                    codebook_size=4096, history=history)
+    assert _decode(rows) == (
+        "<|im_start|>system\nconvert the provided text to speech<|im_end|>\n"
+        "<|im_start|>user\n<|speaker:0|> Anchor text.<|im_end|>\n"
+        "<|im_start|>assistant\n<|voice|>###<|im_end|>\n"
+        "<|im_start|>user\n<|speaker:0|> Previous text.<|im_end|>\n"
+        "<|im_start|>assistant\n<|voice|>###<|im_end|>\n"
+        "<|im_start|>user\n<|speaker:0|> Now this.<|im_end|>\n"
+        "<|im_start|>assistant\n<|voice|>")
+    # Without history the rows are upstream's, row for row.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "drama3_prompt_stock", DRAMA3_FIXTURES / "prompt.py.txt",
+        loader=importlib.machinery.SourceFileLoader(
+            "drama3_prompt_stock", str(DRAMA3_FIXTURES / "prompt.py.txt")))
+    stock_module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = stock_module
+    spec.loader.exec_module(stock_module)
+    for refs in ([], [prompt.ReferencePart(transcript="Ref.", audio_codes=codes)]):
+        mine = prompt.build_prompt_rows("Now this.", refs, _Tokenizer(), num_codebooks=10,
+                                        codebook_size=4096)
+        theirs = stock_module.build_prompt_rows(
+            "Now this.", [stock_module.ReferencePart(transcript=r.transcript,
+                                                     audio_codes=r.audio_codes) for r in refs],
+            _Tokenizer(), num_codebooks=10, codebook_size=4096)
+        assert torch.equal(mine, theirs)
+
+
+def test_drama3_history_splits_marked_references_off_the_request(tmp_path: Path) -> None:
+    env, _ = _patched_prompt(tmp_path)
+    body = (env / DRAMA3_PACKAGE_REL / "speech_request.py").read_text(encoding="utf-8")
+    compile(body, "speech_request.py", "exec")
+    assert body.count(envpatches.DRAMA3_HISTORY_TAG) == 2
+    assert repr(envpatches.DRAMA3_HISTORY_MARK) in body
+    assert "            if transcript.startswith(history_mark)\n" in body
+    assert "            if not transcript.startswith(history_mark)\n" in body
+    assert "                history=history,  " in body
+    again = subprocess.run([sys.executable, str(HISTORY_SCRIPT), str(env)],
+                           capture_output=True, text=True, timeout=60)
+    assert again.returncode == 0 and again.stdout.count("ALREADY_PATCHED ") == 2
+
+
+def test_drama3_history_refuses_a_drifted_anchor_and_writes_nothing(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    target = env / DRAMA3_PACKAGE_REL / "speech_request.py"
+    drifted = target.read_text(encoding="utf-8").replace("strict=True", "strict=False")
+    target.write_text(drifted, encoding="utf-8")
+    done = subprocess.run([sys.executable, str(HISTORY_SCRIPT), str(env)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2 and "ANCHOR_NOT_FOUND" in done.stderr
+    assert target.read_text(encoding="utf-8") == drifted
+    assert not (env / DRAMA3_PACKAGE_REL / "prompt.py.orig").exists()
