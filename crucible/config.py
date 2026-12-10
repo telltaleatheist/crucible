@@ -961,6 +961,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "min_lane_chunks_note": str,
     "overlay_bits": int,
     "overlay_bits_note": str,
+    "overlay_scope": str,
+    "overlay_scope_note": str,
 }
 
 
@@ -1075,10 +1077,16 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 )
         history, sampling = _drama3_render_levers(where, engine, block)
         overlay_bits = _tts_engine_lever(where, block, "overlay_bits")
-        if overlay_bits is not None and (engine != DRAMA3 or overlay_bits not in (4, 8)):
+        if overlay_bits is not None and (engine != DRAMA3 or overlay_bits not in (4, 8, 16)):
             raise ConfigError(
-                f"{where}: overlay_bits is Drama 3's MLX fine-tune overlay precision, 4 or 8 "
-                "(leave it out for bf16)")
+                f"{where}: overlay_bits is Drama 3's MLX fine-tune overlay precision: 8 (the "
+                "default), 4, or 16 for bf16 as trained")
+        overlay_scope = _tts_engine_lever(where, block, "overlay_scope")
+        if overlay_scope is not None and (engine != DRAMA3
+                                          or overlay_scope not in ("backbone", "all")):
+            raise ConfigError(
+                f"{where}: overlay_scope is which of Drama 3's MLX overlay linears "
+                "overlay_bits re-quantizes: backbone (the default; the tower stays bf16) or all")
         min_lane = _tts_engine_lever(where, block, "min_lane_chunks")
         if min_lane is not None and (engine != DRAMA3 or min_lane < 1):
             raise ConfigError(
@@ -1118,6 +1126,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 min_lane_chunks=min_lane,
                 overlay_bits=overlay_bits,
                 overlay_bits_note=block.get("overlay_bits_note"),
+                overlay_scope=overlay_scope,
+                overlay_scope_note=block.get("overlay_scope_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
             )
         )

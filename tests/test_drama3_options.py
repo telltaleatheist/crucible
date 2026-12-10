@@ -22,7 +22,7 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
         "audiocpp", "anchor+previous", 4096)
     assert options.sampling == VOICE
     assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
-                                "overlay_bits": None}
+                                "overlay_bits": None, "overlay_scope": None}
     shown = options.to_dict()
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
@@ -44,7 +44,7 @@ def test_the_machine_setting_then_the_job_win() -> None:
     assert (options.engine, options.width, options.history) == ("mlx", 4, "previous")
     assert options.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
     assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192,
-                                "overlay_bits": None}
+                                "overlay_bits": 8, "overlay_scope": "backbone"}
     job = resolve(footprint, VOICE, engine="audiocpp", history="anchor+previous",
                   sampling={"top_k": 30}, context_length=12288, width=2)
     assert job.engine == "audiocpp" and job.launch()["max_num_seqs"] == 1
@@ -81,6 +81,21 @@ def test_the_overlay_precision_is_a_setting_a_job_overrides() -> None:
     assert resolve(footprint, VOICE, engine="audiocpp").launch()["overlay_bits"] is None
     with pytest.raises(ConfigError, match="overlay_bits"):
         tts_engine_record(DRAMA3, _block(overlay_bits=6, overlay_bits_note="n"))
+
+
+def test_d_is_the_mlx_default_and_bf16_one_switch_away() -> None:
+    """CRU-67, Owen 2026-12-09: "D sounded fine to me. we can keep D for speed"."""
+    footprint = tts_engine_record(DRAMA3, _block(serving_env="mlx", serving_env_note="n"))
+    options = resolve(footprint, VOICE)
+    assert (options.launch()["overlay_bits"], options.launch()["overlay_scope"]) == (8, "backbone")
+    assert options.to_dict()["overlay_scope"] == {"value": "backbone", "source": "default"}
+    bf16 = resolve(footprint, VOICE, overlay_bits=16)
+    assert bf16.to_dict()["overlay_bits"] == {"value": 16, "source": "job"}
+    setting = tts_engine_record(DRAMA3, _block(serving_env="mlx", serving_env_note="n",
+                                               overlay_scope="all", overlay_scope_note="n"))
+    assert resolve(setting, VOICE).launch()["overlay_scope"] == "all"
+    with pytest.raises(ConfigError, match="overlay_scope"):
+        tts_engine_record(DRAMA3, _block(overlay_scope="tower", overlay_scope_note="n"))
 
 
 class _Ctx:

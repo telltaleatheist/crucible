@@ -127,9 +127,12 @@ class EngineFootprint:
     # CRU-66: the shortest lane an anchor+previous chapter is split into.
     min_lane_chunks: int | None = None
     min_lane_chunks_note: str | None = None
-    # CRU-67: a fused fine-tune's overlay precision on MLX (8 or 4; unset is bf16).
+    # CRU-67: a fused fine-tune's overlay precision on MLX (8, 4 or 16 for bf16; unset is
+    # 8) and which linears it covers (backbone or all; unset is backbone).
     overlay_bits: int | None = None
     overlay_bits_note: str | None = None
+    overlay_scope: str | None = None
+    overlay_scope_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -148,6 +151,7 @@ class EngineFootprint:
             "temperature", "top_p", "top_k", "sampling_note",
             "min_lane_chunks", "min_lane_chunks_note",
             "overlay_bits", "overlay_bits_note",
+            "overlay_scope", "overlay_scope_note",
         ):
             value = getattr(self, key)
             if value is not None:

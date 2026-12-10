@@ -171,11 +171,17 @@ class TtsParams(BaseModel):
         "`[tts.drama3] context_length` (else 4096). Each chunk's context is sized to what "
         "it needs above this floor; only memory limits it.",
     )
-    overlay_bits: Literal[4, 8] | None = Field(
+    overlay_bits: Literal[4, 8, 16] | None = Field(
         default=None,
-        description="Drama 3 on mlx, a fused fine-tune: run its overlay re-quantized to 8 "
-        "or 4 bits instead of bf16 (faster; listen first). Null uses `[tts.drama3] "
-        "overlay_bits`, else bf16. A resident voice at another precision is reloaded.",
+        description="Drama 3 on mlx, a fused fine-tune: the precision its overlay runs at, "
+        "8 (the default), 4, or 16 for bf16 as trained (slower). Null uses `[tts.drama3] "
+        "overlay_bits`, else 8. A resident voice at another precision is reloaded.",
+    )
+    overlay_scope: Literal["backbone", "all"] | None = Field(
+        default=None,
+        description="Drama 3 on mlx: which overlay linears `overlay_bits` re-quantizes: "
+        "`backbone` (the default; the tower, the fine acoustic detail, stays bf16) or "
+        "`all`. Null uses `[tts.drama3] overlay_scope`, else backbone.",
     )
     min_lane_chunks: int | None = Field(
         default=None,
@@ -344,7 +350,7 @@ def _require_width(
 
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
-                                "overlay_bits")
+                                "overlay_bits", "overlay_scope")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -371,6 +377,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             engine=params.engine, width=params.width,
             context_length=params.context_length, history=params.history,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
+            overlay_scope=params.overlay_scope,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
         )

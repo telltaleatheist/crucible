@@ -9,7 +9,11 @@ notes.
 
 - **A resident zero-shot Drama 3 voice is no longer unloaded because a job asked for a different width or context floor (CRU-68).** Those now run inside the resident engine. Asking for another engine is refused as `voice_options_differ` instead, since a zero-shot voice can only come back through `load-voice` with its clip. The `voice_kind_unsupported` refusal now says how to keep the voice across jobs: open a queue session and run load-voice inside it. Without a session, the end of a job still takes the voice off the card, as it does for every model.
 
-- **A Drama 3 fine-tune can run its MLX overlay at 8 or 4 bits instead of bf16 (CRU-67).** `[tts.drama3] overlay_bits` sets it, and a job can override it with `params.overlay_bits`. Unset keeps bf16, what the fine-tune was trained to. On owens-mac-studio at width 8, the bf16 overlay made one decode step 68 ms against 42 ms for the 4-bit base. Re-quantized to 8 bits, a 48-chunk anchor+previous job ran at 2.87x realtime. 4 bits was no faster.
+- **A Drama 3 fine-tune on MLX now runs with its overlay's backbone at 8 bits and its tower at bf16 by default (CRU-67).** Owen chose this by ear: "D sounded fine to me. we can keep D for speed". 4 bits sounded rough, and bf16 sounded best.
+  - `[tts.drama3] overlay_bits` takes 8, 4, or 16 for bf16, and `overlay_scope` takes `backbone` or `all`.
+  - A job overrides either with `params.overlay_bits` and `params.overlay_scope`, so bf16 is one switch away.
+  - Speed, on owens-mac-studio, width 8, a 48-chunk anchor+previous job: bf16 2.37x realtime, this default 2.79x, all 8-bit 2.87x.
+- **Drama 3 on MLX turns each finished chunk into audio on a second thread, so the other chunks keep generating meanwhile (CRU-67).** With the default overlay, the same job went from 2.79x to 3.23x realtime. Set `DRAMA3_MLX_DECODE_THREAD=0` to turn it off.
 
 - **Drama 3 anchor+previous history renders faster: the chapter's anchor is reused, and a chapter fills the batch in lanes (CRU-65, CRU-66).**
   - **Anchor reuse:** the anchor's codes are encoded once per file. On MLX, the prompt through the anchor turn is prefilled once per chapter and copied for each chunk: same rows, same order.

@@ -2137,6 +2137,11 @@ export interface RenderOptions {
   };
   /** Drama 3: the context floor in frames for this job; chunks get what they need above it. */
   readonly contextLength?: number;
+  /** Drama 3 on mlx, a fused fine-tune: overlay precision, 8 (default), 4, or 16 for bf16. */
+  readonly overlayBits?: 4 | 8 | 16;
+  /** Drama 3 on mlx: which overlay linears overlayBits covers; backbone (default) keeps the
+   * tower bf16. */
+  readonly overlayScope?: 'backbone' | 'all';
   /** Aborts the submit itself, not a job that was already queued. */
   readonly signal?: AbortSignal;
 }

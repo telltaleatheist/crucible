@@ -68,11 +68,11 @@ def history_codes() -> str:
 
 def overlay_bits():
     raw = (os.environ.get(OVERLAY_BITS_ENV) or '').strip()
-    if not raw or raw in ('0', 'bf16'):
+    if not raw or raw in ('0', '16', 'bf16'):
         return None
     value = int(raw)
     if value not in (4, 8):
-        raise ValueError(f'{OVERLAY_BITS_ENV}={raw}: 4, 8, or unset for bf16.')
+        raise ValueError(f'{OVERLAY_BITS_ENV}={raw}: 4, 8, or 16 (or unset) for bf16.')
     return value
 
 

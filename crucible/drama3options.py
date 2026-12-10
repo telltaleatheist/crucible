@@ -30,6 +30,13 @@ DEFAULT_HISTORY = "anchor+previous"
 #: The shortest lane an anchor+previous chapter splits into (CRU-66; Owen: "3-4 chunks").
 DEFAULT_MIN_LANE_CHUNKS = 3
 SAMPLING_KEYS = ("temperature", "top_p", "top_k")
+#: CRU-67, Owen 2026-12-09 ("D sounded fine to me. we can keep D for speed"): a fine-tune's
+#: MLX overlay runs with its backbone re-quantized to 8 bits and its tower (the codebook
+#: heads, the fine acoustic detail) at bf16. overlay_bits 16 is bf16 throughout.
+DEFAULT_OVERLAY_BITS = 8
+DEFAULT_OVERLAY_SCOPE = "backbone"
+OVERLAY_BITS = (4, 8, 16)
+OVERLAY_SCOPES = ("backbone", "all")
 
 
 @dataclass(frozen=True)
@@ -41,7 +48,8 @@ class Drama3Options:
     sampling: dict[str, float]
     sources: dict[str, Any] = field(default_factory=dict)
     min_lane_chunks: int = 3
-    overlay_bits: int | None = None
+    overlay_bits: int = DEFAULT_OVERLAY_BITS
+    overlay_scope: str = DEFAULT_OVERLAY_SCOPE
 
     @property
     def serving_env(self) -> str | None:
@@ -53,7 +61,8 @@ class Drama3Options:
         return {"serving_env": self.serving_env,
                 "max_num_seqs": self.width if self.engine == MLX else 1,
                 "context_length": self.context_length,
-                "overlay_bits": self.overlay_bits if self.engine == MLX else None}
+                "overlay_bits": self.overlay_bits if self.engine == MLX else None,
+                "overlay_scope": self.overlay_scope if self.engine == MLX else None}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -69,6 +78,8 @@ class Drama3Options:
                                 "source": self.sources["min_lane_chunks"]},
             "overlay_bits": {"value": self.overlay_bits if self.engine == MLX else None,
                              "source": self.sources["overlay_bits"]},
+            "overlay_scope": {"value": self.overlay_scope if self.engine == MLX else None,
+                              "source": self.sources["overlay_scope"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
                          for key, value in self.sampling.items()},
         }
@@ -78,7 +89,8 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             width: int | None = None, context_length: int | None = None,
             history: str | None = None, sampling: dict[str, Any] | None = None,
             min_lane_chunks: int | None = None,
-            overlay_bits: int | None = None) -> Drama3Options:
+            overlay_bits: int | None = None,
+            overlay_scope: str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
     sources: dict[str, Any] = {}
@@ -131,10 +143,15 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                            DEFAULT_MIN_LANE_CHUNKS))
     chosen_bits = pick("overlay_bits", overlay_bits,
                        None if footprint is None else getattr(footprint, "overlay_bits", None),
-                       None)
-    if chosen_bits is not None and int(chosen_bits) not in (4, 8):
-        raise ValueError(f"overlay_bits {chosen_bits!r} is 4 or 8 (leave it out for bf16)")
+                       DEFAULT_OVERLAY_BITS)
+    if int(chosen_bits) not in OVERLAY_BITS:
+        raise ValueError(f"overlay_bits {chosen_bits!r} is 8, 4, or 16 for bf16")
+    chosen_scope = pick("overlay_scope", overlay_scope,
+                        None if footprint is None else getattr(footprint, "overlay_scope", None),
+                        DEFAULT_OVERLAY_SCOPE)
+    if chosen_scope not in OVERLAY_SCOPES:
+        raise ValueError(f"overlay_scope {chosen_scope!r} is backbone or all")
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
-                         overlay_bits=None if chosen_bits is None else int(chosen_bits))
+                         overlay_bits=int(chosen_bits), overlay_scope=chosen_scope)

@@ -1897,6 +1897,8 @@ export class CrucibleClient {
           ...(given.contextLength === undefined
             ? {}
             : { context_length: given.contextLength }),
+          ...(given.overlayBits === undefined ? {} : { overlay_bits: given.overlayBits }),
+          ...(given.overlayScope === undefined ? {} : { overlay_scope: given.overlayScope }),
         },
         inputs: given.inputs ?? {},
         ...(given.hold === undefined ? {} : { hold: requireBool(given.hold, 'hold') }),

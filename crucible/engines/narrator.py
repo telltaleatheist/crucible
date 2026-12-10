@@ -57,9 +57,11 @@ class Drama3Mlx:
 
     model_dir: Path
     width: int
-    #: CRU-67: a fused fine-tune's overlay precision on MLX: None keeps bf16; 8 or 4
-    #: re-quantizes it after the fuse (DRAMA3_MLX_OVERLAY_BITS).
+    #: CRU-67: a fused fine-tune's overlay precision on MLX: 16 or None keeps bf16; 8 or 4
+    #: re-quantizes it after the fuse (DRAMA3_MLX_OVERLAY_BITS), the backbone only or all
+    #: of it (`overlay_scope`, DRAMA3_MLX_OVERLAY_SCOPE).
     overlay_bits: int | None = None
+    overlay_scope: str | None = None
 
 STACK_ENV_PREFIX_VARIABLE: dict[str, str] = {
     "sglang-omni": "HIGGS_SGL_ENV",
@@ -498,6 +500,8 @@ class NarratorEngine(SubprocessEngine):
             environment[DRAMA3_MLX_BATCH_VARIABLE] = str(self._drama3_mlx.width)
             if self._drama3_mlx.overlay_bits:
                 environment["DRAMA3_MLX_OVERLAY_BITS"] = str(self._drama3_mlx.overlay_bits)
+            if self._drama3_mlx.overlay_scope:
+                environment["DRAMA3_MLX_OVERLAY_SCOPE"] = self._drama3_mlx.overlay_scope
         return environment
 
     def stdio(self, log_handle: Any) -> dict[str, Any]:
