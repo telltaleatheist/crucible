@@ -132,3 +132,32 @@ def test_audio_cpp_stays_the_default_and_mlx_needs_its_weights(worker, monkeypat
     assert config.backend == "mlx" and config.mlx_dir == str(mlx)
     assert config.overlay_dir == str(overlay) and config.model_dir == str(mlx)
     assert engine.Drama3Engine.detect_backend() == "mlx"
+
+
+def test_mlx_hands_a_rows_codes_over_before_decoding_them(worker, monkeypatch) -> None:
+    """Send-on-codes on the Mac (Owen, 2026-12-10): the backend says it can, passes the
+    hook into the row, and keeps early codes for the take's future path."""
+    _, mlx_batch, _, mlx_served = worker
+    from types import SimpleNamespace
+    assert mlx_served.MlxBatchedBackend.SUPPORTS_EARLY_CODES is True
+    assert "on_codes" in mlx_batch.RowRequest.__dataclass_fields__
+    monkeypatch.delenv(mlx_served.HISTORY_CODES_ENV, raising=False)
+    backend = mlx_served.MlxBatchedBackend.__new__(mlx_served.MlxBatchedBackend)
+    assert backend.history_codes == "generated"
+    kept = []
+    backend._batcher = SimpleNamespace(remember_early_codes=lambda p, c: kept.append((p, c)))
+    backend.note_codes("/x/take-3.wav", [[1, 2]])
+    assert kept == [("/x/take-3.wav", [[1, 2]])]
+    # The batcher calls the hook with the codes at retire, before any decode.
+    import numpy as np
+    seen = []
+    codes = np.zeros((10, 3), dtype=np.int32)
+    row = SimpleNamespace(request=SimpleNamespace(on_codes=seen.append),
+                          keeper=SimpleNamespace(ended="eos"), mains=[], prefill_s=0.0,
+                          admitted=0.0)
+    batcher = mlx_batch.Drama3Batcher.__new__(mlx_batch.Drama3Batcher)
+    batcher._codes = lambda r: codes
+    batcher.decode = False
+    batcher._log = lambda *a, **k: None
+    batcher._retire(row, lambda result: seen.append(("retired", result.codes)))
+    assert seen[0] is codes and seen[1][0] == "retired"

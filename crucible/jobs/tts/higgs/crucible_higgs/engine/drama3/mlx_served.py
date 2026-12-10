@@ -214,12 +214,27 @@ class MlxBatchedBackend:
         chunk's need is met; memory is the limit."""
         return int(needed)
 
+    #: Send-on-codes (Owen, 2026-12-10): `on_codes` gets the row's codes when it retires,
+    #: before the codec decodes them.
+    SUPPORTS_EARLY_CODES = True
+
+    @property
+    def history_codes(self) -> str:
+        return history_codes()
+
+    def note_codes(self, path: str, codes) -> None:
+        """A take's codes, known before its audio: later chunks are prompted with them."""
+        if self._batcher is not None:
+            self._batcher.remember_early_codes(path, codes)
+
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
-              history_anchor: bool = False):
+              history_anchor: bool = False, on_codes=None):
         """One chunk, rendered as one row of the running batch. `text_chunk_size` is
         accepted for the audio.cpp surface; a row is always one generation.
         `previous_takes` (CRU-62): (text, wav path) of the chapter's earlier takes."""
         row = row_request(request, previous_takes, history_anchor)
+        if on_codes is not None and history_codes() == 'generated':
+            row.on_codes = on_codes
         future: Future = Future()
         row.tag = future
         with self._lock:

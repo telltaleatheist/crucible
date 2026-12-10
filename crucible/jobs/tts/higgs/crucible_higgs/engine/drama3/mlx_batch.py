@@ -88,6 +88,9 @@ class RowRequest:
     #: CRU-65: the first history take is the chapter's anchor (anchor+previous), so the
     #: prompt through its turn is the same for every chunk of the chapter and is reused.
     history_anchor: bool = False
+    #: Send-on-codes (Owen, 2026-12-10): called once with the row's codes when it retires,
+    #: before the codec decodes them (from the batch thread).
+    on_codes: Optional[Callable] = None
 
     def sampling_key(self):
         return (float(self.temperature), _norm_top_k(self.top_k), float(self.top_p))
@@ -330,6 +333,7 @@ class Drama3Batcher:
         # through its turn are kept (bounded; least recently used goes first).
         self._codes_cache: "OrderedDict" = OrderedDict()
         self._codes_lock = threading.Lock()
+        self._early_codes: dict = {}
         self.history_codes_reused = 0
         self._prefix_cache: "OrderedDict" = OrderedDict()
         self.prefix_hits = 0
@@ -481,6 +485,11 @@ class Drama3Batcher:
         chunk of its chapter."""
         import os
         model = self.model
+        with self._codes_lock:
+            early = self._early_codes.get(os.path.abspath(path))
+        if early is not None:
+            # A take kept from its codes before its audio existed (send-on-codes).
+            return early
         stat = os.stat(path)
         key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
         with self._codes_lock:
@@ -499,6 +508,17 @@ class Drama3Batcher:
             self._codes_cache[key] = codes
             while len(self._codes_cache) > CODES_CACHE_SIZE:
                 self._codes_cache.popitem(last=False)
+
+    def remember_early_codes(self, path: str, codes) -> None:
+        """Send-on-codes: the codes of a take that will be written to `path`, before the file
+        exists; later chunks are prompted with them (any thread)."""
+        import os
+        import mlx.core as mx
+        with self._codes_lock:
+            self._early_codes[os.path.abspath(path)] = mx.array(np.asarray(codes, dtype=np.int32))
+            while len(self._early_codes) > CODES_CACHE_SIZE:
+                self._early_codes.pop(next(iter(self._early_codes)))
+        self.history_codes_reused += 1
 
     def remember_codes(self, path: str, codes) -> None:
         """CRU-67: a take written to `path` from a row this batcher generated is fed back
@@ -626,6 +646,12 @@ class Drama3Batcher:
 
     def _retire(self, row: _Row, on_retire) -> None:
         codes = self._codes(row)
+        early = getattr(row.request, 'on_codes', None)
+        if early is not None:
+            try:
+                early(codes)
+            except Exception as exc:          # noqa: BLE001 - the render goes on regardless
+                self._log(f'[DRAMA3] on_codes failed: {exc}', flush=True)
         audio, decode_s = None, 0.0
         if self.decode and DECODE_THREAD:
             self._decode_aside(row, codes, on_retire)
