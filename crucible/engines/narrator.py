@@ -447,7 +447,26 @@ class NarratorEngine(SubprocessEngine):
     ) -> None:
         if self._env_prefix is not None and self._python.is_file():
             self._require_patched(self._env_prefix)
+        if self._drama3_sgl is not None and self._python.is_file():
+            self._require_drama3_patched(self._drama3_sgl.env_prefix)
         super().start(model_dir, served_name, port, args)
+
+    def _require_drama3_patched(self, env_dir: Path) -> None:
+        """CRU-56: the Drama 3 env patches, applied here when one is missing (a release
+        that adds a patch reaches an env built before it)."""
+        try:
+            envpatches.ensure_applied(
+                envpatches.DRAMA3_SGL_PATCHES,
+                env_dir,
+                self._python,
+                scripts_dir=envpatches.TTS_SCRIPTS_DIR,
+            )
+        except envpatches.PatchError as exc:
+            raise EngineError(
+                f"tts_env_unpatched: {self.name} will not start Drama 3's sglang-omni "
+                f"server out of {env_dir}: {exc}. Run `crucible env patch tts` and load "
+                "again"
+            ) from exc
 
     def _require_patched(self, env_dir: Path) -> None:
         try:

@@ -677,6 +677,17 @@ def _drama3_history_patch(rel: str, stem: str) -> EnvPatch:
 SGLANG_OMNI_DRAMA3_HISTORY_PROMPT = _drama3_history_patch("prompt.py", "prompt")
 SGLANG_OMNI_DRAMA3_HISTORY_REQUEST = _drama3_history_patch("speech_request.py", "request")
 
+#: What a Drama 3 sglang server needs before it starts (CRU-56): narrator applies any that
+#: are missing at load, as it does the stall guard, so a release that adds one reaches an
+#: env built before it.
+DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
+    SGLANG_OMNI_DRAMA3_HOST_EMBED,
+    SGLANG_OMNI_DRAMA3_DECODE_ONLY_VOCODER,
+    SGLANG_OMNI_DRAMA3_WINDOWED_VOCODER,
+    SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
+    SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
+)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,

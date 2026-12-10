@@ -148,3 +148,29 @@ def test_the_narrator_states_the_sglang_launch(tmp_path: Path) -> None:
     assert env["DRAMA3_SGL_MODEL"] == str(model) and env["DRAMA3_SGL_CODEC"] == str(model)
     assert int(env["DRAMA3_SGL_PORT"]) > 0 and env["DRAMA3_SERVER_LOG"].endswith("-sglang.log")
     assert "DRAMA3_AUDIOCPP_SERVER" not in env
+
+
+def test_the_narrator_applies_missing_drama3_patches_before_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that adds a Drama 3 env patch reaches an env built before it (CRU-56:
+    3.11.48 refused `ENV_UNPATCHED: crucible drama3-history` on the PC's first load)."""
+    from crucible import envpatches
+    from crucible.engines import narrator as narrator_module
+
+    assert envpatches.SGLANG_OMNI_DRAMA3_HISTORY_PROMPT in envpatches.DRAMA3_SGL_PATCHES
+    seen = []
+    monkeypatch.setattr(narrator_module.envpatches, "ensure_applied",
+                        lambda patches, env_dir, python, **kw: seen.append((patches, env_dir)))
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    (model / "codec.pth").write_bytes(b"")
+    env = tmp_path / "env"
+    sgl = Drama3Sgl(env_prefix=env, model_dir=model, codec_dir=model, width=4)
+    narrator = NarratorEngine(
+        narrator_engine=DRAMA3, python=env / "bin/python", log_path=tmp_path / "n.log",
+        serving_stack=None, max_num_seqs=None, mem_fraction=None, context_length=8192,
+        stall_guard=None, voices=_Voices(tmp_path), mlx_total_bytes=None, drama3_sgl=sgl)
+    narrator._require_drama3_patched(env)
+    assert seen == [(envpatches.DRAMA3_SGL_PATCHES, env)]

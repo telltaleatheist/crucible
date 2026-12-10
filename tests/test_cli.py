@@ -420,7 +420,7 @@ def test_doctor_runs_with_every_job_type_enabled(
 
     assert report["llm_env"]["installed"] is False
     assert "crucible install llm" in report["llm_env"]["detail"]
-    assert set(report["tts_envs"]) == {"higgs-v3"}
+    assert set(report["tts_envs"]) == {"drama3", "higgs-v3"}
     assert [row["job_type"] for row in report["worker_envs"]] == [
         "align", "asr", "rvc",
     ]

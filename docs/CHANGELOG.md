@@ -7,6 +7,9 @@ notes.
 
 ## Unreleased
 
+- **A Drama 3 load on the PC applies any missing Drama 3 env patch before it starts sglang-omni (CRU-56).** The stall guard already works this way. 3.11.48 refused the PC's first load with `ENV_UNPATCHED: crucible drama3-history`: the env predates the release that added that patch, and nothing applied it.
+- **Drama 3 no longer lists the sgl020 env three times on the PC.** It runs in Higgs's sgl020 env, so `every_env` no longer adds it again under Drama 3.
+
 ## 3.11.48 — 2026-12-10
 
 - **Drama 3 renders on the PC (CRU-56).** A `tts` job on a Drama 3 voice now runs on a cuda-linux machine, on sglang-omni 0.2.0 in the `tts-higgs-v3-sgl020` env. Before this, the PC refused it.

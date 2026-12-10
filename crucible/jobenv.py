@@ -468,9 +468,11 @@ def every_env(backend_kind: str) -> tuple[EnvSpec, ...]:
     if backend_kind == CUDA_LINUX:
         # Every env an engine can be served from, whichever this machine's setting
         # picks: the one not chosen is the rollback (or the one being proven), and
-        # sync, repair and the doctor keep it current all the same. An engine that
-        # does not run on this backend (Drama 3 on the PC) has no env here.
+        # sync, repair and the doctor keep it current all the same. Drama 3 on the PC
+        # runs in Higgs's sgl020 env (CRU-56), so it adds no env of its own here.
         for engine in engines_on(backend_kind):
+            if engine == DRAMA3:
+                continue
             specs.append(tts_env(engine, backend_kind, None))
             specs += [
                 tts_env(engine, backend_kind, name)
