@@ -82,7 +82,8 @@ def test_the_launcher_ships_and_states_every_flag(worker) -> None:
                  '--tts_engine.factory.max_running_requests "$WIDTH"',
                  '--tts_engine.factory.context_length "$CONTEXT"',
                  '--tts_engine.gpu_memory_fraction "$FRACTION"',
-                 "crucible drama3-history:prompt.py"):
+                 "crucible drama3-history:prompt.py",
+                 "--preprocessing.factory.max_reference_audio_seconds 180"):
         assert flag in script
     assert "kill -9" not in script and "SIGKILL" not in script
 

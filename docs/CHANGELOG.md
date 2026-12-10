@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on the PC keeps history takes up to 180 s long (CRU-56).** sglang-omni refuses references over 60 s, and the history takes ride the references. A 73 s anchor take made every later chunk of the chapter fail with `400 reference audio lasts 73.0 s` on owens-pc.
+
 ## 3.11.49 — 2026-12-10
 
 - **A Drama 3 load on the PC applies any missing Drama 3 env patch before it starts sglang-omni (CRU-56).** The stall guard already works this way. 3.11.48 refused the PC's first load with `ENV_UNPATCHED: crucible drama3-history`: the env predates the release that added that patch, and nothing applied it.

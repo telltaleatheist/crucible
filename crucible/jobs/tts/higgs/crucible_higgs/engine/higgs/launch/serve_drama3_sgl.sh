@@ -17,6 +17,10 @@
 #   DRAMA3_SGL_CONTEXT   context_length in rows (default 8192)
 #   DRAMA3_SGL_FRACTION  the engine's gpu_memory_fraction (default 0.885)
 #
+# History takes ride the request's references (the drama3-history patch), so the reference
+# limit (upstream 60 s) is raised to 180 s: a chunk's frame cap allows ~86 s of audio for 500
+# characters, and a take that long was refused 400 on owens-pc (CRU-56, 2026-12-10).
+#
 # Needs the env patches sglang-omni-drama3-host-embed, -decode-only-vocoder,
 # -windowed-vocoder and -history (`crucible env patch tts`); refuses to start without them.
 set -euo pipefail
@@ -41,7 +45,7 @@ GRAPH_BS=$(( WIDTH < 4 ? 4 : WIDTH ))
 exec "$ENV/bin/sgl-omni" serve --model-path "$MODEL" --host 127.0.0.1 --port "$PORT" \
   --preprocessing.gpu none --preprocessing.factory.device cpu \
   --preprocessing.total_reserve_bytes none \
-  --preprocessing.factory.reference_encode_dtype float32 \
+  --preprocessing.factory.reference_encode_dtype float32   --preprocessing.factory.max_reference_audio_seconds 180 \
   --vocoder.process pipeline --vocoder.gpu_memory_fraction 0.07 \
   --vocoder.factory.decode_dtype float32 --vocoder.factory.window_cuda_graphs true \
   --vocoder.factory.decode_window_frames 8 --vocoder.factory.decode_window_context_frames 8 \
