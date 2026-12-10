@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.48 — 2026-12-10
+
 - **Drama 3 renders on the PC (CRU-56).** A `tts` job on a Drama 3 voice now runs on a cuda-linux machine, on sglang-omni 0.2.0 in the `tts-higgs-v3-sgl020` env. Before this, the PC refused it.
   - It uses the flags CRU-57 measured: int4 experts, an int4 or int8 dense backbone, the vocoder on the card in windows, and the input embedding in host memory.
   - The render options work as on the Mac: history (none, previous, anchor+previous), lanes with `min_lane_chunks` and `paragraph_start`, sampling, width (sglang's running requests, default 4), and the context floor.
