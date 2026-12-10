@@ -699,13 +699,14 @@ SGLANG_OMNI_DRAMA3_CODES_OUT = EnvPatch(
 
 DRAMA3_CODES_KEY_SCRIPT = "patch_sglang_omni_drama3_codes_key.py"
 DRAMA3_CODES_KEY_TAG = (
-    "# PATCH (crucible drama3-codes-key v1, envs/tts/patches/patch_sglang_omni_drama3_codes_key.py)"
+    "# PATCH (crucible drama3-codes-key v2, envs/tts/patches/patch_sglang_omni_drama3_codes_key.py)"
 )
 DRAMA3_CODES_KEY_WHY = (
     "sglang-omni 0.2.0's Drama 3 response names its codes only after the vocoder has "
     "decoded the audio (~2.6 s a chunk on owens-pc). The patch lets the request name them "
-    "(`stage_params.crucible.codes_key`), so a lane's next chunk can start the moment the "
-    "codes exist (Owen, 2026-12-10). Needs the drama3-codes-out patch"
+    "(a reference whose text is `[crucible-codes-key] <key>`, dropped before the prompt), "
+    "so a lane's next chunk can start the moment the codes exist (Owen, 2026-12-10). v2: "
+    "v1's `stage_params` was refused by the speech service. Needs drama3-codes-out"
 )
 
 

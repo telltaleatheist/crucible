@@ -2,24 +2,26 @@
 
 The drama3-codes-out patch writes each request's codes under its request id, which the
 client learns only from the response, after the vocoder has decoded the audio (~2.6 s a
-chunk on owens-pc, CRU-56). Crucible's lanes can send a lane's next chunk the moment the
-previous take's codes exist, so the client names the file itself:
+chunk on owens-pc, CRU-56). Crucible's lanes send a lane's next chunk the moment the
+previous take's codes exist, so the client names the file itself.
 
-  the request carries `stage_params: {"crucible": {"codes_key": "<key>"}}`;
+The key rides the request's `references`, the one carrier the HTTP layer passes through for
+Drama 3 (v1 used `stage_params`, which sglang-omni's speech service refuses for this model
+before the model code sees it: HTTP 400 on owens-pc, 2026-12-10):
+
+  a reference `{"text": "[crucible-codes-key] <key>", "vq_codes": [[0]]}`;
+  the preprocessor drops it before any reference or history is built;
   the engine stage writes the codes to `$CRUCIBLE_DRAMA3_CODES_DIR/key-<key>.npy` too.
 
-  models/fishaudio_drama3/speech_request.py
-      a `stage_params` that holds only the `crucible` entry is not refused (every other
-      stage_params still is: Drama 3 takes none).
-  models/fishaudio_drama3/request_builders.py
-      the result adapter also writes the key file.
+  models/fishaudio_drama3/speech_request.py   the key reference is dropped
+  models/fishaudio_drama3/request_builders.py the result adapter writes the key file
 
-Requires the drama3-codes-out patch (its writer). Without a key nothing changes.
+Requires the drama3-codes-out patch (its writer). Without a key reference nothing changes.
 
 Usage: <env python> patch_sglang_omni_drama3_codes_key.py <env prefix>
 
-Idempotent by marker; all-or-nothing across the two files; pinned to sglang-omni 0.2.0.
-A .orig snapshot of each file is kept (unless one already exists from another patch).
+Idempotent by marker; all-or-nothing across the two files; pinned to sglang-omni 0.2.0. An
+env that holds v1's edits keeps them (inert: nothing sends stage_params) and gains v2's.
 """
 
 import glob
@@ -32,23 +34,24 @@ PACKAGE_REL = "sglang_omni/models/fishaudio_drama3"
 VERSION_REL = "sglang_omni/__init__.py"
 EXPECTED_VERSION = "0.2.0"
 
-TAG = "# PATCH (crucible drama3-codes-key v1, envs/tts/patches/patch_sglang_omni_drama3_codes_key.py)"
+TAG = "# PATCH (crucible drama3-codes-key v2, envs/tts/patches/patch_sglang_omni_drama3_codes_key.py)"
 CODES_OUT_TAG = (
     "# PATCH (crucible drama3-codes-out v1, envs/tts/patches/patch_sglang_omni_drama3_codes_out.py)"
 )
+#: What starts the key reference's text; the rest is the key.
+KEY_MARK = "[crucible-codes-key] "
 
 EDITS = {
     "speech_request.py": (
         (
-            "                for field_name in UNSUPPORTED_PARAMS\n"
-            "                if request.params.get(field_name) is not None\n",
-            "                for field_name in UNSUPPORTED_PARAMS\n"
-            "                if request.params.get(field_name) is not None\n"
-            "                and not (  " + TAG + "\n"
-            "                    field_name == \"stage_params\"\n"
-            "                    and isinstance(request.params.get(field_name), Mapping)\n"
-            "                    and set(request.params[field_name]) == {\"crucible\"}\n"
-            "                )\n",
+            "        text, reference_descriptors = speech_inputs(request.inputs)\n",
+            "        text, reference_descriptors = speech_inputs(request.inputs)\n"
+            "        reference_descriptors = [  " + TAG + "\n"
+            "            descriptor\n"
+            "            for descriptor in reference_descriptors\n"
+            "            if not str(descriptor.get(\"text\") or \"\").startswith("
+            + repr(KEY_MARK) + ")\n"
+            "        ]\n",
         ),
     ),
     "request_builders.py": (
@@ -57,13 +60,20 @@ EDITS = {
             + CODES_OUT_TAG + "\n",
             "        _crucible_write_codes(payload.request_id, payload.data.frames)  "
             + CODES_OUT_TAG + "\n"
-            "        _crucible_codes_key = (  " + TAG + "\n"
-            "            ((getattr(payload.request, \"params\", None) or {}).get(\"stage_params\")\n"
-            "             or {}).get(\"crucible\") or {}\n"
-            "        ).get(\"codes_key\")\n"
-            "        if _crucible_codes_key:\n"
-            "            _crucible_write_codes(\"key-\" + str(_crucible_codes_key), "
-            "payload.data.frames)\n",
+            "        _crucible_inputs = getattr(payload.request, \"inputs\", None)  " + TAG + "\n"
+            "        for _crucible_reference in (\n"
+            "            (_crucible_inputs.get(\"references\") or [])\n"
+            "            if isinstance(_crucible_inputs, dict) else []\n"
+            "        ):\n"
+            "            _crucible_text = str(\n"
+            "                (_crucible_reference.get(\"text\") if isinstance(_crucible_reference, dict)\n"
+            "                 else getattr(_crucible_reference, \"text\", None)) or \"\"\n"
+            "            )\n"
+            "            if _crucible_text.startswith(" + repr(KEY_MARK) + "):\n"
+            "                _crucible_write_codes(\n"
+            "                    \"key-\" + _crucible_text[len(" + repr(KEY_MARK) + "):].strip(),\n"
+            "                    payload.data.frames,\n"
+            "                )\n",
         ),
     ),
 }

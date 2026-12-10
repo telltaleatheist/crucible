@@ -719,7 +719,35 @@ def test_drama3_codes_key_lets_a_request_name_its_codes(tmp_path: Path) -> None:
     compile(request, "speech_request.py", "exec")
     compile(result, "request_builders.py", "exec")
     assert request.count(envpatches.DRAMA3_CODES_KEY_TAG) == 1
-    assert 'set(request.params[field_name]) == {"crucible"}' in request
-    assert '"key-" + str(_crucible_codes_key)' in result
+    assert "'[crucible-codes-key] '" in request
+    assert '"key-" + _crucible_text[len(' in result
     again = run(KEY_SCRIPT)
     assert again.returncode == 0 and again.stdout.count("ALREADY_PATCHED ") == 2
+
+
+def test_the_codes_key_reference_passes_the_real_speech_service(tmp_path: Path) -> None:
+    """The v1 key (stage_params) was refused HTTP 400 by sglang-omni's speech service for
+    Drama 3 on owens-pc; the v2 key reference passes its field check and its reference
+    model, run against the 0.2.0 sources."""
+    import os
+    root = Path(os.environ.get("SGLANG_OMNI_SRC", "") or "/nonexistent")
+    if not (root / "sglang_omni" / "serve" / "speech_service.py").is_file():
+        pytest.skip("set SGLANG_OMNI_SRC to an unpacked sglang-omni 0.2.0 to run this")
+    sys.path.insert(0, str(root))
+    try:
+        from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
+        from sglang_omni.serve.protocol import CreateSpeechRequest
+        from sglang_omni.serve.speech_service import SpeechRequestValidator as SpeechService
+    except ImportError as exc:
+        pytest.skip(f"the speech layer needs packages this box lacks: {exc}")
+    finally:
+        sys.path.remove(str(root))
+    fake = type("S", (), {"supported_speech_fields": Drama3PipelineConfig.supported_speech_fields})()
+    body = {"input": "Now.", "max_new_tokens": 10,
+            "references": [{"vq_codes": [[0]], "text": "[crucible-codes-key] abc"}]}
+    SpeechService.validate_supported_fields(fake, body, CreateSpeechRequest)
+    CreateSpeechRequest.model_validate(body)
+    with pytest.raises(Exception, match="stage_params is not supported"):
+        SpeechService.validate_supported_fields(
+            fake, {**body, "stage_params": {"crucible": {"codes_key": "abc"}}},
+            CreateSpeechRequest)

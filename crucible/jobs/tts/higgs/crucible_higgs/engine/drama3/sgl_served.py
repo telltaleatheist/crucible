@@ -78,6 +78,8 @@ LAUNCH_SCRIPT = 'serve_drama3_sgl.sh'
 #: The patch's marker: a reference whose text starts with it is a history turn
 #: (crucible/envs/tts/patches/patch_sglang_omni_drama3_history.py HISTORY_MARK).
 HISTORY_MARK = '[crucible-history] '
+#: The drama3-codes-key patch's marker: a reference with this text names the codes file.
+CODES_KEY_MARK = '[crucible-codes-key] '
 
 DEFAULT_WIDTH = 4
 #: Rows, the prompt and the generated frames together. 8192 holds an anchor+previous
@@ -382,7 +384,10 @@ class SglServedBackend:
         if on_codes is not None and self.history_codes == 'generated':
             import uuid
             key = uuid.uuid4().hex
-            body['stage_params'] = {'crucible': {'codes_key': key}}
+            # The key rides the references (drama3-codes-key v2): the speech service refuses
+            # stage_params for Drama 3, and the preprocessor drops this reference.
+            body.setdefault('references', []).append(
+                {'vq_codes': [[0]], 'text': CODES_KEY_MARK + key})
             watcher = self._watch_codes(key, on_codes)
         data = json.dumps(body).encode('utf-8')
         http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',
