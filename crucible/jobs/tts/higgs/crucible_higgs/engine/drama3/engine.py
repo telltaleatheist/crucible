@@ -443,7 +443,10 @@ class Drama3Engine(HiggsV3Engine):
                         tracker=tracker, width=1):
                     audio = out[1]
                     if out[0] == index and audio is not None and len(audio):
-                        history.accept(chapter, index, texts[index], audio, lane=lane)
+                        path = history.accept(chapter, index, texts[index], audio, lane=lane)
+                        note = getattr(self.server, 'note_take', None)
+                        if note is not None:
+                            note(path, audio)
                     yield out
 
         workers = int(width or self.BATCH_SIZE or 1)

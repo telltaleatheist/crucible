@@ -54,6 +54,18 @@ OVERLAY_SCOPE_ENV = 'DRAMA3_MLX_OVERLAY_SCOPE'
 CODEC_DTYPE_ENV = 'DRAMA3_MLX_CODEC_DTYPE'
 
 
+#: CRU-67: 'generated' prompts history with the codes a take was generated from; unset or
+#: 'reencode' re-encodes the take's audio, as audio.cpp's previous_takes does.
+HISTORY_CODES_ENV = 'DRAMA3_MLX_HISTORY_CODES'
+
+
+def history_codes() -> str:
+    raw = (os.environ.get(HISTORY_CODES_ENV) or 'reencode').strip()
+    if raw not in ('reencode', 'generated'):
+        raise ValueError(f'{HISTORY_CODES_ENV}={raw}: reencode or generated.')
+    return raw
+
+
 def overlay_bits():
     raw = (os.environ.get(OVERLAY_BITS_ENV) or '').strip()
     if not raw or raw in ('0', 'bf16'):
@@ -144,6 +156,9 @@ class MlxBatchedBackend:
         self._failed: Optional[BaseException] = None
         self._model = None
         self.stats = {'rows': 0, 'steps': 0, 'row_steps': 0}
+        self._batcher = None
+        # CRU-67: the codes behind the latest takes, matched to a written take by identity.
+        self._recent_codes: "deque" = deque(maxlen=64)
 
     @property
     def spec(self) -> BackendSpec:
@@ -218,7 +233,21 @@ class MlxBatchedBackend:
         log(f'[DRAMA3] {len(request.text)} chars -> {len(audio) / served.SAMPLE_RATE:.2f} s '
             f'({result.frames} frames, {result.ended}, row wall {result.wall_s:.2f} s, '
             f'prefill {result.prefill_s:.2f} s, decode {result.decode_s:.2f} s)', flush=True)
+        if history_codes() == 'generated':
+            self._recent_codes.append((audio, result.codes))
         return audio, served.SAMPLE_RATE
+
+    def note_take(self, path: str, audio) -> bool:
+        """A take written to `path` (CRU-67). With DRAMA3_MLX_HISTORY_CODES=generated and
+        `audio` being exactly what a row returned, later chunks are prompted with that row's
+        codes rather than the codec's re-encoding of the file. True when they will be."""
+        if history_codes() != 'generated' or self._batcher is None:
+            return False
+        for kept, codes in list(self._recent_codes):
+            if kept is audio:
+                self._batcher.remember_codes(path, codes)
+                return True
+        return False
 
     def _pull(self):
         with self._lock:
@@ -276,6 +305,7 @@ class MlxBatchedBackend:
             return
         self._ready.set()
         batcher = Drama3Batcher(self._model, self.width)
+        self._batcher = batcher
         in_flight: list = []
         flight_lock = threading.Lock()   # retire may run on the decode thread (CRU-67)
 
@@ -297,6 +327,7 @@ class MlxBatchedBackend:
             self.stats['decode_s'] = round(batcher.time_decode, 1)
             self.stats['encode_s'] = round(batcher.time_encode, 1)
             self.stats['prefix_hits'] = batcher.prefix_hits
+            self.stats['history_codes_reused'] = batcher.history_codes_reused
             if future.done():
                 return
             if result.error is not None:

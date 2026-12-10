@@ -37,6 +37,7 @@ the worker's registry can import it on any machine.
 """
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -58,7 +59,11 @@ import os as _os
 FAST_SAMPLING = (_os.environ.get('DRAMA3_MLX_FAST_SAMPLING') or '').strip() == '1'
 #: CRU-67: decode a retired row's codes on a second thread and MLX stream, so the batch keeps
 #: stepping instead of stalling every row for the codec (DRAMA3_MLX_DECODE_THREAD=1).
-DECODE_THREAD = (_os.environ.get('DRAMA3_MLX_DECODE_THREAD') or '').strip() == '1'
+#: On by default; DRAMA3_MLX_DECODE_THREAD=0 decodes on the batch thread again.
+DECODE_THREAD = (_os.environ.get('DRAMA3_MLX_DECODE_THREAD') or '1').strip() != '0'
+#: CRU-67: prefill a new row on a second thread and stream while the batch keeps stepping;
+#: the row joins at the next step after its prefill is done (DRAMA3_MLX_PREFILL_THREAD=1).
+PREFILL_THREAD = (_os.environ.get('DRAMA3_MLX_PREFILL_THREAD') or '').strip() == '1'
 
 #: Frames per codec call when a row is decoded (mlx-audio's DECODE_FRAMES): the codec's
 #: working set grows with the frames of one call.
@@ -276,6 +281,19 @@ def _extend(cache, other) -> None:
         cache.extend(other)
 
 
+def _cache_arrays(caches) -> list:
+    """Every array a list of mlx-lm caches holds (their `state`, Nones skipped)."""
+    import mlx.core as mx
+    out, stack = [], [c.state for c in caches]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, mx.array):
+            out.append(item)
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return out
+
+
 class _Row:
     """A row in flight."""
 
@@ -311,6 +329,8 @@ class Drama3Batcher:
         # CRU-65: a chapter's anchor never changes, so its codes and the KV of the prompt
         # through its turn are kept (bounded; least recently used goes first).
         self._codes_cache: "OrderedDict" = OrderedDict()
+        self._codes_lock = threading.Lock()
+        self.history_codes_reused = 0
         self._prefix_cache: "OrderedDict" = OrderedDict()
         self.prefix_hits = 0
         self.prefix_misses = 0
@@ -318,7 +338,8 @@ class Drama3Batcher:
         self.time_prefill = 0.0
         self.time_decode = 0.0
         self.time_encode = 0.0
-        self._decoder = None          # (executor, stream) when DECODE_THREAD
+        self._decoder = None          # (executor, [stream]) when DECODE_THREAD
+        self._preparer = None         # (executor, [stream]) when PREFILL_THREAD
 
     # ---- sampling ---------------------------------------------------------------
 
@@ -462,17 +483,32 @@ class Drama3Batcher:
         model = self.model
         stat = os.stat(path)
         key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
-        codes = self._codes_cache.pop(key, None)
+        with self._codes_lock:
+            codes = self._codes_cache.pop(key, None)
         if codes is None:
             import mlx.core as mx
             started = time.perf_counter()
             codes = model._encode_audio(model._samples(path))
             mx.eval(codes)
             self.time_encode += time.perf_counter() - started
-        self._codes_cache[key] = codes
-        while len(self._codes_cache) > CODES_CACHE_SIZE:
-            self._codes_cache.popitem(last=False)
+        self._keep_codes(key, codes)
         return codes
+
+    def _keep_codes(self, key, codes) -> None:
+        with self._codes_lock:
+            self._codes_cache[key] = codes
+            while len(self._codes_cache) > CODES_CACHE_SIZE:
+                self._codes_cache.popitem(last=False)
+
+    def remember_codes(self, path: str, codes) -> None:
+        """CRU-67: a take written to `path` from a row this batcher generated is fed back
+        as those codes instead of the codec's re-encoding of its audio (any thread)."""
+        import os
+        import mlx.core as mx
+        stat = os.stat(path)
+        self._keep_codes((os.path.abspath(path), stat.st_mtime_ns, stat.st_size),
+                         mx.array(np.asarray(codes, dtype=np.int32)))
+        self.history_codes_reused += 1
 
     def _anchor_caches(self, voice, turns, text, frames, system_rows):
         """Caches holding the prompt through the anchor turn (the first history turn), and
@@ -506,9 +542,35 @@ class Drama3Batcher:
         return tuple([_copy_cache(c) for c in group] for group in snapshot), end
 
     def _join(self, request: RowRequest):
-        import mlx.core as mx
         started = time.perf_counter()
-        (backbone, tower), hidden, frame, history = self._prefill(request)
+        prepared = self._prefill(request)
+        return self._join_prepared(request, prepared, started, time.perf_counter() - started)
+
+    def _prepare_aside(self, request: RowRequest):
+        """CRU-67: `_prefill` on the prefill thread, evaluated there in its own stream.
+        One worker: the codes and anchor caches are only touched by it."""
+        import mlx.core as mx
+        if self._preparer is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._preparer = (ThreadPoolExecutor(1, thread_name_prefix='drama3-prefill'), [])
+        executor, streams = self._preparer
+        submitted = time.perf_counter()
+
+        def work():
+            if not streams:              # MLX streams belong to the thread that made them
+                streams.append(mx.new_stream(mx.default_device()))
+            started = time.perf_counter()
+            with mx.stream(streams[0]):
+                prepared = self._prefill(request)
+                (backbone, tower), hidden, frame, history = prepared
+                mx.eval(hidden, frame, history, _cache_arrays(backbone), _cache_arrays(tower))
+            return prepared, time.perf_counter() - started
+
+        return request, submitted, executor.submit(work)
+
+    def _join_prepared(self, request: RowRequest, prepared, started: float, prefill_s: float):
+        import mlx.core as mx
+        (backbone, tower), hidden, frame, history = prepared
         backbone = [_to_batch(c) for c in backbone]
         tower = [_to_batch(c) for c in tower]
         if not self._rows:
@@ -522,7 +584,6 @@ class Drama3Batcher:
             h, f, hist = self._state
             self._state = (mx.concatenate([h, hidden]), mx.concatenate([f, frame]),
                            mx.concatenate([hist, history]))
-        prefill_s = time.perf_counter() - started
         self.time_prefill += prefill_s
         keeper = FrameKeeper(request.max_frames, self.model.eos_id, self.model.semantic_begin)
         row = _Row(request, keeper, mx.random.key(int(request.seed)), started, prefill_s)
@@ -624,15 +685,29 @@ class Drama3Batcher:
         self._backbone_cache = self._tower_cache = None
         self._state = None
         pending = None     # (main, frame, rows at that step)
+        preparing: list = []   # (request, submitted, future) on the prefill thread
         while True:
             if should_stop is not None and should_stop():
                 self._rows, pending = [], None
                 return
-            while len(self._rows) < self.width:
-                request = pull()
-                if request is None:
-                    break
-                self._join(request)
+            if PREFILL_THREAD:
+                while len(self._rows) + len(preparing) < self.width:
+                    request = pull()
+                    if request is None:
+                        break
+                    preparing.append(self._prepare_aside(request))
+                # Join what is ready, in order; with nothing else to step, wait for it.
+                while preparing and (preparing[0][2].done()
+                                     or (not self._rows and pending is None)):
+                    request, submitted, future = preparing.pop(0)
+                    prepared, prefill_s = future.result()
+                    self._join_prepared(request, prepared, submitted, prefill_s)
+            else:
+                while len(self._rows) < self.width:
+                    request = pull()
+                    if request is None:
+                        break
+                    self._join(request)
             built = None
             if self._rows:
                 rows = list(self._rows)
@@ -666,7 +741,7 @@ class Drama3Batcher:
                     for row in done:
                         self._retire(row, on_retire)
             pending = built
-            if pending is None and not self._rows:
+            if pending is None and not self._rows and not preparing:
                 if idle is not None and idle():
                     continue
                 return
