@@ -48,6 +48,8 @@ BACKEND_NAME = 'mlx'
 #: fine-tune was trained to); 8 or 4 re-quantizes them (MLX group quantization, group 64)
 #: after the fuse, to run as the base's 8-bit dense layers do (CRU-67 speed sweep).
 OVERLAY_BITS_ENV = 'DRAMA3_MLX_OVERLAY_BITS'
+#: CRU-67: 'backbone' re-quantizes only the backbone's overlay linears; the tower stays bf16.
+OVERLAY_SCOPE_ENV = 'DRAMA3_MLX_OVERLAY_SCOPE'
 #: CRU-67 sweep only: run the DAC codec in float16 or bfloat16 (unset is fp32).
 CODEC_DTYPE_ENV = 'DRAMA3_MLX_CODEC_DTYPE'
 
@@ -247,6 +249,7 @@ class MlxBatchedBackend:
         if self.overlay_dir:
             from .mlx_fused import apply_overlay
             apply_overlay(model, self.overlay_dir, bits=overlay_bits(),
+                          scope=(os.environ.get(OVERLAY_SCOPE_ENV) or 'all').strip(),
                           log=lambda m: log(f'[DRAMA3] {m}', flush=True))
         codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
         if codec_dtype:

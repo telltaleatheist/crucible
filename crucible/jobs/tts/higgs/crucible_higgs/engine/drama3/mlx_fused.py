@@ -69,8 +69,13 @@ def _resolve(model, dotted: str):
 
 
 def apply_overlay(model, overlay_dir: str, bits: Optional[int] = None,
-                  log: Callable[[str], None] = None) -> int:
-    """Swap every overlay tensor into `model`; returns how many modules were replaced."""
+                  log: Callable[[str], None] = None, scope: str = 'all') -> int:
+    """Swap every overlay tensor into `model`; returns how many modules were replaced.
+
+    `scope` (CRU-67): which overlay linears `bits` re-quantizes: 'all', or 'backbone' to
+    keep the tower (the codebook heads, the fine acoustic detail) at bf16."""
+    if scope not in ('all', 'backbone'):
+        raise ValueError(f'overlay scope {scope!r}: all or backbone.')
     import mlx.core as mx
     import mlx.nn as nn
 
@@ -99,7 +104,7 @@ def apply_overlay(model, overlay_dir: str, bits: Optional[int] = None,
                 f'overlay {hf_name} is {tuple(value.shape)}; {dotted} is {(out_dims, in_dims)}.')
         linear = nn.Linear(in_dims, out_dims, bias=False)
         linear.weight = value.astype(mx.bfloat16)
-        if bits:
+        if bits and not (scope == 'backbone' and dotted.startswith('tower.')):
             linear = nn.QuantizedLinear.from_linear(linear, group_size=group, bits=int(bits))
         if isinstance(key, int):
             parent[key] = linear
@@ -108,5 +113,6 @@ def apply_overlay(model, overlay_dir: str, bits: Optional[int] = None,
         replaced += 1
     if log:
         log(f'fine-tune overlay {overlay_dir}: {replaced} linears replaced '
-            f'({"bf16" if not bits else f"{bits}-bit"})')
+            f'({"bf16" if not bits else f"{bits}-bit"}'
+            f'{", tower bf16" if bits and scope == "backbone" else ""})')
     return replaced
