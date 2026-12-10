@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A Drama 3 fine-tune can run its MLX overlay at 8 or 4 bits instead of bf16 (CRU-67).** `[tts.drama3] overlay_bits` sets it, and a job can override it with `params.overlay_bits`. Unset keeps bf16, what the fine-tune was trained to. On owens-mac-studio at width 8, the bf16 overlay made one decode step 68 ms against 42 ms for the 4-bit base. Re-quantized to 8 bits, a 48-chunk anchor+previous job ran at 2.87x realtime. 4 bits was no faster.
+
 - **Drama 3 anchor+previous history renders faster: the chapter's anchor is reused, and a chapter fills the batch in lanes (CRU-65, CRU-66).**
   - **Anchor reuse:** the anchor's codes are encoded once per file. On MLX, the prompt through the anchor turn is prefilled once per chapter and copied for each chunk: same rows, same order.
   - **Lanes:** with a width above 1, each chapter renders its anchor first. The rest splits into contiguous lanes balanced by characters, and each lane renders in order with the anchor plus its own previous take; a lane's first chunk gets the anchor alone. `previous` history never splits a chapter.
