@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 keeps the batch full across chapters (Owen, 2026-12-10).** In an anchor+previous job, a chapter's lanes now start the moment its own anchor is accepted, instead of after every chapter's anchor. Any free worker takes the next ready lane from any chapter. The lane plan is unchanged, so every chunk is prompted exactly as before; only the order of the work moves.
+
 ## 3.11.54 — 2026-12-10
 
 - **Drama 3 on the PC renders about 10% faster: sglang-omni's async decode is on (CRU-56).** The next decode step launches before the host has collected the last one, so the per-step scheduler work is hidden behind the GPU. The model, sampling and frame graph are unchanged.

@@ -371,3 +371,52 @@ def test_the_batch_carries_paragraph_starts() -> None:
         {"index": 1, "text": "Two.", "chapter": 1}]})
     items = _batch_request(params, None, None, None, "anchor+previous", [], Path("/h"))["items"]
     assert items[0]["paragraphStart"] is True and "paragraphStart" not in items[1]
+
+
+def test_a_chapters_lanes_start_before_a_slower_chapters_anchor_finishes(worker, tmp_path) -> None:
+    """Keep the slots full (Owen, 2026-12-10): no barrier after the anchors. Chapter 2's
+    lanes run while chapter 1's anchor is still rendering, and every chunk still gets the
+    history the lane plan gives it."""
+    import threading
+
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = 3
+    asked = []
+    lane_of_two_started = threading.Event()
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
+            if request.text == "One anchor.":
+                # Chapter 1's anchor finishes only once chapter 2's lanes are running.
+                assert lane_of_two_started.wait(10), "chapter 2 waited for chapter 1's anchor"
+            if request.text.startswith("Two ") and request.text != "Two anchor.":
+                lane_of_two_started.set()
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    chapters = {0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 2}
+    built.set_history("anchor+previous", chapters=chapters,
+                      directory=str(tmp_path / "h"), min_lane=1)
+    rows = [(0, "One anchor."), (1, "One a."), (2, "One b."),
+            (3, "Two anchor."), (4, "Two a."), (5, "Two b.")]
+    out = sorted(index for index, *_ in built.render_many(rows, tracker=None))
+    assert out == [0, 1, 2, 3, 4, 5]
+    seen = dict(asked)
+    assert seen["Two a."] == ["Two anchor."]
+    assert seen["One a."] == ["One anchor."]
+    layout = {plan["chapter"]: plan for plan in built.last_lane_layout}
+    for chapter, anchor_text in ((1, "One anchor."), (2, "Two anchor.")):
+        for lane in layout[chapter]["lanes"]:
+            first = rows[lane[0]][1]
+            assert seen[first] == [anchor_text]

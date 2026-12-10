@@ -519,20 +519,24 @@ class Drama3Engine(HiggsV3Engine):
                                                 in_flight, sampling_by_index, take_by_index,
                                                 tracker)
 
-            yield from self._side_by_side(
-                [(plan['chapter'], None, [plan['anchor']]) for plan in layout],
-                run_anchor, workers)
-            for plan in layout:
+            # Keep the slots full (Owen, 2026-12-10): a chapter's lanes start the moment ITS
+            # anchor is accepted, not after every chapter's anchor, and any free worker
+            # takes the next ready job from any chapter. The lane plan is unchanged, so
+            # every chunk is prompted exactly as before; only the order of work moves.
+            jobs = {plan['chapter']: [(plan['chapter'], n, lane)
+                                      for n, lane in enumerate(plan['lanes'], 1)]
+                    for plan in layout}
+
+            def unlocked(chapter):
+                plan = by_chapter[chapter]
                 if plan.get('anchor_failed'):
                     # Never render a chapter on a broken anchor (Owen, 2026-12-10).
-                    for lane in plan['lanes']:
-                        for index in lane:
-                            yield index, None, None, None
-            yield from self._side_by_side(
-                [(plan['chapter'], n, lane) for plan in layout
-                 if not plan.get('anchor_failed')
-                 for n, lane in enumerate(plan['lanes'], 1)],
-                run_outputs, workers)
+                    return [], [index for lane in plan['lanes'] for index in lane]
+                return jobs[chapter], []
+
+            yield from self._as_ready(
+                [(plan['chapter'], None, [plan['anchor']]) for plan in layout],
+                run_anchor, run_outputs, unlocked, workers)
             return
         jobs = [(chapter, None, [int(index) for index, _ in chapter_rows])
                 for chapter, chapter_rows in runs]
@@ -589,6 +593,87 @@ class Drama3Engine(HiggsV3Engine):
             f'so chapter {chapter!r} was not rendered on it')
         log(f'[DRAMA3] chapter {chapter!r}: {plan["anchor_failed"]}', flush=True)
         yield index, None, None, None
+
+    @staticmethod
+    def _as_ready(anchors, run_anchor, run_outputs, unlocked, workers):
+        """Run each chapter's anchor job, then the jobs it unlocks, on up to `workers`
+        threads with no barrier between chapters: when an anchor finishes, `unlocked(chapter)`
+        gives (its lane jobs, indices to fail without rendering), and any free worker takes
+        the next ready job, anchors first, then lanes in chapter order. Yields every output
+        as it lands."""
+        import queue
+        import threading
+        if not anchors:
+            return
+        outputs: queue.Queue = queue.Queue()
+        ready: list = [('anchor', job) for job in anchors]
+        state = {'running': 0, 'left': len(anchors)}   # anchors not yet finished
+        cond = threading.Condition()
+        stop = threading.Event()
+        done = object()
+
+        def take():
+            with cond:
+                while not stop.is_set():
+                    if ready:
+                        state['running'] += 1
+                        return ready.pop(0)
+                    if state['left'] == 0 and state['running'] == 0:
+                        return None
+                    cond.wait(0.5)
+                return None
+
+        def worker():
+            try:
+                while not stop.is_set():
+                    item = take()
+                    if item is None:
+                        return
+                    kind, (chapter, lane, indices) = item
+                    try:
+                        if kind == 'anchor':
+                            for out in run_anchor(chapter, lane, indices):
+                                outputs.put(out)
+                            lanes, failed = unlocked(chapter)
+                            for index in failed:
+                                outputs.put((index, None, None, None))
+                            with cond:
+                                # Anchors stay ahead of lanes; lanes keep chapter order.
+                                ready.extend(('lane', job) for job in lanes)
+                                state['left'] -= 1
+                        else:
+                            for out in run_outputs(chapter, lane, indices):
+                                outputs.put(out)
+                                if stop.is_set():
+                                    return
+                    finally:
+                        with cond:
+                            state['running'] -= 1
+                            cond.notify_all()
+            except BaseException as exc:      # noqa: BLE001 - handed to the caller
+                outputs.put(exc)
+            finally:
+                outputs.put(done)
+
+        count = max(1, int(workers))
+        threads = [threading.Thread(target=worker, name=f'drama3-lane-{n}', daemon=True)
+                   for n in range(count)]
+        for thread in threads:
+            thread.start()
+        finished = 0
+        try:
+            while finished < count:
+                item = outputs.get()
+                if item is done:
+                    finished += 1
+                elif isinstance(item, BaseException):
+                    raise item
+                else:
+                    yield item
+        finally:
+            stop.set()
+            with cond:
+                cond.notify_all()
 
     @staticmethod
     def _side_by_side(jobs, run_outputs, workers):
