@@ -98,10 +98,14 @@ def test_the_selected_id_does_not_depend_on_catalog_order() -> None:
     for name in ("tts", "rvc"):
         first = _decide(name, "cuda-linux", THREE_NINETY, CUDA_RESERVE)
         again = _decide(name, "cuda-linux", THREE_NINETY, CUDA_RESERVE)
-        sizes = {c.memory_bytes_estimate for c in first.candidates}
-        assert len(sizes) == 1, f"{name} is the tie case this test is about"
+        # The tie: every candidate of the selected one's size. On the PC, tts also offers
+        # drama3-zeroshot since CRU-56, at a size of its own, so its tie can be of one.
+        size = next(c.memory_bytes_estimate for c in first.candidates if c.id == first.selected)
+        tied = [c.id for c in first.candidates if c.memory_bytes_estimate == size]
+        if name == "rvc":
+            assert len(tied) > 1, f"{name} is the tie case this test is about"
         assert first.selected == again.selected
-        assert first.selected == min(c.id for c in first.candidates)
+        assert first.selected == min(tied)
 
 
 def test_higgs_is_binary_and_a_six_gig_card_loses_tts_entirely() -> None:

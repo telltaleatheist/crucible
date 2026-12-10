@@ -542,6 +542,22 @@ def test_settings_can_set_and_clear_it(home: Path) -> None:
     assert jobenv.tts_env(HIGGS_V3, "cuda-linux").key == "tts-higgs-v3"
 
 
+def test_the_pc_starts_a_drama3_table_when_a_lever_is_set(home: Path) -> None:
+    """CRU-56: Drama 3 runs on the PC since 3.11.48 and init never wrote its table, so the
+    first lever change starts it (PUT /v1/settings/tts/drama3 was refused, 2026-12-10)."""
+    from crucible import ttslevers
+    from crucible.narratorengines import DRAMA3
+
+    configure_box(home)
+    assert load_config(home).engine_footprint(DRAMA3) is None
+    ttslevers.set_levers(load_config(home), DRAMA3, {
+        "temperature": 1.0, "top_p": 0.9, "top_k": 4097, "sampling_note": "Fish"})
+    found = load_config(home).engine_footprint(DRAMA3)
+    assert found is not None and found.top_k == 4097 and found.max_num_seqs == 4
+    assert found.context_length == 8192
+    assert load_config(home).engine_footprint(HIGGS_V3) is not None
+
+
 # ---------------------------------------------------------------- Drama 3 history turns (CRU-56)
 
 

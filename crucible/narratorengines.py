@@ -154,6 +154,39 @@ class EngineFootprint:
         return document
 
 
+def lever_table_start(engine: str, backend_kind: str) -> "EngineFootprint | None":
+    """The table a `[tts.<engine>]` lever change starts from on a box with none (an engine
+    added after its `crucible init`): the declared one for this backend, else, for Drama 3
+    on cuda-linux (CRU-56: it runs there since 3.11.48, and init never wrote one), this."""
+    for footprint in declared_tts_footprints(backend_kind):
+        if footprint.engine == engine:
+            return footprint
+    if engine == DRAMA3 and backend_kind == CUDA_LINUX:
+        return EngineFootprint(
+            engine=DRAMA3,
+            memory_bytes_estimate=23_500_000_000,
+            estimate_basis="declared",
+            estimate_note=(
+                "CRU-55/57 on owens-pc (RTX 3090 Ti, 24 GiB), sglang-omni 0.2.0 with the "
+                "Drama 3 env patches: the engine at gpu_memory_fraction 0.885 plus the "
+                "windowed vocoder, >= 0.78 GB of the card left free at width 4. A "
+                "voice's own estimate governs its load."
+            ),
+            max_num_seqs=4,
+            max_num_seqs_note=(
+                "sglang's max_running_requests: 4 measured 6.1x (CRU-57) and 7.2-7.4x "
+                "(CRU-56, the int8 2100 fine-tune, no history) on owens-pc."
+            ),
+            context_length=8192,
+            context_length_note=(
+                "8192 rows, a floor: an anchor+previous prompt of two ~30 s takes beside "
+                "a 500-character chunk's frame cap; a chunk that needs more restarts the "
+                "server larger (CRU-56)."
+            ),
+        )
+    return None
+
+
 def declared_tts_footprints(backend_kind: str) -> tuple[EngineFootprint, ...]:
     if backend_kind == CUDA_LINUX:
         return (
