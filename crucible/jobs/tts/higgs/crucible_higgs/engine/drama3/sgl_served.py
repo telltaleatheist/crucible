@@ -202,6 +202,7 @@ class SglServedBackend:
         #: a chunk needs more (`ensure_context`, as audio.cpp's).
         self.context = context_length()
         self.history_codes = history_codes()
+        self.last_codes_lead_s = 0.0
         self.codes_dir = os.path.join(tempfile.gettempdir(),
                                       f'drama3-codes-{os.getpid()}-{self.port}')
         #: (audio, codes) of the latest takes, matched to a written take by identity, and
@@ -307,6 +308,9 @@ class SglServedBackend:
         name = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in str(request_id))
         for path in glob.glob(os.path.join(self.codes_dir, f'*{name}*.npy')):
             try:
+                # How long the response came after the codes existed: what sending the
+                # next chunk on the codes, not the audio, would save (vocoder + transfer).
+                self.last_codes_lead_s = max(0.0, time.time() - os.path.getmtime(path))
                 codes = np.load(path).astype(int).tolist()
                 os.remove(path)
                 return codes
@@ -365,5 +369,7 @@ class SglServedBackend:
         seconds = len(audio) / float(rate)
         log(f'[DRAMA3] {len(request.text)} chars -> {seconds:.2f} s in {wall:.2f} s '
             f'({len(previous_takes or ())} history turn(s), '
-            f'{int(seconds * FRAMES_PER_SECOND)} frames)', flush=True)
+            f'{int(seconds * FRAMES_PER_SECOND)} frames'
+            + (f', codes {self.last_codes_lead_s:.2f} s before the audio'
+               if codes is not None else '') + ')', flush=True)
         return audio, rate
