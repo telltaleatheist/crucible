@@ -481,3 +481,62 @@ def test_book_scope_has_one_anchor_and_a_lane_carries_previous_across_chapters(
         assert seen[texts[0]] == ["A0."]                       # chapter B gets no anchor of its own
         for before, after in zip(texts, texts[1:]):
             assert seen[after] == ["A0.", before]              # previous carries across chapters
+
+
+def test_a_lane_sends_its_next_chunk_on_the_previous_takes_codes(worker, tmp_path) -> None:
+    """Owen, 2026-12-10: with pace_guard log and history from the codes, a lane's next
+    chunk goes out once the previous take's codes exist, before its audio; the prompts are
+    exactly the ones the audio would have given."""
+    import threading
+    import time
+
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144, pace_guard="log")
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = 1
+    asked, overlap, in_flight = [], [], set()
+    lock = threading.Lock()
+
+    class Server:
+        SUPPORTS_HISTORY = True
+        SUPPORTS_EARLY_CODES = True
+        history_codes = "generated"
+        noted = {}
+
+        def note_codes(self, path, codes):
+            self.noted[path] = codes
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, on_codes=None,
+                  **_extra):
+            with lock:
+                if in_flight:
+                    overlap.append((request.text, sorted(in_flight)))
+                in_flight.add(request.text)
+                asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            if on_codes is not None:
+                on_codes([[1] * 50] * 10)          # the codes are in ...
+            time.sleep(0.2)                        # ... the audio comes later
+            with lock:
+                in_flight.discard(request.text)
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    rows = [(0, "Anchor."), (1, "One."), (2, "Two."), (3, "Three.")]
+    built.set_history("previous", chapters={i: 1 for i in range(4)},
+                      directory=str(tmp_path / "h"))
+    outs = sorted((index, audio is not None) for index, audio, *_ in
+                  built.render_many(rows, tracker=None))
+    assert outs == [(0, True), (1, True), (2, True), (3, True)]
+    seen = dict(asked)
+    assert seen["One."] == ["Anchor."] and seen["Two."] == ["One."]
+    assert seen["Three."] == ["Two."]
+    assert overlap, "the next chunk waited for the previous take's audio"
+    import os
+    for path in Server.noted:                      # every take's audio is written
+        assert os.path.isfile(path)

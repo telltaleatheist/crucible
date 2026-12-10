@@ -51,6 +51,8 @@ DRAMA3_IDS = {
     envpatches.SGLANG_OMNI_DRAMA3_HISTORY_PROMPT.id,
     envpatches.SGLANG_OMNI_DRAMA3_HISTORY_REQUEST.id,
     envpatches.SGLANG_OMNI_DRAMA3_CODES_OUT.id,
+    envpatches.SGLANG_OMNI_DRAMA3_CODES_KEY_REQUEST.id,
+    envpatches.SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT.id,
 }
 DRAMA3_FIXTURES = FIXTURES / "sglang_omni_0.2.0_fishaudio_drama3"
 HISTORY_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_HISTORY_SCRIPT
@@ -246,6 +248,7 @@ def test_the_registry_applies_every_020_patch_and_none_to_0_1_4(tmp_path: Path) 
         envpatches.DRAMA3_WINDOWED_VOCODER_SCRIPT,
         envpatches.DRAMA3_HISTORY_SCRIPT,
         envpatches.DRAMA3_CODES_OUT_SCRIPT,
+        envpatches.DRAMA3_CODES_KEY_SCRIPT,
     ])
     every = V3_IDS | S2PRO_IDS | DRAMA3_IDS
     assert {rows[i] for i in every} == {"applied"}
@@ -697,3 +700,26 @@ def test_drama3_codes_out_writes_each_requests_codes_where_narrator_reads_them(
     again = subprocess.run([sys.executable, str(CODES_SCRIPT), str(env)],
                            capture_output=True, text=True, timeout=60)
     assert again.returncode == 0 and "ALREADY_PATCHED " in again.stdout
+
+
+KEY_SCRIPT = envpatches.TTS_SCRIPTS_DIR / envpatches.DRAMA3_CODES_KEY_SCRIPT
+
+
+def test_drama3_codes_key_lets_a_request_name_its_codes(tmp_path: Path) -> None:
+    env = make_020_env(tmp_path)
+    run = lambda script: subprocess.run([sys.executable, str(script), str(env)],  # noqa: E731
+                                        capture_output=True, text=True, timeout=60)
+    refused = run(KEY_SCRIPT)
+    assert refused.returncode == 2 and "REQUIRES_CODES_OUT" in refused.stderr
+    for script in (HISTORY_SCRIPT, CODES_SCRIPT, KEY_SCRIPT):
+        done = run(script)
+        assert done.returncode == 0, done.stderr
+    request = (env / DRAMA3_PACKAGE_REL / "speech_request.py").read_text(encoding="utf-8")
+    result = (env / DRAMA3_PACKAGE_REL / "request_builders.py").read_text(encoding="utf-8")
+    compile(request, "speech_request.py", "exec")
+    compile(result, "request_builders.py", "exec")
+    assert request.count(envpatches.DRAMA3_CODES_KEY_TAG) == 1
+    assert 'set(request.params[field_name]) == {"crucible"}' in request
+    assert '"key-" + str(_crucible_codes_key)' in result
+    again = run(KEY_SCRIPT)
+    assert again.returncode == 0 and again.stdout.count("ALREADY_PATCHED ") == 2

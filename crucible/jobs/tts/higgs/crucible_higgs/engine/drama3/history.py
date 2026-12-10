@@ -108,6 +108,21 @@ class ChapterHistory:
             return [previous]
         return [anchor, previous]
 
+    def accept_codes(self, chapter, index: int, text: str, frames: int,
+                     frames_per_second: float, lane=None) -> str:
+        """Keep a take as the run's previous from its CODES, before its audio exists (send-on-
+        codes, Owen 2026-12-10): the prompt carries the codes, and `write_audio` lays the
+        file at the returned path when the audio comes. Never a chapter's anchor."""
+        os.makedirs(self.directory, exist_ok=True)
+        path = os.path.join(self.directory, f'take-{int(index)}.wav')
+        self._previous[(chapter, lane)] = _Take(text, path, frames / float(frames_per_second))
+        return path
+
+    def write_audio(self, path: str, audio) -> None:
+        """The audio of a take kept by `accept_codes` (for a resume and the re-encode path)."""
+        import soundfile as sf
+        sf.write(path, audio, self.sample_rate, subtype='PCM_16')
+
     def accept(self, chapter, index: int, text: str, audio, lane=None) -> str:
         """Keep a chunk's accepted take as the chapter's history; returns its wav path."""
         import soundfile as sf

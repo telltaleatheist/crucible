@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on the PC sends a lane's next chunk as soon as the previous take's codes exist, without waiting for its audio (Owen, 2026-12-10).** That wait was about 2.6 s a chunk, the vocoder's decode, measured on owens-pc.
+  - A new env patch, `sglang-omni-drama3-codes-key`, lets the request name its codes file. The narrator applies it at load.
+  - The take becomes the lane's previous from its codes, and its audio is written when it arrives. Every prompt is the one the audio would have given, so the output is unchanged.
+  - It only runs where nothing can replace a take afterwards: `pace_guard` `log`, history from the generated codes, and never for an anchor.
+
 - **Drama 3 anchor+previous renders in book-wide lanes by default (Owen, 2026-12-10).** The job's first chunk is the one anchor, and the rest splits into `width` lanes. Each lane runs in order with the anchor plus its own previous take, carried across chapter boundaries inside the lane.
   - **At least as many chapters as lanes:** whole chapters are grouped into lanes, balanced by characters, so every seam is a chapter start. If one lane would carry more than 1.5x the average, the plan splits by chunks instead.
   - **Fewer chapters:** lanes are cut by characters at chunk boundaries. A seam moves to a chapter start within 10% of a lane's share, else to a paragraph start.

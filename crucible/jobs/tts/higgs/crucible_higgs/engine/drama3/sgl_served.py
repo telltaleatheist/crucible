@@ -318,6 +318,43 @@ class SglServedBackend:
                 continue
         return None
 
+    def _watch_codes(self, key: str, on_codes):
+        """Poll for `key-<key>.npy` (written by the engine stage when the take's frames are
+        done) and hand its codes to `on_codes` once; returns the event that stops the watch."""
+        import threading
+        import numpy as np
+        stop = threading.Event()
+        path = os.path.join(self.codes_dir, f'key-{key}.npy')
+
+        def watch():
+            while not stop.is_set():
+                if os.path.exists(path):
+                    try:
+                        codes = np.load(path).astype(int).tolist()
+                    except (OSError, ValueError):
+                        stop.wait(0.05)
+                        continue
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                    on_codes(codes)
+                    return
+                stop.wait(0.05)
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+        threading.Thread(target=watch, name='drama3-codes-watch', daemon=True).start()
+        return stop
+
+    def note_codes(self, path: str, codes) -> None:
+        """A take's codes, known before its audio (send-on-codes): later chunks send them for
+        the take that will be written to `path`."""
+        with self._codes_lock:
+            self._codes_by_path[os.path.abspath(path)] = codes
+
     def note_take(self, path: str, audio) -> bool:
         """A take written to `path` as history: when `audio` is what a request returned
         with its codes, later chunks send those codes instead of the file."""
@@ -328,14 +365,25 @@ class SglServedBackend:
                     return True
         return False
 
+    #: The engine may pass `on_codes` (Owen, 2026-12-10: send a lane's next chunk on the
+    #: codes, not the audio): called once with the take's codes the moment the server
+    #: writes them (the drama3-codes-key patch), before the vocoder's audio comes back.
+    SUPPORTS_EARLY_CODES = True
+
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
-              history_anchor: bool = False):
+              history_anchor: bool = False, on_codes=None):
         """One chunk -> (float32 mono, 44100). `text_chunk_size` is the audio.cpp surface's
         and has no meaning here (one request is one generation); `history_anchor` is the
         MLX backend's prefix reuse, which this server can't do."""
         with self._codes_lock:
             known = dict(self._codes_by_path)
         body = build_request_body(request, previous_takes, known)
+        watcher = None
+        if on_codes is not None and self.history_codes == 'generated':
+            import uuid
+            key = uuid.uuid4().hex
+            body['stage_params'] = {'crucible': {'codes_key': key}}
+            watcher = self._watch_codes(key, on_codes)
         data = json.dumps(body).encode('utf-8')
         http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',
                                       headers={'Content-Type': 'application/json'})
@@ -360,6 +408,8 @@ class SglServedBackend:
         if rate != SAMPLE_RATE:
             raise Drama3ServerError(
                 f'Drama 3 returned {rate} Hz audio; this engine renders at {SAMPLE_RATE}.')
+        if watcher is not None:
+            watcher.set()                       # the response is here; stop looking
         codes = self._take_codes(request_id)
         if codes is not None:
             with self._codes_lock:

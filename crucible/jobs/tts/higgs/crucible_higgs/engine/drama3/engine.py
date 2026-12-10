@@ -389,10 +389,12 @@ class Drama3Engine(HiggsV3Engine):
             text=clean, voice=self.voice_ref, max_new_tokens=cap,
             seed=self._request_seed(seed, index, take),
             sampling=self._sampling_for(sampling))
+        hook = getattr(self, '_codes_hooks', {}).get(int(index))
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
                                          **({'previous_takes': takes,
                                              'history_anchor': history.mode == 'anchor+previous'}
-                                            if takes else {}))
+                                            if takes else {}),
+                                         **({'on_codes': hook} if hook is not None else {}))
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
@@ -505,6 +507,11 @@ class Drama3Engine(HiggsV3Engine):
                         yield index, None, None, None
                     return
                 indices = indices[1:]
+            if self._sends_on_codes():
+                yield from self._lane_on_codes(chapter, lane, indices, texts, history, parent,
+                                               in_flight, sampling_by_index, take_by_index,
+                                               tracker)
+                return
             for index in indices:
                 row = (index, texts[index])
                 history.lanes[index] = lane
@@ -576,6 +583,84 @@ class Drama3Engine(HiggsV3Engine):
         # Several chapters at once (the MLX batch): each worker renders whole chapters, in
         # order, one chunk at a time; their chunks meet as rows of one running batch.
         yield from self._side_by_side(jobs, run_outputs, workers)
+
+    def _sends_on_codes(self) -> bool:
+        """Owen, 2026-12-10: a lane's next chunk goes out the moment the previous take's codes
+        exist, not after its audio. Only where nothing can replace that take afterwards: one
+        take per chunk (pace_guard log, no retake ladder), history from the generated codes,
+        and a backend that reports them early (sglang with the drama3-codes-key patch)."""
+        server = getattr(self, 'server', None)
+        return (getattr(server, 'SUPPORTS_EARLY_CODES', False)
+                and getattr(server, 'history_codes', None) == 'generated'
+                and getattr(self.config, 'pace_guard', 'retake') == 'log')
+
+    def _lane_on_codes(self, chapter, lane, indices, texts, history, parent, in_flight,
+                       sampling_by_index, take_by_index, tracker):
+        """A lane (never an anchor) with each chunk sent as soon as the previous take's codes
+        are in: that take becomes the run's previous from its codes; its audio, when it comes,
+        is yielded and written where the history said. Prompts are what they would be after
+        the audio, so the output is unchanged."""
+        import threading
+        hooks = self.__dict__.setdefault('_codes_hooks', {})
+        pending = []
+
+        def run_one(row, holder):
+            try:
+                holder['outs'] = list(parent.render_many(
+                    [row], in_flight, sampling_by_index, take_by_index,
+                    tracker=tracker, width=1))
+            except BaseException as exc:      # noqa: BLE001 - re-raised by the lane
+                holder['error'] = exc
+
+        def settle(item):
+            index, thread, holder = item
+            thread.join()
+            hooks.pop(int(index), None)
+            if 'error' in holder:
+                raise holder['error']
+            for out in holder.get('outs', ()):
+                audio = out[1]
+                if out[0] == index and audio is not None and len(audio):
+                    if 'path' in holder:
+                        history.write_audio(holder['path'], audio)
+                    else:
+                        path = history.accept(chapter, index, texts[index], audio, lane=lane)
+                        note = getattr(self.server, 'note_take', None)
+                        if note is not None:
+                            note(path, audio)
+                yield out
+
+        for index in indices:
+            row = (index, texts[index])
+            history.lanes[index] = lane
+            holder = {}
+            ready = threading.Event()
+
+            def on_codes(codes, holder=holder, ready=ready):
+                holder['codes'] = codes
+                ready.set()
+
+            hooks[int(index)] = on_codes
+            thread = threading.Thread(target=run_one, args=(row, holder),
+                                      name='drama3-lane-chunk', daemon=True)
+            thread.start()
+            while not ready.is_set() and thread.is_alive():
+                ready.wait(0.05)
+            if ready.is_set() and holder.get('codes'):
+                codes = holder['codes']
+                holder['path'] = history.accept_codes(
+                    chapter, index, texts[index], len(codes[0]), served.FRAMES_PER_SECOND,
+                    lane=lane)
+                self.server.note_codes(holder['path'], codes)
+            else:
+                # No codes before the audio: settle this take the usual way first.
+                yield from settle((index, thread, holder))
+                continue
+            pending.append((index, thread, holder))
+            while pending and not pending[0][1].is_alive():
+                yield from settle(pending.pop(0))
+        for item in pending:
+            yield from settle(item)
 
     #: A chapter's anchor that hits the frame cap is rendered again, up to this many tries
     #: in all; if every try caps, the chapter fails (Owen, 2026-12-10: "Re-render it").

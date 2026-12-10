@@ -697,6 +697,35 @@ SGLANG_OMNI_DRAMA3_CODES_OUT = EnvPatch(
     versions=("0.2.0",),
 )
 
+DRAMA3_CODES_KEY_SCRIPT = "patch_sglang_omni_drama3_codes_key.py"
+DRAMA3_CODES_KEY_TAG = (
+    "# PATCH (crucible drama3-codes-key v1, envs/tts/patches/patch_sglang_omni_drama3_codes_key.py)"
+)
+DRAMA3_CODES_KEY_WHY = (
+    "sglang-omni 0.2.0's Drama 3 response names its codes only after the vocoder has "
+    "decoded the audio (~2.6 s a chunk on owens-pc). The patch lets the request name them "
+    "(`stage_params.crucible.codes_key`), so a lane's next chunk can start the moment the "
+    "codes exist (Owen, 2026-12-10). Needs the drama3-codes-out patch"
+)
+
+
+def _drama3_codes_key_patch(rel: str, stem: str) -> EnvPatch:
+    return EnvPatch(
+        id=f"sglang-omni-drama3-codes-key-{stem}",
+        distribution="sglang-omni",
+        rel_path=f"sglang_omni/models/fishaudio_drama3/{rel}",
+        marker=DRAMA3_CODES_KEY_TAG,
+        absent_marker=None,
+        stale_marker=None,
+        script=DRAMA3_CODES_KEY_SCRIPT,
+        why=DRAMA3_CODES_KEY_WHY,
+        versions=("0.2.0",),
+    )
+
+
+SGLANG_OMNI_DRAMA3_CODES_KEY_REQUEST = _drama3_codes_key_patch("speech_request.py", "request")
+SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT = _drama3_codes_key_patch("request_builders.py", "result")
+
 SGLANG_OMNI_DRAMA3_HISTORY_PROMPT = _drama3_history_patch("prompt.py", "prompt")
 SGLANG_OMNI_DRAMA3_HISTORY_REQUEST = _drama3_history_patch("speech_request.py", "request")
 
@@ -710,6 +739,8 @@ DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
     SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
     SGLANG_OMNI_DRAMA3_CODES_OUT,
+    SGLANG_OMNI_DRAMA3_CODES_KEY_REQUEST,
+    SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT,
 )
 
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
@@ -731,6 +762,8 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_HISTORY_PROMPT,
     SGLANG_OMNI_DRAMA3_HISTORY_REQUEST,
     SGLANG_OMNI_DRAMA3_CODES_OUT,
+    SGLANG_OMNI_DRAMA3_CODES_KEY_REQUEST,
+    SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT,
 )
 
 
