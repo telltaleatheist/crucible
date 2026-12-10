@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **Every Drama 3 voice renders at Fish's own sampling (CRU-71).** That is temperature 1.0, top_p 0.9 and the main token uncapped (top_k 4097). On mlx and sglang the codebook heads cap at 30. Owen, 2026-12-10: "I want to use fish sampling across the board for everything. Old sampling can just be Higgs sampling".
+  - `crucible voices install-fused` now writes Fish sampling, instead of copying the training run's 0.8/0.95/30 from voice.json.
+  - audio.cpp applies one top_k to the main token and the heads, so 4097 uncaps its heads too. The worker logs this, and `render_options.sampling.top_k` carries a note saying so.
+  - Higgs voices keep their own sampling.
+- **A chapter's anchor that hits the frame cap is rendered again, up to 3 tries in all (CRU-71).** Owen, 2026-12-10: "Re-render it". If every try caps, the chapter fails and nothing renders on a broken anchor; the reason is in `done.lanes[].anchor_failed`. `done.lanes` reports `anchor_tries` and `anchor_capped` for each chapter. This applies to every engine, whether a chapter renders in lanes or in order.
+
 ## 3.11.50 — 2026-12-10
 
 - **Drama 3 on the PC keeps history takes up to 180 s long (CRU-56).** sglang-omni refuses references over 60 s, and the history takes ride the references. A 73 s anchor take made every later chunk of the chapter fail with `400 reference audio lasts 73.0 s` on owens-pc.

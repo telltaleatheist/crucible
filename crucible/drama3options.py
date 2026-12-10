@@ -34,6 +34,11 @@ BATCHED = (MLX, SGLANG)
 #: sglang's width when neither the job nor the machine says: CRU-57's measured 4 (6.1x
 #: realtime with the int8 fine-tune) on the 3090 Ti.
 SGLANG_DEFAULT_WIDTH = 4
+#: audio.cpp has one top_k for the main token and the codebook heads (CRU-71): Fish's
+#: "main uncapped, heads 30" can't be had there, and 4097 uncaps the heads too.
+AUDIOCPP_HEADS_NOTE = ("audio.cpp applies one top_k to the main token and the codebook "
+                       "heads, so the heads are uncapped here too (mlx and sglang cap them "
+                       "at 30)")
 SGLANG_NO_SEED = "sglang-omni refuses a seed, so a PC take can't be reproduced"
 SGLANG_REENCODE = ("sglang-omni returns audio only, so the earlier takes' audio is "
                    "re-encoded")
@@ -105,7 +110,10 @@ class Drama3Options:
                 if self.engine == SGLANG
                 else {"value": self.history_codes if self.engine == MLX else None,
                       "source": self.sources["history_codes"]}),
-            "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
+            "sampling": {key: {"value": value, "source": self.sources["sampling"][key],
+                               **({"note": AUDIOCPP_HEADS_NOTE}
+                                  if key == "top_k" and self.engine == AUDIOCPP
+                                  and value > 30 else {})}
                          for key, value in self.sampling.items()},
             **({"seed": {"value": None, "source": "engine", "note": SGLANG_NO_SEED}}
                if self.engine == SGLANG else {}),

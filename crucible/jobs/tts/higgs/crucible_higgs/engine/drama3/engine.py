@@ -470,7 +470,21 @@ class Drama3Engine(HiggsV3Engine):
         parent = super()
         texts = {int(index): text for index, text in rows}
 
+        anchors: list = []
+
         def run_outputs(chapter, lane, indices):
+            if lane is None and history.mode == ANCHOR_PREVIOUS and indices:
+                # A chapter rendered in order (one at a time): its first chunk is the
+                # anchor, re-rendered while it hits the frame cap, as in lanes.
+                plan = {'chapter': chapter, 'anchor': int(indices[0]), 'lanes': []}
+                anchors.append(plan)
+                yield from self._anchor_outputs(plan, texts, history, parent, in_flight,
+                                                sampling_by_index, take_by_index, tracker)
+                if plan.get('anchor_failed'):
+                    for index in indices[1:]:
+                        yield index, None, None, None
+                    return
+                indices = indices[1:]
             for index in indices:
                 row = (index, texts[index])
                 history.lanes[index] = lane
@@ -498,16 +512,32 @@ class Drama3Engine(HiggsV3Engine):
                 f"chapter {plan['chapter']!r}: anchor {plan['anchor']}, "
                 f"{len(plan['lanes'])} lane(s) {[len(lane) for lane in plan['lanes']]}"
                 for plan in layout), flush=True)
+            by_chapter = {plan['chapter']: plan for plan in layout}
+
+            def run_anchor(chapter, lane, indices):
+                yield from self._anchor_outputs(by_chapter[chapter], texts, history, parent,
+                                                in_flight, sampling_by_index, take_by_index,
+                                                tracker)
+
             yield from self._side_by_side(
                 [(plan['chapter'], None, [plan['anchor']]) for plan in layout],
-                run_outputs, workers)
+                run_anchor, workers)
+            for plan in layout:
+                if plan.get('anchor_failed'):
+                    # Never render a chapter on a broken anchor (Owen, 2026-12-10).
+                    for lane in plan['lanes']:
+                        for index in lane:
+                            yield index, None, None, None
             yield from self._side_by_side(
                 [(plan['chapter'], n, lane) for plan in layout
+                 if not plan.get('anchor_failed')
                  for n, lane in enumerate(plan['lanes'], 1)],
                 run_outputs, workers)
             return
         jobs = [(chapter, None, [int(index) for index, _ in chapter_rows])
                 for chapter, chapter_rows in runs]
+        if history.mode == ANCHOR_PREVIOUS:
+            self.last_lane_layout = anchors
         if min(workers, len(jobs)) <= 1:
             for chapter, lane, indices in jobs:
                 yield from run_outputs(chapter, lane, indices)
@@ -515,6 +545,50 @@ class Drama3Engine(HiggsV3Engine):
         # Several chapters at once (the MLX batch): each worker renders whole chapters, in
         # order, one chunk at a time; their chunks meet as rows of one running batch.
         yield from self._side_by_side(jobs, run_outputs, workers)
+
+    #: A chapter's anchor that hits the frame cap is rendered again, up to this many tries
+    #: in all; if every try caps, the chapter fails (Owen, 2026-12-10: "Re-render it").
+    ANCHOR_TRIES = 3
+
+    def _anchor_outputs(self, plan, texts, history, parent, in_flight, sampling_by_index,
+                        take_by_index, tracker):
+        """Render a chapter's anchor, again while it hits the frame cap (ANCHOR_TRIES in
+        all). The tries go in `plan` (`anchor_tries`, `anchor_capped` per try); a chapter
+        whose every try capped gets `anchor_failed` and no accepted anchor."""
+        index, chapter = plan['anchor'], plan['chapter']
+        row = (index, texts[index])
+        history.lanes[index] = None
+        plan['anchor_capped'] = []
+        for attempt in range(1, self.ANCHOR_TRIES + 1):
+            final = None
+            for out in parent.render_many([row], in_flight, sampling_by_index, take_by_index,
+                                          tracker=tracker, width=1):
+                if out[0] == index:
+                    final = out
+                else:
+                    yield out
+            plan['anchor_tries'] = attempt
+            audio, measure = (final[1], final[3]) if final is not None else (None, None)
+            capped = bool(getattr(measure, 'capped', False)) and audio is not None
+            plan['anchor_capped'].append(capped)
+            if audio is None or not len(audio):
+                yield final if final is not None else (index, None, None, None)
+                return
+            if not capped:
+                path = history.accept(chapter, index, texts[index], audio, lane=None)
+                note = getattr(self.server, 'note_take', None)
+                if note is not None:
+                    note(path, audio)
+                yield final
+                return
+            log(f'[DRAMA3] chapter {chapter!r}: the anchor (chunk {index}) hit the frame cap '
+                f'on try {attempt} of {self.ANCHOR_TRIES}'
+                + ('; rendering it again' if attempt < self.ANCHOR_TRIES else ''), flush=True)
+        plan['anchor_failed'] = (
+            f'the anchor (chunk {index}) hit the frame cap on all {self.ANCHOR_TRIES} tries, '
+            f'so chapter {chapter!r} was not rendered on it')
+        log(f'[DRAMA3] chapter {chapter!r}: {plan["anchor_failed"]}', flush=True)
+        yield index, None, None, None
 
     @staticmethod
     def _side_by_side(jobs, run_outputs, workers):

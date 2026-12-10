@@ -42,6 +42,12 @@ BASE_VOICE = "drama3-zeroshot"
 FUSED_DIR = "_fused"
 FUSED_STAMP = "crucible-fused.json"
 
+#: Fish's own sampling, every Drama 3 voice's (Owen, 2026-12-10: "I want to use fish sampling
+#: across the board for everything. Old sampling can just be Higgs sampling"): temperature
+#: 1.0, top_p 0.9, the main token uncapped (4097 is every candidate); the codebook heads cap
+#: at 30 on mlx and sglang.
+FISH_SAMPLING = {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
+
 #: audio.cpp v0.9.7's compiled-in repetition-aware sampling (see the module docstring).
 COMPILED_RAS = {"window_frames": 16, "temperature": 1.0, "top_k": 30, "top_p": 0.95}
 #: audio.cpp v0.9.7's own no-reference prompt (see the module docstring).
@@ -241,7 +247,9 @@ def install(
     else:
         say(f"cached: {gguf}")
     _place_overlay(overlay, directory, say)
-    sampling = {k: document["sampling"][k] for k in ("temperature", "top_p", "top_k")}
+    # Owen, 2026-12-10: "I want to use fish sampling across the board for everything". A
+    # fine-tune renders at Fish's own sampling, not the training run's voice.json triple.
+    sampling = dict(FISH_SAMPLING)
     test = document.get("status") == "test"
     voice: dict[str, Any] = {
         "id": voice_id,
@@ -261,10 +269,9 @@ def install(
             "estimate_note": (
                 "drama3-zeroshot's measured 28.5 GiB (crucible measure, owens-mac-studio, "
                 "2026-12-08) plus 1.2 GB for the overlay's dense tensors at F16, plus margin"),
+            # Fish's own, which is Drama 3's default, so no sampling_reason (a reason
+            # with nothing to explain is refused).
             "sampling": sampling,
-            "sampling_reason": (
-                "the fine-tune's own sampling from its voice.json, with top_k kept within "
-                "the Mac's compiled RAS (30)"),
         }},
     }
     if test:

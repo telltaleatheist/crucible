@@ -190,6 +190,7 @@ def build_request_body(request: SpeechRequest, text_chunk_size: int,
         if key in (request.sampling or {}):
             value = request.sampling[key]
             body[key] = int(value) if key == 'top_k' else float(value)
+    _say_heads_uncapped(body.get('top_k'))
     unknown = sorted(set(request.sampling or {}) - {'temperature', 'top_p', 'top_k'})
     if unknown:
         raise ValueError(
@@ -208,6 +209,19 @@ def build_request_body(request: SpeechRequest, text_chunk_size: int,
     elif not isinstance(voice, DefaultVoice):
         raise ValueError(f'Drama 3 takes a reference clip or no reference; got {type(voice).__name__}.')
     return body
+
+
+_HEADS_SAID = []
+
+
+def _say_heads_uncapped(top_k) -> None:
+    """audio.cpp has one top_k for the main token and the codebook heads, so Fish's
+    "main uncapped, heads 30" (mlx, sglang) can't be had here: said once per worker."""
+    if top_k is not None and int(top_k) > 30 and not _HEADS_SAID:
+        _HEADS_SAID.append(True)
+        log(f'[DRAMA3] audio.cpp applies top_k {int(top_k)} to the main token AND the '
+            'codebook heads: the heads are uncapped here (mlx and sglang cap them at 30)',
+            flush=True)
 
 
 def decode_wav(payload: bytes):

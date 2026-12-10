@@ -345,7 +345,8 @@ def test_a_lane_starts_from_the_anchor_alone_then_carries_its_own_previous(worke
     assert seen["One."] == ["Anchor."] and seen["Two."] == ["Anchor.", "One."]
     assert seen["Three."] == ["Anchor."] and seen["Four."] == ["Anchor.", "Three."]
     assert built.last_lane_layout == [{"chapter": 1, "anchor": 0, "lanes": [[1, 2], [3, 4]],
-                                       "seams": [{"at": 3, "paragraph_start": False}]}]
+                                       "seams": [{"at": 3, "paragraph_start": False}],
+                                       "anchor_tries": 1, "anchor_capped": [False]}]
 
 
 def test_seams_prefer_paragraph_starts_near_the_balanced_cut(worker) -> None:
