@@ -45,7 +45,9 @@ ENGINE_ID = 'drama3'
 BACKEND_NAME = 'audiocpp'
 #: CRU-60: mlx-audio's fish_drama3 model in this process, several lines per step.
 MLX_BACKEND = 'mlx'
-BACKENDS = (BACKEND_NAME, MLX_BACKEND)
+#: CRU-56: sglang-omni 0.2.0 on a CUDA card (the PC), several requests in flight.
+SGL_BACKEND = 'sglang'
+BACKENDS = (BACKEND_NAME, MLX_BACKEND, SGL_BACKEND)
 #: Which backend a worker runs: unset is audio.cpp, exactly as before.
 BACKEND_ENV = 'DRAMA3_BACKEND'
 
@@ -123,6 +125,8 @@ class Drama3Config:
     #: The mlx-audio fish_drama3 directory, and a fused fine-tune's overlay (mlx only).
     mlx_dir: Optional[str] = None
     overlay_dir: Optional[str] = None
+    #: The sglang model directory (sglang only): the int4 base, or a fine-tune's overlay dir.
+    sgl_model_dir: Optional[str] = None
     #: `[voice] pace_guard` (CRU-62): 'retake' (the shared ladder, as before) or 'log' (one
     #: take per chunk at the voice's own sampling, pace logged only).
     pace_guard: str = 'retake'
@@ -149,7 +153,13 @@ class Drama3Config:
                     f'the {Drama3Defaults.MAX_REFERENCE_SECONDS:.0f} s this engine takes.')
         if self.backend not in BACKENDS:
             raise ValueError(f'Drama 3 backend {self.backend!r} is not one of {BACKENDS}.')
-        if self.backend == MLX_BACKEND:
+        if self.backend == SGL_BACKEND:
+            if not self.sgl_model_dir or not os.path.isfile(
+                    os.path.join(self.sgl_model_dir, 'config.json')):
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}': no sglang model directory at "
+                    f'{self.sgl_model_dir!r}.')
+        elif self.backend == MLX_BACKEND:
             if not self.mlx_dir or not os.path.isfile(os.path.join(self.mlx_dir, 'config.json')):
                 raise ValueError(
                     f"Drama 3 voice '{self.voice.name}': no mlx-audio weights at "
@@ -164,6 +174,8 @@ class Drama3Config:
     def model_dir(self):
         if self.backend == MLX_BACKEND:
             return self.mlx_dir
+        if self.backend == SGL_BACKEND:
+            return self.sgl_model_dir
         return os.path.dirname(self.gguf_path)
 
     def applied_sampling(self) -> dict:
@@ -256,6 +268,30 @@ class Drama3Engine(HiggsV3Engine):
             self.batch_pool_size = 2 * width
             self.server = mlx_served.MlxBatchedBackend(
                 model_dir=config.mlx_dir, width=width, overlay_dir=config.overlay_dir)
+            self.load_engine()
+            return
+        if config.backend == SGL_BACKEND:
+            # CRU-56: one sgl-omni server; the render pool keeps `width` requests in
+            # flight and the server batches them.
+            from . import sgl_served
+            width = sgl_served.width()
+            self.BATCH_SIZE = width
+            self.batch_pool_size = 2 * width
+            port = (os.environ.get(sgl_served.PORT_ENV) or '').strip()
+            if not port:
+                raise ValueError(
+                    f'{sgl_served.PORT_ENV} is not set: Crucible picks a free port for the '
+                    'server (crucible/engines/narrator.py) and there is no default.')
+            fraction = (os.environ.get(sgl_served.FRACTION_ENV) or '').strip()
+            self.server = sgl_served.SglServedBackend(
+                env_prefix=(os.environ.get(sgl_served.ENV_PREFIX_ENV) or '').strip(),
+                model_dir=config.sgl_model_dir, port=int(port),
+                codec_dir=(os.environ.get(sgl_served.CODEC_ENV) or '').strip() or None,
+                width=width, fraction=float(fraction) if fraction else None,
+                server_log=(os.path.join(config.process_dir, sgl_served.SERVER_LOG_NAME)
+                            if config.process_dir
+                            else (os.environ.get(sgl_served.SERVER_LOG_ENV) or '').strip()
+                            or None))
             self.load_engine()
             return
         server =(os.environ.get(served.SERVER_ENV) or '').strip()
@@ -566,6 +602,35 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         raise ValueError(f"Drama 3 voice '{name}' is not in {path}.")
     gguf = entry.get('ggufFile')
     directory = entry.get('checkpointDir')
+    backend = backend_choice()
+    if backend == SGL_BACKEND:
+        # CRU-56: sglang serves a model DIRECTORY, which Crucible names in the
+        # environment (the voice's cuda-linux weights: the int4 base, or a fine-tune's
+        # overlay directory); there is no GGUF on this arm.
+        from . import sgl_served
+        sgl_model_dir = (os.environ.get(sgl_served.MODEL_ENV) or '').strip() or directory
+        if not sgl_model_dir or not os.path.isfile(os.path.join(sgl_model_dir, 'config.json')):
+            raise ValueError(
+                f"Drama 3 voice '{name}': no sglang model directory at {sgl_model_dir!r} "
+                f'({sgl_served.MODEL_ENV}); Crucible names the voice\'s cuda-linux weights '
+                'there.')
+        if check_only:
+            return None
+        resolved = load_voice(name, allowed_controls=(),
+                              max_reference_seconds=Drama3Defaults.MAX_REFERENCE_SECONDS,
+                              placeholder_max_chars=Drama3Defaults.MAX_CHARS)
+        config = Drama3Config(
+            voice=resolved, gguf_path='',
+            sampling=getattr(resolved, 'sampling', None),
+            max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
+            context_tokens=sgl_served.context_length(),
+            backend=backend, stack=backend, sgl_model_dir=sgl_model_dir,
+            pace_guard=entry.get('paceGuard') or 'retake',
+            pause_cap_s=entry.get('pauseCapS'))
+        log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on sglang {sgl_model_dir}, "
+            f'sampling {config.applied_sampling()} (no seed: sglang-omni refuses one)',
+            flush=True)
+        return config
     if not gguf or not directory:
         raise ValueError(
             f"{path}: Drama 3 voice '{name}' names no checkpointDir/ggufFile; Crucible writes "
@@ -574,7 +639,6 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
                           max_reference_seconds=Drama3Defaults.MAX_REFERENCE_SECONDS,
                           placeholder_max_chars=Drama3Defaults.MAX_CHARS)
     gguf_path = os.path.join(directory, gguf)
-    backend = backend_choice()
     mlx_dir = overlay_dir = None
     if backend == MLX_BACKEND:
         from . import mlx_served

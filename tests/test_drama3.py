@@ -60,30 +60,30 @@ def _voice(text: str = A_VOICE):
     return parse_voice(text, Path("d3.toml"), "d3")
 
 
-def test_drama3_runs_on_the_mac_and_is_refused_on_the_pc_by_name() -> None:
+def test_drama3_runs_on_the_mac_and_the_pc() -> None:
+    """CRU-56: the PC serves Drama 3 on sglang-omni 0.2.0."""
     assert DRAMA3 in engines_on("mlx-darwin")
-    assert engines_on("cuda-linux") == (HIGGS_V3,)
-    why = engine_unavailable(DRAMA3, "cuda-linux")
-    assert why is not None and why.startswith("Drama 3 is not available on this PC yet")
+    assert engines_on("cuda-linux") == (DRAMA3, HIGGS_V3)
+    assert engine_unavailable(DRAMA3, "cuda-linux") is None
     assert engine_unavailable(DRAMA3, "mlx-darwin") is None
 
 
-def test_the_pc_has_no_drama3_env_and_says_why() -> None:
-    with pytest.raises(jobenv.EnvError, match="not available on this PC yet"):
-        jobenv.tts_env(DRAMA3, "cuda-linux")
+def test_the_pc_runs_drama3_in_the_sgl020_env() -> None:
+    spec = jobenv.tts_env(DRAMA3, "cuda-linux")
+    assert (spec.key, spec.recipe_name) == ("tts-higgs-v3-sgl020", "sgl020-cuda-linux")
     assert jobenv.tts_env(DRAMA3, "mlx-darwin").key == "tts"
-    keys = [spec.key for spec in jobenv.every_env("cuda-linux") if spec.job_type == "tts"]
-    assert not any("drama3" in key for key in keys)
 
 
-def test_the_engine_row_pins_one_gguf_on_the_mac_and_has_no_pc_arm() -> None:
+def test_the_engine_row_pins_one_gguf_on_the_mac_and_a_directory_on_the_pc() -> None:
     voice = engine_voices()["drama3-zeroshot"]
     assert voice.narrator_engine == DRAMA3 and voice.sample_rate == 44100
     assert voice.serving is None
-    assert not voice.supports("cuda-linux")
     spec = voice.spec("mlx-darwin")
     assert spec.files == (GGUF,) and spec.clips_from_request
-    assert not_served_here(voice, "cuda-linux") == engine_unavailable(DRAMA3, "cuda-linux")
+    pc = voice.spec("cuda-linux")
+    assert pc.hf_repo == "akhaliq/drama-3-int4" and pc.files == () and pc.clips_from_request
+    assert pc.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
+    assert not_served_here(voice, "cuda-linux") is None
 
 
 def test_a_drama3_pin_must_name_its_file() -> None:

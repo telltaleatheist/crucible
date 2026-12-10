@@ -222,7 +222,10 @@ JOB_DOCS: dict[str, JobDoc] = {
         "`sampling` key as `{value, source}`, the source being `job`, `setting`, `voice` "
         "or `default`; and, when anchor+previous history ran in lanes, `lanes`: per "
         "chapter `{chapter, anchor, lanes: [[index, ...], ...], seams: [{at, "
-        "paragraph_start}]}`.",
+        "paragraph_start}]}`. On a cuda-linux machine Drama 3 runs on `sglang` "
+        "(sglang-omni, source `machine`): it takes no seed, so `render_options.seed` is "
+        "null and a take can't be reproduced, and history re-encodes the earlier takes' "
+        "audio (`history_codes` `reencode`).",
         example={
             "type": "tts",
             "model": "deathstalker",

@@ -385,6 +385,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             context_length=params.context_length, history=params.history,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
+            backend_kind=backend_kind,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
         )

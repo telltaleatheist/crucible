@@ -1228,7 +1228,7 @@ def _check_backend(
         sampling_reason=reason,
         clips=_check_clips(where, block, voice["kind"]),
         facts=facts,
-        weight_files=_check_files(where, block, voice["narrator_engine"], source),
+        weight_files=_check_files(where, block, voice["narrator_engine"], source, kind),
         max_chars_basis=_check_max_chars_basis(where, block, max_chars),
     )
 
@@ -1251,9 +1251,19 @@ def _check_max_chars_basis(where: str, block: dict[str, Any], max_chars: int | N
 
 
 def _check_files(
-    where: str, block: dict[str, Any], narrator_engine: str, source: "_Source"
+    where: str, block: dict[str, Any], narrator_engine: str, source: "_Source",
+    backend_kind: str | None = None,
 ) -> tuple[str, ...]:
     declared = block.get("files")
+    if narrator_engine == DRAMA3 and backend_kind == "cuda-linux":
+        # CRU-56: the PC serves a Drama 3 checkpoint DIRECTORY on sglang-omni (the int4
+        # repo is one model, sharded), so its arm names no files, as a Higgs arm doesn't.
+        if declared is not None:
+            raise VoiceError(
+                f"{where}: states files, and a {DRAMA3} cuda-linux arm serves its whole "
+                "checkpoint directory on sglang-omni; naming some files would pull a "
+                "directory missing the rest")
+        return ()
     if declared is None:
         if narrator_engine in FILES_ENGINES and source.hf_repo is not None:
             raise VoiceError(

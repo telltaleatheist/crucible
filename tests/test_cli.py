@@ -257,10 +257,12 @@ def test_doctor_reports_one_tts_env_per_narrator_engine(
     assert cli.main(["doctor", "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert report["config"]["enable_tts"] is True
-    assert sorted(report["tts_envs"]) == ["higgs-v3"]
+    assert sorted(report["tts_envs"]) == ["drama3", "higgs-v3"]
     for engine, entry in report["tts_envs"].items():
         assert entry["installed"] is False
-        assert f"envs/tts-{engine}" in entry["detail"].replace("\\", "/")
+        # CRU-56: Drama 3 on the PC runs in Higgs's sgl020 env.
+        env = "tts-higgs-v3-sgl020" if engine == "drama3" else f"tts-{engine}"
+        assert f"envs/{env}" in entry["detail"].replace("\\", "/")
         assert "crucible install tts" in entry["detail"]
     assert any("tts_env[higgs-v3]" in problem for problem in report["problems"])
 

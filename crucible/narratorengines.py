@@ -35,19 +35,10 @@ NARRATOR_ENGINES: frozenset[str] = frozenset(NARRATOR_ENGINE_SAMPLING)
 
 # Where an engine cannot run, and why, in words a user reads (the /v1/voices reason, the
 # load refusal and `crucible install tts`). An engine absent here runs on every backend.
-# Drama 3 on the PC (CRU-54, owens-pc RTX 3090 Ti, 2026-12-08): int4 on sglang-omni 0.2.0
-# holds 21.2 GiB after load and overshoots 23.1 GiB while loading, at any width, with CUDA
-# graphs off and the vocoder on the CPU; a leaner torch engine is being built for it.
-NARRATOR_ENGINE_UNAVAILABLE: dict[str, dict[str, str]] = {
-    DRAMA3: {
-        CUDA_LINUX: (
-            "Drama 3 is not available on this PC yet: its 35B model needs more GPU "
-            "memory than this machine's card has while it loads (measured 23.1 GiB on "
-            "a 24 GiB RTX 3090 Ti, 2026-12-08). It runs on the Mac today; a leaner "
-            "engine for this PC is being built"
-        ),
-    },
-}
+# Drama 3 on the PC was refused here until CRU-56: sglang-omni 0.2.0 with the env patches
+# (host embedding, decode-only and windowed vocoder; CRU-55/57) serves the int4 base and an
+# int8-dense fine-tune on the 3090 Ti with >= 0.7 GB free.
+NARRATOR_ENGINE_UNAVAILABLE: dict[str, dict[str, str]] = {}
 
 
 def engine_unavailable(narrator_engine: str, backend_kind: str) -> str | None:

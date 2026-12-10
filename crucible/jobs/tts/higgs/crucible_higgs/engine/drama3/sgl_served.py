@@ -1,0 +1,303 @@
+"""sglang-omni 0.2.0 serving Fish Audio Drama 3 on a CUDA card - owned by one engine (CRU-56).
+
+The PC's Drama 3 backend. The worker starts `sgl-omni serve` through narrator's packaged
+launch/serve_drama3_sgl.sh (CRU-57's flags: the vocoder on the card in windows, the
+input embedding in host memory, int4 experts and an int4 or int8 dense backbone), waits
+for /health, and posts every chunk to /v1/audio/speech. Width is sglang's
+max_running_requests: the render pool keeps that many requests in flight and the server
+batches them.
+
+THE SERVER STAYS IN THE WORKER'S PROCESS GROUP, as audio.cpp's does (served.py): Crucible
+stops a narrator by SIGTERM to its group, so a worker that dies without its cleanup still
+takes the server with it. Nothing here sends SIGKILL; a KILL on a GPU holder inside WSL
+wedges the VM.
+
+What differs from the Mac's backends, by the server's own rules (sglang_omni/models/
+fishaudio_drama3, 0.2.0):
+  sampling  temperature / top_p / top_k per request. top_k caps the main token; the
+            codebook heads take min(top_k, 30) (audio_decoder.CODEBOOK_TOP_K). Leaving a
+            lever out is Fish's default: 1.0 / 0.9 / uncapped.
+  seed      refused by the server (UNSUPPORTED_PARAMS), so never sent: a PC take can't
+            be reproduced the way an MLX take can.
+  history   the chapter's earlier takes as user/assistant turns, through the env patch
+            sglang-omni-drama3-history: each rides the request's `references` with its
+            text marked (HISTORY_MARK). The take's audio goes as a WAV and the server's
+            preprocessing encodes it (on the CPU), as audio.cpp re-encodes it.
+  prefix    no reuse: Drama 3 runs with the radix cache off (engine_builder.py).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+import signal
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from typing import Optional
+
+from ..log import log
+from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, SpeechRequest
+from .served import (
+    FRAMES_PER_SECOND,
+    SAMPLE_RATE,
+    Drama3ServerDown,
+    Drama3ServerError,
+    _tail,
+    decode_wav,
+)
+
+ENV_PREFIX_ENV = 'DRAMA3_SGL_ENV'
+MODEL_ENV = 'DRAMA3_SGL_MODEL'
+CODEC_ENV = 'DRAMA3_SGL_CODEC'
+PORT_ENV = 'DRAMA3_SGL_PORT'
+WIDTH_ENV = 'DRAMA3_SGL_WIDTH'
+CONTEXT_ENV = 'DRAMA3_SGL_CONTEXT'
+FRACTION_ENV = 'DRAMA3_SGL_FRACTION'
+SERVER_LOG_ENV = 'DRAMA3_SERVER_LOG'
+#: `[tts.drama3] context_length` (Crucible writes it for every engine under this name).
+CONTEXT_LENGTH_ENV = 'HIGGS_CONTEXT_LENGTH'
+
+HOST = '127.0.0.1'
+SPEECH_PATH = '/v1/audio/speech'
+HEALTH_PATH = '/health'
+SERVER_LOG_NAME = 'drama3-sglang-server.log'
+LAUNCH_SCRIPT = 'serve_drama3_sgl.sh'
+
+#: The patch's marker: a reference whose text starts with it is a history turn
+#: (crucible/envs/tts/patches/patch_sglang_omni_drama3_history.py HISTORY_MARK).
+HISTORY_MARK = '[crucible-history] '
+
+DEFAULT_WIDTH = 4
+#: Rows, the prompt and the generated frames together. 8192 holds an anchor+previous
+#: prompt of two ~30 s takes beside a 500-character chunk's frame cap.
+DEFAULT_CONTEXT_LENGTH = 8192
+DEFAULT_FRACTION = 0.885
+#: A cold start loads ~20 GB from disk and captures decode and vocoder graphs (~150 s on
+#: owens-pc, CRU-57); the margin covers a cold page cache.
+READY_TIMEOUT_SECONDS = 900.0
+STOP_TIMEOUT_SECONDS = 120.0
+REQUEST_TIMEOUT_SECONDS = 1800.0
+SAMPLING_KEYS = ('temperature', 'top_p', 'top_k')
+
+
+def width() -> int:
+    raw = (os.environ.get(WIDTH_ENV) or '').strip()
+    value = int(raw) if raw else DEFAULT_WIDTH
+    if value < 1:
+        raise ValueError(f'{WIDTH_ENV}={raw}: a width is at least 1.')
+    return value
+
+
+def context_length() -> int:
+    for name in (CONTEXT_ENV, CONTEXT_LENGTH_ENV):
+        raw = (os.environ.get(name) or '').strip()
+        if raw:
+            return max(int(raw), DEFAULT_CONTEXT_LENGTH)
+    return DEFAULT_CONTEXT_LENGTH
+
+
+def launch_script() -> str:
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'higgs', 'launch', LAUNCH_SCRIPT)
+    if not os.path.isfile(path):
+        raise Drama3ServerError(
+            f'narrator\'s Drama 3 launcher is not at {path}; it ships in the crucible '
+            'package (crucible_higgs/engine/higgs/launch).')
+    return path
+
+
+def _wav_b64(path: str) -> str:
+    with open(path, 'rb') as handle:
+        return base64.b64encode(handle.read()).decode('ascii')
+
+
+def build_request_body(request: SpeechRequest, previous_takes=None) -> dict:
+    """One chunk -> /v1/audio/speech's body: the text, the frame cap, the sampling, the
+    voice's reference clip (a zero-shot voice) and the history turns, oldest first."""
+    body = {'input': request.text, 'response_format': 'wav',
+            'max_new_tokens': int(request.max_new_tokens)}
+    sampling = dict(request.sampling or {})
+    unknown = sorted(set(sampling) - set(SAMPLING_KEYS))
+    if unknown:
+        raise ValueError(
+            f'Drama 3 takes temperature, top_p and top_k; the request carried {unknown}.')
+    for key in SAMPLING_KEYS:
+        if sampling.get(key) is not None:
+            body[key] = int(sampling[key]) if key == 'top_k' else float(sampling[key])
+    references = []
+    voice = request.voice
+    if isinstance(voice, ClipsVoice):
+        if len(voice.clips) != 1:
+            raise ValueError(
+                f"Drama 3 voice '{voice.name}' carries {len(voice.clips)} reference clips; "
+                'this engine conditions on one.')
+        clip = voice.clips[0]
+        references.append({'data': _wav_b64(clip.path), 'media_type': 'audio/wav',
+                           'text': clip.transcript})
+    elif not isinstance(voice, DefaultVoice):
+        raise ValueError(
+            f'Drama 3 takes a reference clip or no reference; got {type(voice).__name__}.')
+    for text, path in previous_takes or ():
+        references.append({'data': _wav_b64(path), 'media_type': 'audio/wav',
+                           'text': HISTORY_MARK + text})
+    if references:
+        body['references'] = references
+    return body
+
+
+class SglServedBackend:
+    """One sgl-omni server, started on one model directory, owned by this process."""
+
+    #: Earlier takes go in as history turns (the drama3-history env patch).
+    SUPPORTS_HISTORY = True
+
+    def __init__(self, *, env_prefix: str, model_dir: str, port: int,
+                 codec_dir: Optional[str] = None, width: int = DEFAULT_WIDTH,
+                 fraction: Optional[float] = None, server_log: Optional[str] = None):
+        if not env_prefix or not os.path.isdir(env_prefix):
+            raise Drama3ServerError(
+                f'the sglang-omni env is not at {env_prefix!r}; Crucible names it in '
+                f'{ENV_PREFIX_ENV} (`crucible install tts` builds tts-higgs-v3-sgl020).')
+        if not os.path.isfile(os.path.join(model_dir, 'config.json')):
+            raise Drama3ServerError(f'no Drama 3 model directory at {model_dir}.')
+        self.env_prefix = env_prefix
+        self.model_dir = model_dir
+        self.codec_dir = codec_dir or model_dir
+        self.port = int(port)
+        self.width = int(width)
+        self.fraction = float(fraction) if fraction else DEFAULT_FRACTION
+        self.base_url = f'http://{HOST}:{self.port}'
+        if server_log is None:
+            handle, server_log = tempfile.mkstemp(prefix='drama3-sglang-', suffix='.log')
+            os.close(handle)
+        self.server_log = server_log
+        self._proc: Optional[subprocess.Popen] = None
+        self._log_handle = None
+        #: The context the server runs with: the configured floor, grown by restart when
+        #: a chunk needs more (`ensure_context`, as audio.cpp's).
+        self.context = context_length()
+
+    @property
+    def spec(self) -> BackendSpec:
+        return BackendSpec(kind='served', name='sglang-omni', version='0.2.0',
+                           base_url=self.base_url, server_log=self.server_log,
+                           notes=f'fishaudio_drama3 on {self.model_dir}, width {self.width}')
+
+    def launch_environment(self) -> dict:
+        env = dict(os.environ)
+        env.update({ENV_PREFIX_ENV: self.env_prefix, MODEL_ENV: self.model_dir,
+                    CODEC_ENV: self.codec_dir, PORT_ENV: str(self.port),
+                    WIDTH_ENV: str(self.width), CONTEXT_ENV: str(self.context),
+                    FRACTION_ENV: f'{self.fraction:g}'})
+        return env
+
+    def start(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        if self.ping():
+            raise Drama3ServerError(
+                f'something already answers {self.base_url}; narrator picks a free port, '
+                'so this is a stranger, and nothing is sent to it.')
+        command = ['bash', launch_script()]
+        log(f'[DRAMA3] launching sgl-omni on {self.model_dir} (width {self.width}, '
+            f'context {self.context}, fraction {self.fraction:g}); log {self.server_log}',
+            flush=True)
+        self._log_handle = open(self.server_log, 'ab')
+        # Same process group as the worker (no new session): a group SIGTERM from
+        # Crucible reaches the server too.
+        self._proc = subprocess.Popen(command, stdout=self._log_handle,
+                                      stderr=subprocess.STDOUT,
+                                      env=self.launch_environment())
+
+    def ping(self) -> bool:
+        try:
+            with urllib.request.urlopen(self.base_url + HEALTH_PATH, timeout=3) as answer:
+                return answer.status == 200
+        except (urllib.error.URLError, OSError):
+            return False
+
+    def wait_ready(self, timeout: float) -> bool:
+        deadline = time.time() + float(timeout)
+        while time.time() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                raise Drama3ServerDown(
+                    f'sgl-omni exited {self._proc.returncode} before it was ready; its log '
+                    f'is {self.server_log}:\n{_tail(self.server_log)}')
+            if self.ping():
+                return True
+            time.sleep(2.0)
+        return False
+
+    def stop(self, timeout: float = STOP_TIMEOUT_SECONDS) -> None:
+        proc, self._proc = self._proc, None
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    log(f'[DRAMA3] sgl-omni (pid {proc.pid}) is still up {timeout:.0f}s '
+                        'after SIGTERM; NOT killing it (a KILL on a GPU holder wedges '
+                        'WSL). Crucible\'s group SIGTERM on the narrator reaches it.',
+                        flush=True)
+        finally:
+            if self._log_handle is not None:
+                self._log_handle.close()
+                self._log_handle = None
+
+    def ensure_context(self, needed: int) -> int:
+        """The context the server runs with, restarted larger first when `needed` is more:
+        the need rounded up to 1024 rows with a quarter more headroom."""
+        if int(needed) <= int(self.context):
+            return int(self.context)
+        grown = int(math.ceil(int(needed) * 1.25 / 1024.0)) * 1024
+        log(f'[DRAMA3] a chunk needs a {needed}-row context and sgl-omni runs '
+            f'{self.context}; restarting it at {grown}', flush=True)
+        self.stop()
+        self.context = grown
+        self.start()
+        if not self.wait_ready(READY_TIMEOUT_SECONDS):
+            raise Drama3ServerError(
+                f'sgl-omni did not come back at context {grown} within '
+                f'{READY_TIMEOUT_SECONDS:.0f}s; its log is {self.server_log}')
+        return grown
+
+    def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
+              history_anchor: bool = False):
+        """One chunk -> (float32 mono, 44100). `text_chunk_size` is the audio.cpp surface's
+        and has no meaning here (one request is one generation); `history_anchor` is the
+        MLX backend's prefix reuse, which this server can't do."""
+        body = build_request_body(request, previous_takes)
+        data = json.dumps(body).encode('utf-8')
+        http = urllib.request.Request(self.base_url + SPEECH_PATH, data=data, method='POST',
+                                      headers={'Content-Type': 'application/json'})
+        started = time.perf_counter()
+        try:
+            with urllib.request.urlopen(http, timeout=REQUEST_TIMEOUT_SECONDS) as answer:
+                payload = answer.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read()[:2000].decode('utf-8', 'replace')
+            raise Drama3ServerError(f'Drama 3 (sglang) answered {exc.code}: {detail}') from None
+        except (urllib.error.URLError, ConnectionError) as exc:
+            if self._proc is not None and self._proc.poll() is not None:
+                raise Drama3ServerDown(
+                    f'sgl-omni exited {self._proc.returncode}; its log is '
+                    f'{self.server_log}:\n{_tail(self.server_log)}') from None
+            if not self.ping():
+                raise Drama3ServerDown(
+                    f'sgl-omni at {self.base_url} does not answer: {exc}') from None
+            raise Drama3ServerError(f'Drama 3 request failed: {exc}') from None
+        audio, rate = decode_wav(payload)
+        if rate != SAMPLE_RATE:
+            raise Drama3ServerError(
+                f'Drama 3 returned {rate} Hz audio; this engine renders at {SAMPLE_RATE}.')
+        wall = time.perf_counter() - started
+        seconds = len(audio) / float(rate)
+        log(f'[DRAMA3] {len(request.text)} chars -> {seconds:.2f} s in {wall:.2f} s '
+            f'({len(previous_takes or ())} history turn(s), '
+            f'{int(seconds * FRAMES_PER_SECOND)} frames)', flush=True)
+        return audio, rate

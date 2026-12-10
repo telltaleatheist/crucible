@@ -23,7 +23,20 @@ from .narratorengines import DRAMA3_CONTEXT_LENGTH, DRAMA3_MLX_SERVING_ENV
 
 AUDIOCPP = "audiocpp"
 MLX = DRAMA3_MLX_SERVING_ENV
-ENGINES = (AUDIOCPP, MLX)
+#: CRU-56: the PC's engine, sglang-omni 0.2.0 on the card; the only one on cuda-linux.
+SGLANG = "sglang"
+ENGINES = (AUDIOCPP, MLX, SGLANG)
+#: Which engines run on which machine kind.
+ENGINES_ON = {"mlx-darwin": (AUDIOCPP, MLX), "cuda-linux": (SGLANG,)}
+#: The engines that batch (width > 1).
+BATCHED = (MLX, SGLANG)
+#: What sglang-omni can't do, said in render_options (CRU-56).
+#: sglang's width when neither the job nor the machine says: CRU-57's measured 4 (6.1x
+#: realtime with the int8 fine-tune) on the 3090 Ti.
+SGLANG_DEFAULT_WIDTH = 4
+SGLANG_NO_SEED = "sglang-omni refuses a seed, so a PC take can't be reproduced"
+SGLANG_REENCODE = ("sglang-omni returns audio only, so the earlier takes' audio is "
+                   "re-encoded")
 HISTORY_MODES = ("none", "previous", "anchor+previous")
 #: Drama 3's history when neither the job nor the machine says (Owen, 2026-12-09).
 DEFAULT_HISTORY = "anchor+previous"
@@ -58,13 +71,13 @@ class Drama3Options:
 
     @property
     def serving_env(self) -> str | None:
-        return MLX if self.engine == MLX else None
+        return self.engine if self.engine in BATCHED else None
 
     def launch(self) -> dict[str, Any]:
         """What the narrator process is started with: a resident voice whose launch
         differs is reloaded (the way a voice switch is)."""
         return {"serving_env": self.serving_env,
-                "max_num_seqs": self.width if self.engine == MLX else 1,
+                "max_num_seqs": self.width if self.engine in BATCHED else 1,
                 "context_length": self.context_length,
                 "overlay_bits": self.overlay_bits if self.engine == MLX else None,
                 "overlay_scope": self.overlay_scope if self.engine == MLX else None,
@@ -74,8 +87,9 @@ class Drama3Options:
         """The `done` event's `render_options`: each value and where it came from."""
         return {
             "engine": {"value": self.engine, "source": self.sources["engine"]},
-            "width": {"value": self.width if self.engine == MLX else 1,
-                      "source": self.sources["width"] if self.engine == MLX else "engine"},
+            "width": {"value": self.width if self.engine in BATCHED else 1,
+                      "source": (self.sources["width"] if self.engine in BATCHED
+                                 else "engine")},
             "context_length": {"value": self.context_length,
                                "source": self.sources["context_length"],
                                "note": "a floor; each chunk's context is sized to its need"},
@@ -86,10 +100,15 @@ class Drama3Options:
                              "source": self.sources["overlay_bits"]},
             "overlay_scope": {"value": self.overlay_scope if self.engine == MLX else None,
                               "source": self.sources["overlay_scope"]},
-            "history_codes": {"value": self.history_codes if self.engine == MLX else None,
-                              "source": self.sources["history_codes"]},
+            "history_codes": (
+                {"value": "reencode", "source": "engine", "note": SGLANG_REENCODE}
+                if self.engine == SGLANG
+                else {"value": self.history_codes if self.engine == MLX else None,
+                      "source": self.sources["history_codes"]}),
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key]}
                          for key, value in self.sampling.items()},
+            **({"seed": {"value": None, "source": "engine", "note": SGLANG_NO_SEED}}
+               if self.engine == SGLANG else {}),
         }
 
 
@@ -99,9 +118,12 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             min_lane_chunks: int | None = None,
             overlay_bits: int | None = None,
             overlay_scope: str | None = None,
-            history_codes: str | None = None) -> Drama3Options:
+            history_codes: str | None = None,
+            backend_kind: str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
-    the defaults; sampling over the voice's own (`voice_sampling`, the take's)."""
+    the defaults; sampling over the voice's own (`voice_sampling`, the take's).
+    `backend_kind` cuda-linux (CRU-56) runs sglang whatever the setting says; a job that
+    names another engine there is refused."""
     sources: dict[str, Any] = {}
 
     def pick(name, job, setting, default):
@@ -119,11 +141,23 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
         setting_engine = MLX if footprint.serving_env == MLX else AUDIOCPP
         if footprint.serving_env is None:
             setting_engine = None
-    chosen_engine = pick("engine", engine, setting_engine, AUDIOCPP)
+    if backend_kind == "cuda-linux":
+        if engine is not None and engine != SGLANG:
+            raise ValueError(
+                f"engine {engine!r} doesn't run on this PC; Drama 3 runs on {SGLANG!r} here")
+        chosen_engine = SGLANG
+        sources["engine"] = "job" if engine is not None else "machine"
+    else:
+        if engine == SGLANG:
+            raise ValueError(
+                f"engine {SGLANG!r} runs on cuda-linux; this machine runs "
+                f"{list(ENGINES_ON.get(backend_kind or 'mlx-darwin', (AUDIOCPP, MLX)))}")
+        chosen_engine = pick("engine", engine, setting_engine, AUDIOCPP)
     if chosen_engine not in ENGINES:
         raise ValueError(f"engine {chosen_engine!r} is not one of {list(ENGINES)}")
     chosen_width = int(pick("width", width,
-                            None if footprint is None else footprint.max_num_seqs, 1))
+                            None if footprint is None else footprint.max_num_seqs,
+                            SGLANG_DEFAULT_WIDTH if chosen_engine == SGLANG else 1))
     chosen_context = int(pick("context_length", context_length,
                               None if footprint is None else footprint.context_length,
                               DRAMA3_CONTEXT_LENGTH))

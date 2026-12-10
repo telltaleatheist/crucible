@@ -7,6 +7,15 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 renders on the PC (CRU-56).** A `tts` job on a Drama 3 voice now runs on a cuda-linux machine, on sglang-omni 0.2.0 in the `tts-higgs-v3-sgl020` env. Before this, the PC refused it.
+  - It uses the flags CRU-57 measured: int4 experts, an int4 or int8 dense backbone, the vocoder on the card in windows, and the input embedding in host memory.
+  - The render options work as on the Mac: history (none, previous, anchor+previous), lanes with `min_lane_chunks` and `paragraph_start`, sampling, width (sglang's running requests, default 4), and the context floor.
+  - `render_options.engine` is `sglang` with source `machine`.
+  - sglang-omni takes no seed, so `render_options.seed` is null and says so, and a PC take can't be reproduced.
+  - History re-encodes the earlier takes' audio on the server's CPU, and there is no anchor-prefix reuse.
+  - A new env patch, `sglang-omni-drama3-history`, lays the chapter's anchor and previous take out as user/assistant voice turns, the layout audio.cpp and MLX use. The worker sends those takes on the request's references, with their text marked.
+  - `drama3-zeroshot` gains a cuda-linux arm: `akhaliq/drama-3-int4`, pinned.
+
 ## 3.11.46 — 2026-12-10
 
 - **Drama 3 on MLX now feeds a chunk's history (the chapter anchor and the previous take) as the codes those takes were generated from, instead of re-encoding their audio (CRU-67).** Owen compared the two by ear: "F sounds fine to me". The prompt keeps audio.cpp's turn layout.

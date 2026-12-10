@@ -458,15 +458,18 @@ def _serving_width(manifest: VoiceManifest, serving_width: int | None) -> int | 
 
 
 
-def drama3_launch(home: Path, launch: dict[str, Any] | None = None) -> dict[str, Any]:
+def drama3_launch(home: Path, launch: dict[str, Any] | None = None,
+                  backend_kind: str | None = None) -> dict[str, Any]:
     """What a Drama 3 narrator is started with (CRU-63): a job's resolved options
-    (drama3options.Drama3Options.launch), else this machine's `[tts.drama3]` defaults."""
+    (drama3options.Drama3Options.launch), else this machine's `[tts.drama3]` defaults
+    (on cuda-linux, sglang: CRU-56)."""
     if launch is not None:
         return dict(launch)
     from ...config import tts_engine_footprints
     from ...drama3options import resolve
 
-    return resolve(tts_engine_footprints(home).get(DRAMA3), {}).launch()
+    return resolve(tts_engine_footprints(home).get(DRAMA3), {},
+                   backend_kind=backend_kind).launch()
 
 
 def _build_narrator(
@@ -486,8 +489,11 @@ def _build_narrator(
         else None
     )
     serving = manifest.serving
-    launch = drama3_launch(home, launch) if manifest.narrator_engine == DRAMA3 else None
+    launch = (drama3_launch(home, launch, spec.backend)
+              if manifest.narrator_engine == DRAMA3 else None)
     drama3_mlx = _drama3_mlx(home, launch) if launch is not None else None
+    drama3_sgl = (_drama3_sgl(home, launch, weights_dir, python)
+                  if launch is not None else None)
     return engines.build_voice_engine(
         manifest.narrator_engine,
         python,
@@ -513,15 +519,49 @@ def _build_narrator(
         audiocpp_server=(
             hosttools.audiocpp_path(home)
             if manifest.narrator_engine == DRAMA3 and drama3_mlx is None
+            and drama3_sgl is None
             else None
         ),
         drama3_cache_dir=(
             home / "cache" / DRAMA3
             if manifest.narrator_engine == DRAMA3 and drama3_mlx is None
+            and drama3_sgl is None
             else None
         ),
         drama3_mlx=drama3_mlx,
+        drama3_sgl=drama3_sgl,
     )
+
+
+def _drama3_sgl(home: Path, launch: dict[str, Any], weights_dir: Path,
+                python: Path) -> "engines.Drama3Sgl | None":
+    """Drama 3 on sglang-omni (CRU-56) when the launch says so (cuda-linux): the voice's
+    cuda-linux weights directory is the model, served from the env the worker runs in
+    (tts-higgs-v3-sgl020), with the int4 base's codec."""
+    from ...drama3options import SGLANG
+
+    if launch.get("serving_env") != SGLANG:
+        return None
+    return engines.Drama3Sgl(
+        env_prefix=Path(python).parent.parent, model_dir=Path(weights_dir),
+        codec_dir=_drama3_codec_dir(home, Path(weights_dir)),
+        width=int(launch["max_num_seqs"]))
+
+
+def _drama3_codec_dir(home: Path, weights_dir: Path) -> Path:
+    """The directory holding Fish's codec.pth: the voice's own when it carries one (the
+    int4 base does), else the int4 base's."""
+    if (weights_dir / "codec.pth").is_file():
+        return weights_dir
+    from ...config import load_config
+
+    base = known_voice("drama3-zeroshot")
+    found = weights.installed(load_config(home), base, base.spec("cuda-linux"))
+    if found is None or not (Path(found.path) / "codec.pth").is_file():
+        raise EngineError(
+            f"Drama 3's codec (codec.pth) is in neither {weights_dir} nor the int4 base's "
+            "weights; pull the base with `crucible pull drama3-zeroshot`")
+    return Path(found.path)
 
 
 def _drama3_mlx(home: Path, launch: dict[str, Any]) -> "engines.Drama3Mlx | None":
@@ -638,7 +678,7 @@ def occupy_voice(
             reference=None if reference is None else reference.to_report(),
             levers={
                 **started_levers(manifest, spec),
-                **(drama3_launch(residency.home, launch)
+                **(drama3_launch(residency.home, launch, spec.backend)
                    if manifest.narrator_engine == DRAMA3 else {}),
             },
         )

@@ -312,6 +312,18 @@ def tts_env(
     unavailable = engine_unavailable(narrator_engine, backend_kind)
     if unavailable is not None:
         raise EnvError(unavailable)
+    if backend_kind == "cuda-linux" and narrator_engine == DRAMA3:
+        # CRU-56: Drama 3 on the PC runs on sglang-omni 0.2.0, in Higgs's sgl020 env (the
+        # same server package, with the Drama 3 env patches); it has no env of its own.
+        recipe_name = f"sgl020-{backend_kind}"
+        return EnvSpec(
+            job_type="tts",
+            key=f"tts-{HIGGS_V3}-sgl020",
+            recipe_name=recipe_name,
+            headline=TTS_HEADLINE_PACKAGE[backend_kind],
+            serving_stack=None,
+            python_version=RECIPE_PYTHON.get(recipe_name),
+        )
     if backend_kind == "cuda-linux":
         if serving_env is FROM_SETTING:
             serving_env = selected_serving_env(narrator_engine)

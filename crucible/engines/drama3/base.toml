@@ -9,8 +9,21 @@ sample_rate = 44100
 [voices."drama3-zeroshot".pace]
 target_chars = 300
 
-# No cuda-linux arm: Drama 3 does not fit the PC's card yet (narratorengines.
-# NARRATOR_ENGINE_UNAVAILABLE says so by name wherever the PC is asked for it).
+# CRU-56: the PC serves Drama 3 int4 (experts and dense backbone, GPTQ W4A16) on
+# sglang-omni 0.2.0 with the Drama 3 env patches, the vocoder on the card in windows.
+[voices."drama3-zeroshot".backends.cuda-linux]
+hf_repo = "akhaliq/drama-3-int4"
+revision = "a6f588691a13b6607cb09f9800556487ab7aa0fe"
+memory_bytes_estimate = 23_500_000_000
+estimate_basis = "declared"
+estimate_note = """CRU-55/57 on owens-pc (RTX 3090 Ti, 24 GiB), sglang-omni 0.2.0 with the \
+host-embed, decode-only and windowed vocoder patches: the engine at gpu_memory_fraction \
+0.885 (~21.7 GB) plus the vocoder at 0.07 (~1.7 GB), >= 0.78 GB of the card left free \
+at width 4. sglang reserves its fraction up front, so this is the card it holds."""
+max_chars = 500
+sampling = { temperature = 1.0, top_p = 0.9, top_k = 4097 }
+clips = "from-request"
+
 [voices."drama3-zeroshot".backends.mlx-darwin]
 hf_repo = "Jmica/Drama-3-GGUF"
 revision = "060acc8e5d9e5d16baf647c775dfe1a1438f5f35"

@@ -140,7 +140,15 @@ def voice_entry(
     entry: dict[str, Any] = {"kind": kind}
     if kind in ("checkpoint", "clips"):
         entry["checkpointDir"] = str(weights_dir)
-    if manifest.narrator_engine == DRAMA3:
+    if manifest.narrator_engine == DRAMA3 and spec.backend == CUDA_LINUX:
+        # CRU-56: sglang-omni serves the whole checkpoint directory; no GGUF, and the
+        # worker is told the directory (DRAMA3_SGL_MODEL) whatever the voice's kind.
+        entry["sglModelDir"] = str(weights_dir)
+        if manifest.pace_guard is not None:
+            entry["paceGuard"] = manifest.pace_guard
+        if manifest.pause_cap_s is not None:
+            entry["pauseCapS"] = manifest.pause_cap_s
+    elif manifest.narrator_engine == DRAMA3:
         # The one GGUF of the directory this arm runs (voices.FILES_ENGINES): the server
         # is started on a file, not a directory.
         ggufs = [name for name in spec.files if name.endswith(".gguf")]

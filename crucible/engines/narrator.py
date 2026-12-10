@@ -65,6 +65,26 @@ class Drama3Mlx:
     #: CRU-67: history as generated codes or re-encoded audio (DRAMA3_MLX_HISTORY_CODES).
     history_codes: str | None = None
 
+@dataclass(frozen=True)
+class Drama3Sgl:
+    """What a Drama 3 worker on sglang-omni 0.2.0 is started with (CRU-56, cuda-linux)."""
+
+    #: The env the worker runs in, which is also the server's (tts-higgs-v3-sgl020).
+    env_prefix: Path
+    #: The voice's cuda-linux weights: the int4 base, or a fine-tune's overlay directory.
+    model_dir: Path
+    #: The directory with Fish's codec.pth (the int4 base's).
+    codec_dir: Path
+    #: sglang's max_running_requests, the render width.
+    width: int
+
+
+DRAMA3_SGL_ENV_VARIABLE = "DRAMA3_SGL_ENV"
+DRAMA3_SGL_MODEL_VARIABLE = "DRAMA3_SGL_MODEL"
+DRAMA3_SGL_CODEC_VARIABLE = "DRAMA3_SGL_CODEC"
+DRAMA3_SGL_PORT_VARIABLE = "DRAMA3_SGL_PORT"
+DRAMA3_SGL_WIDTH_VARIABLE = "DRAMA3_SGL_WIDTH"
+
 STACK_ENV_PREFIX_VARIABLE: dict[str, str] = {
     "sglang-omni": "HIGGS_SGL_ENV",
 }
@@ -253,6 +273,7 @@ class NarratorEngine(SubprocessEngine):
         audiocpp_server: Path | None = None,
         drama3_cache_dir: Path | None = None,
         drama3_mlx: Drama3Mlx | None = None,
+        drama3_sgl: Drama3Sgl | None = None,
     ) -> None:
         super().__init__(python=python, log_path=log_path)
         if drama3_mlx is not None and narrator_engine != DRAMA3:
@@ -265,7 +286,14 @@ class NarratorEngine(SubprocessEngine):
                 "a Drama 3 worker runs on audio.cpp or on MLX, not both: it was given "
                 "audio.cpp's server and the MLX backend"
             )
+        if drama3_sgl is not None and (narrator_engine != DRAMA3 or drama3_mlx is not None
+                                       or audiocpp_server is not None):
+            raise EngineError(
+                "a Drama 3 worker on sglang runs neither MLX nor audio.cpp, and only "
+                f"{DRAMA3!r} runs on it"
+            )
         self._drama3_mlx = drama3_mlx
+        self._drama3_sgl = drama3_sgl
         self._narrator_engine = narrator_engine
         self._serving_stack = serving_stack
         self._max_num_seqs = max_num_seqs
@@ -318,6 +346,19 @@ class NarratorEngine(SubprocessEngine):
                 )
             if drama3_mlx.width < 1:
                 raise EngineError(f"a Drama 3 MLX batch is at least 1 row, not {drama3_mlx.width}")
+        elif narrator_engine == DRAMA3 and drama3_sgl is not None:
+            if not (drama3_sgl.model_dir / "config.json").is_file():
+                raise EngineError(
+                    f"cannot start {self.name} on sglang: no Drama 3 model directory at "
+                    f"{drama3_sgl.model_dir}"
+                )
+            if not (drama3_sgl.codec_dir / "codec.pth").is_file():
+                raise EngineError(
+                    f"cannot start {self.name} on sglang: no codec.pth in "
+                    f"{drama3_sgl.codec_dir}"
+                )
+            if drama3_sgl.width < 1:
+                raise EngineError(f"a Drama 3 sglang width is at least 1, not {drama3_sgl.width}")
         elif narrator_engine == DRAMA3:
             if audiocpp_server is None:
                 raise EngineError(
@@ -506,6 +547,17 @@ class NarratorEngine(SubprocessEngine):
                 environment["DRAMA3_MLX_OVERLAY_SCOPE"] = self._drama3_mlx.overlay_scope
             if self._drama3_mlx.history_codes:
                 environment["DRAMA3_MLX_HISTORY_CODES"] = self._drama3_mlx.history_codes
+        if self._drama3_sgl is not None:
+            environment[DRAMA3_BACKEND_VARIABLE] = "sglang"
+            environment[DRAMA3_SGL_ENV_VARIABLE] = str(self._drama3_sgl.env_prefix)
+            environment[DRAMA3_SGL_MODEL_VARIABLE] = str(self._drama3_sgl.model_dir)
+            environment[DRAMA3_SGL_CODEC_VARIABLE] = str(self._drama3_sgl.codec_dir)
+            environment[DRAMA3_SGL_WIDTH_VARIABLE] = str(self._drama3_sgl.width)
+            environment[DRAMA3_SGL_PORT_VARIABLE] = str(find_free_port())
+            log_path = Path(self.log_path)
+            environment[DRAMA3_SERVER_LOG_VARIABLE] = str(
+                log_path.with_name(f"{log_path.stem}-sglang{log_path.suffix or '.log'}")
+            )
         return environment
 
     def stdio(self, log_handle: Any) -> dict[str, Any]:
