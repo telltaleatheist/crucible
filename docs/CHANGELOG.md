@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 keeps the batch full across chapters (Owen, 2026-12-10).** In an anchor+previous job, a chapter's lanes now start the moment its own anchor is accepted, instead of after every chapter's anchor. Any free worker takes the next ready lane from any chapter. The lane plan is unchanged, so every chunk is prompted exactly as before; only the order of the work moves.
+
 - **Drama 3 on the PC renders about 10% faster: sglang-omni's async decode is on (CRU-56).** The next decode step launches before the host has collected the last one, so the per-step scheduler work is hidden behind the GPU. The model, sampling and frame graph are unchanged.
   - Measured on owens-pc with the 2700 int8 voice and the 12-chunk Mutineers' Moon ch. 8 bank at width 4: a decode step at 4 rows went from 13.3 to 11.8 ms (one row: 11.2 to 9.2 ms), and the job from 7.15x to 7.90x realtime. Every chunk rendered, none hit the frame cap, and the pace stayed at 14.8-17.6 chars/s (14.1-18.1 before).
   - Width 6 (no history) ran at 9.38x, but it fills the card (24,012 of 24,564 MiB) and anchor+previous prompts don't fit six at once in the KV pool, so the width stays 4.
