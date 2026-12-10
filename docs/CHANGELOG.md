@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **A GPU tracker on every machine: any program can mark the GPU as in use and say who it is (CRU-67).** Owen: "its just a method of keeping track of who's using what and when". A mark blocks nothing.
+  - **Marking:** `POST /v1/gpu/marks` takes `{who, why?, pid?, pid_space?, until?}`. `PUT` refreshes a mark, and `DELETE` releases any mark, whoever set it.
+  - **Seeing it:** `GET /v1/gpu` shows the marks next to Crucible's own use (resident, claim, update hold, running jobs) and a `free` flag. The same picture is mirrored to `~/.crucible/gpu.json`, and the desktop app shows "Marked in use".
+  - **Liveness:** every `[gpu] check_s` (default 30) the server releases marks whose process has exited. On a PC, Windows pids are checked by the Windows host, with no console.
+  - **Waiting:** `POST /v1/gpu/waiters` joins a line. The `/v1/gpu/events` websocket pushes `gpu_free` to the head of the line, and mark events to everyone.
+  - **CLI:** `crucible gpu`, `crucible gpu mark|release|wait`.
+
 - **A resident zero-shot Drama 3 voice is no longer unloaded because a job asked for a different width or context floor (CRU-68).** Those now run inside the resident engine. Asking for another engine is refused as `voice_options_differ` instead, since a zero-shot voice can only come back through `load-voice` with its clip. The `voice_kind_unsupported` refusal now says how to keep the voice across jobs: open a queue session and run load-voice inside it. Without a session, the end of a job still takes the voice off the card, as it does for every model.
 
 - **A Drama 3 fine-tune on MLX now runs with its overlay's backbone at 8 bits and its tower at bf16 by default (CRU-67).** Owen chose this by ear: "D sounded fine to me. we can keep D for speed". 4 bits sounded rough, and bf16 sounded best.
