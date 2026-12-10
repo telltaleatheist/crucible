@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.53 — 2026-12-10
+
 - **On the PC, a Drama 3 chapter's history goes back as the codes its takes were generated from (CRU-56).** The server no longer re-encodes those takes on the CPU, which cost about 35 s a chunk on owens-pc and made anchor+previous render at 1.7x realtime against 7.2x without history.
   - A new env patch, `sglang-omni-drama3-codes-out`, writes each request's codes for narrator to read. The narrator applies it at load.
   - `history_codes` (`generated`, the default, or `reencode`) now works on sglang as it does on MLX.
