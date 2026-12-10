@@ -507,7 +507,7 @@ class Drama3Engine(HiggsV3Engine):
                         yield index, None, None, None
                     return
                 indices = indices[1:]
-            if self._sends_on_codes():
+            if self._sends_on_codes(tracker):
                 yield from self._lane_on_codes(chapter, lane, indices, texts, history, parent,
                                                in_flight, sampling_by_index, take_by_index,
                                                tracker)
@@ -584,15 +584,18 @@ class Drama3Engine(HiggsV3Engine):
         # order, one chunk at a time; their chunks meet as rows of one running batch.
         yield from self._side_by_side(jobs, run_outputs, workers)
 
-    def _sends_on_codes(self) -> bool:
+    def _sends_on_codes(self, tracker=None) -> bool:
         """Owen, 2026-12-10: a lane's next chunk goes out the moment the previous take's codes
         exist, not after its audio. Only where nothing can replace that take afterwards: one
-        take per chunk (pace_guard log, no retake ladder), history from the generated codes,
-        and a backend that reports them early (sglang with the drama3-codes-key patch)."""
+        take per chunk, history from the generated codes, and a backend that reports them
+        early (sglang with the drama3-codes-key patch). One take per chunk is the voice's
+        pace_guard log, or a batch sent with `retake: false` (no tracker: nothing judges
+        and nothing retakes; BookForge sends it)."""
         server = getattr(self, 'server', None)
         return (getattr(server, 'SUPPORTS_EARLY_CODES', False)
                 and getattr(server, 'history_codes', None) == 'generated'
-                and getattr(self.config, 'pace_guard', 'retake') == 'log')
+                and (tracker is None
+                     or getattr(self.config, 'pace_guard', 'retake') == 'log'))
 
     def _lane_on_codes(self, chapter, lane, indices, texts, history, parent, in_flight,
                        sampling_by_index, take_by_index, tracker):

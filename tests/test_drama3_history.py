@@ -540,3 +540,20 @@ def test_a_lane_sends_its_next_chunk_on_the_previous_takes_codes(worker, tmp_pat
     import os
     for path in Server.noted:                      # every take's audio is written
         assert os.path.isfile(path)
+
+
+
+def test_retake_false_sends_on_codes_without_pace_guard_log(worker, tmp_path) -> None:
+    """A batch sent with retake: false has no tracker, so nothing can retake a take, and the
+    lane sends on the codes even on a voice whose pace_guard is the retake ladder."""
+    engine, _, _, _ = worker
+    from types import SimpleNamespace
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config = SimpleNamespace(pace_guard="retake")
+    built.server = SimpleNamespace(SUPPORTS_EARLY_CODES=True, history_codes="generated")
+    assert built._sends_on_codes(None) is True
+    assert built._sends_on_codes(object()) is False          # a tracker can retake
+    built.config.pace_guard = "log"
+    assert built._sends_on_codes(object()) is True
+    built.server.history_codes = "reencode"
+    assert built._sends_on_codes(None) is False
