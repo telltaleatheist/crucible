@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A resident zero-shot Drama 3 voice is no longer unloaded because a job asked for a different width or context floor (CRU-68).** Those now run inside the resident engine. Asking for another engine is refused as `voice_options_differ` instead, since a zero-shot voice can only come back through `load-voice` with its clip. The `voice_kind_unsupported` refusal now says how to keep the voice across jobs: open a queue session and run load-voice inside it. Without a session, the end of a job still takes the voice off the card, as it does for every model.
+
 - **A Drama 3 fine-tune can run its MLX overlay at 8 or 4 bits instead of bf16 (CRU-67).** `[tts.drama3] overlay_bits` sets it, and a job can override it with `params.overlay_bits`. Unset keeps bf16, what the fine-tune was trained to. On owens-mac-studio at width 8, the bf16 overlay made one decode step 68 ms against 42 ms for the 4-bit base. Re-quantized to 8 bits, a 48-chunk anchor+previous job ran at 2.87x realtime. 4 bits was no faster.
 
 - **Drama 3 anchor+previous history renders faster: the chapter's anchor is reused, and a chapter fills the batch in lanes (CRU-65, CRU-66).**

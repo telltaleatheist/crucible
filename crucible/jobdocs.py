@@ -277,7 +277,10 @@ JOB_DOCS: dict[str, JobDoc] = {
             "`width_over_serving` on cuda-linux; left out, the engine runs at the width "
             "it was started with.",
             "A `zeroshot` voice must be loaded with `load-voice` first "
-            "(`voice_kind_unsupported`).",
+            "(`voice_kind_unsupported`); to keep it for several jobs, load it inside a "
+            "queue session. A resident zeroshot voice is never reloaded for a job's "
+            "Drama 3 options; another `engine` than it runs on is refused "
+            "`voice_options_differ`.",
             "Needs ffmpeg on the server (`ffmpeg_missing`).",
             UNHELD_AFTER_THE_JOB,
             INSTALLS_ON_SUBMIT,

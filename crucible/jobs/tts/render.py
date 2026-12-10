@@ -399,7 +399,10 @@ def _require_renderable(
             "render job loads its own voice, and a zero-shot load needs the "
             "reference clip only `load-voice` carries (`params.reference`): "
             "rendering without it would be a whole book in the base model's "
-            "voice, reported as success. Load it first, then render",
+            "voice, reported as success. Load it first, then render. The end of "
+            "a job takes it off the card unless something holds it: to render "
+            "several jobs on one load, open a queue session "
+            "(POST /v1/queue/sessions) and load-voice inside it",
             {"voice": voice_id, "kind": manifest.kind, "resident": False},
         )
 
@@ -878,6 +881,23 @@ class TtsJobType:
             resident = self._residency.resident_voice
             levers = (resident.levers or {}) if resident is not None else {}
             differs = {k: (levers.get(k), v) for k, v in launch.items() if levers.get(k) != v}
+            if differs and manifest.kind == "zeroshot":
+                # CRU-68: a zero-shot voice can't come back without load-voice's clip, so it
+                # is never unloaded for a job's options: a width or context floor runs inside
+                # the resident engine; another engine is refused by name.
+                if "serving_env" in differs:
+                    raise JobError(
+                        "voice_options_differ",
+                        f"{manifest.id!r} is resident on serving_env "
+                        f"{differs['serving_env'][0]!r} and this job asks for "
+                        f"{differs['serving_env'][1]!r}. A zeroshot voice is not reloaded "
+                        "for a job (that needs load-voice's reference clip): load it again "
+                        "on the engine you want, or drop the job's engine",
+                    )
+                ctx.warming(f"keeping the resident zeroshot {manifest.id}; this job's "
+                            + ", ".join(f"{k} {b!r}" for k, (_, b) in differs.items())
+                            + " run inside it")
+                differs = {}
             if differs:
                 ctx.warming(f"reloading {manifest.id} for this job's Drama 3 options "
                             + ", ".join(f"{k} {a!r} -> {b!r}" for k, (a, b) in differs.items()))

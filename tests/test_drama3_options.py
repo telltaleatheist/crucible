@@ -81,3 +81,64 @@ def test_the_overlay_precision_is_a_setting_a_job_overrides() -> None:
     assert resolve(footprint, VOICE, engine="audiocpp").launch()["overlay_bits"] is None
     with pytest.raises(ConfigError, match="overlay_bits"):
         tts_engine_record(DRAMA3, _block(overlay_bits=6, overlay_bits_note="n"))
+
+
+class _Ctx:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def warming(self, line: str) -> None:
+        self.lines.append(line)
+
+    def progress(self, fraction: float, line: str) -> None:
+        self.lines.append(line)
+
+
+class _Residency:
+    def __init__(self, levers: dict) -> None:
+        from types import SimpleNamespace
+        self.resident_voice = SimpleNamespace(levers=levers)
+        self.voice_engine = object()
+        self.unloaded: list[str] = []
+
+    def is_resident(self, kind: str, voice_id: str) -> bool:
+        return not self.unloaded
+
+    def unload(self, voice_id: str) -> None:
+        self.unloaded.append(voice_id)
+
+
+def _job_type(residency):
+    from crucible.jobs.tts.render import TtsJobType
+    job_type = TtsJobType.__new__(TtsJobType)
+    job_type._residency = residency
+    return job_type
+
+
+def test_a_resident_zeroshot_voice_stays_for_a_job_with_other_options() -> None:
+    """CRU-68: a job's width or context floor never unloads a zero-shot voice (no clip to
+    reload it with); it runs inside the resident engine."""
+    from types import SimpleNamespace
+    residency = _Residency({"serving_env": "mlx", "max_num_seqs": 8, "context_length": 8192,
+                            "overlay_bits": None})
+    manifest = SimpleNamespace(id="drama3-zeroshot", kind="zeroshot")
+    ctx = _Ctx()
+    engine = _job_type(residency)._make_resident(
+        ctx, manifest, None, None, None,
+        launch={"serving_env": "mlx", "max_num_seqs": 4, "context_length": 4096,
+                "overlay_bits": None})
+    assert engine is residency.voice_engine and residency.unloaded == []
+    assert any("keeping the resident zeroshot" in line for line in ctx.lines)
+
+
+def test_a_resident_zeroshot_voice_on_another_engine_is_refused_not_unloaded() -> None:
+    from types import SimpleNamespace
+
+    from crucible.errors import JobError
+    residency = _Residency({"serving_env": "mlx", "max_num_seqs": 8})
+    manifest = SimpleNamespace(id="drama3-zeroshot", kind="zeroshot")
+    with pytest.raises(JobError) as caught:
+        _job_type(residency)._make_resident(
+            _Ctx(), manifest, None, None, None,
+            launch={"serving_env": None, "max_num_seqs": 8})
+    assert caught.value.code == "voice_options_differ" and residency.unloaded == []
