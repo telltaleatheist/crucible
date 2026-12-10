@@ -17,6 +17,12 @@
 #   DRAMA3_SGL_CONTEXT   context_length in rows (default 8192)
 #   DRAMA3_SGL_FRACTION  the engine's gpu_memory_fraction (default 0.885)
 #
+# Async decode (sglang's lookahead) launches the next decode step before the host has
+# collected the last one, hiding the per-step scheduler work (CRU-56, owens-pc 2026-12-10,
+# 2700 int8, 12 chunks, width 4): 13.3 -> 11.8 ms per decode step at 4 rows, 7.15x -> 7.90x
+# realtime on the job, the same pace band and no capped chunk. The frame graph itself is
+# unchanged (backbone, semantic+RAS sample, tower and head samples are one captured graph).
+#
 # History takes ride the request's references (the drama3-history patch), so the reference
 # limit (upstream 60 s) is raised to 180 s: a chunk's frame cap allows ~86 s of audio for 500
 # characters, and a take that long was refused 400 on owens-pc (CRU-56, 2026-12-10).
@@ -55,4 +61,4 @@ exec "$ENV/bin/sgl-omni" serve --model-path "$MODEL" --host 127.0.0.1 --port "$P
   --tts_engine.factory.max_running_requests "$WIDTH" \
   --tts_engine.factory.context_length "$CONTEXT" \
   --tts_engine.engine.cuda_graph_max_bs "$GRAPH_BS" \
-  --tts_engine.engine.disable_prefill_cuda_graph true
+  --tts_engine.factory.enable_async_decode true   --tts_engine.engine.disable_prefill_cuda_graph true
