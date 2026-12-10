@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.46 — 2026-12-10
+
 - **Drama 3 on MLX now feeds a chunk's history (the chapter anchor and the previous take) as the codes those takes were generated from, instead of re-encoding their audio (CRU-67).** Owen compared the two by ear: "F sounds fine to me". The prompt keeps audio.cpp's turn layout.
   - The job skips about 33 s of re-encoding, and its prefill drops from about 100 s to 66 s.
   - Speed, on owens-mac-studio, width 8, D overlay, 48-chunk anchor+previous job: 3.17x realtime before, 3.53x now.
