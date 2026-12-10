@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.50 — 2026-12-10
+
 - **Drama 3 on the PC keeps history takes up to 180 s long (CRU-56).** sglang-omni refuses references over 60 s, and the history takes ride the references. A 73 s anchor take made every later chunk of the chapter fail with `400 reference audio lasts 73.0 s` on owens-pc.
 
 ## 3.11.49 — 2026-12-10
