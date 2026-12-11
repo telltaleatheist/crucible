@@ -45,6 +45,12 @@ from .history import (
 )
 
 ENGINE_ID = 'drama3'
+
+
+def _brackets_to_parens(text: str) -> str:
+    """Square brackets to parentheses (Drama 3 takes `[...]` as a direction)."""
+    return text.replace('[', '(').replace(']', ')')
+
 BACKEND_NAME = 'audiocpp'
 #: CRU-60: mlx-audio's fish_drama3 model in this process, several lines per step.
 MLX_BACKEND = 'mlx'
@@ -369,6 +375,16 @@ class Drama3Engine(HiggsV3Engine):
     def _apply_voice_caps(self, voice: str, caps: dict) -> None:
         if caps:
             raise ValueError(f'Drama 3 load for {voice!r} carried caps={sorted(caps)}; it takes none.')
+
+    def _clean_sentence_for_tts(self, sentence: str) -> str:
+        """The shared SML strip, then any square brackets left become parentheses.
+
+        Drama 3 reads `[...]` as a stage direction (Fish's inline tags), so an
+        editorial "[the]" would be acted on or skipped instead of read. Owen,
+        2026-12-10: "we can probably trade out square brackets for parentheses if
+        they ever appear in a book". Narrator's own markers ([break], [heading],
+        [pause:X] ...) are already gone by then; only leftover brackets change."""
+        return _brackets_to_parens(super()._clean_sentence_for_tts(sentence))
 
     def render_audio_measured(self, text: str, seed=None, index: int = 0,
                               sampling=None, take: int = 0):

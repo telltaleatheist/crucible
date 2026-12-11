@@ -20,6 +20,7 @@ notes.
 - **Fixed: Drama 3's send-on-codes failed every lane chunk with HTTP 400 on the PC (3.11.58).** The codes key rode `stage_params`, which sglang-omni's speech service refuses for Drama 3 before the model code sees it. The `drama3-codes-key` patch (v2) now carries the key as a marked reference, which the preprocessor drops. Checked against the 0.2.0 speech layer's own field validation.
 
 - **Drama 3's send-on-codes also runs for a batch sent with `retake: false` (BookForge sends it), not only for a voice with `pace_guard` `log`.** In both cases nothing can retake a take.
+- **Drama 3 reads square brackets as parentheses.** Fish's models take `[...]` as a stage direction, so an editorial "[the]" or "[communism]" was acted on or skipped instead of read. After narrator's own markers are stripped, any square brackets left go to the model as parentheses (Owen, 2026-12-10: "trade out square brackets for parentheses if they ever appear in a book").
 
 ## 3.11.58 — 2026-12-10
 
