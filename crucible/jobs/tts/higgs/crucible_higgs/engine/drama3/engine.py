@@ -37,6 +37,7 @@ from .history import (
     ANCHOR_PREVIOUS,
     LANE_SCOPES,
     plan_book_lanes,
+    plan_gap_lanes,
     MIN_LANE_CHUNKS,
     ChapterHistory,
     chapter_runs,
@@ -236,6 +237,12 @@ def drama3_stop_policy(config: Drama3Config) -> StopPolicy:
     )
 
 
+def _index_runs(rows):
+    """How many contiguous runs of chunk indices `rows` holds (a resume sends gaps)."""
+    ordered = sorted(int(index) for index, _ in rows)
+    return [n for n, index in enumerate(ordered) if n == 0 or index != ordered[n - 1] + 1]
+
+
 class Drama3Engine(HiggsV3Engine):
     """One audiocpp_server, owned, behind the Higgs v3 render surface."""
 
@@ -432,6 +439,8 @@ class Drama3Engine(HiggsV3Engine):
                               if n == 0 or chapters[i] != chapters[order[n - 1]]}
             chapters = {i: None for i in chapters}
             seeds = [{**seed, 'chapter': None} for seed in seeds or ()]
+        elif any(seed.get('before') is not None for seed in seeds or ()):
+            raise ValueError('a resume by gaps (`before` seeds) needs lane_scope book.')
         history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
         history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
         history.paragraph_starts = set(paragraph_starts or ())
@@ -442,7 +451,7 @@ class Drama3Engine(HiggsV3Engine):
             import soundfile as sf
             seconds = sf.info(seed['path']).duration
             history.seed(seed.get('chapter'), seed['text'], seed['path'], seconds,
-                         seed.get('role', 'previous'))
+                         seed.get('role', 'previous'), before=seed.get('before'))
         self._history = history if history.active else None
         if self._history is not None:
             # The book's own chapters (book scope keys history on one run, so counting
@@ -530,6 +539,14 @@ class Drama3Engine(HiggsV3Engine):
 
         workers = int(width or self.BATCH_SIZE or 1)
         runs = chapter_runs(rows, history.chapters)
+        book = getattr(history, 'lane_scope', 'chapter') == 'book'
+        gaps = book and bool(history.before or history.has_anchor(None)
+                             or len(_index_runs(rows)) > 1
+                             or (rows and min(int(i) for i, _ in rows) != 0))
+        if history.mode == ANCHOR_PREVIOUS and gaps:
+            yield from self._gap_lanes(rows, texts, history, run_outputs, workers, parent,
+                                       in_flight, sampling_by_index, take_by_index, tracker)
+            return
         if history.mode == ANCHOR_PREVIOUS and workers > 1:
             # CRU-66: every chapter's anchor first, then each chapter's lanes side by side,
             # each lane in order with the anchor plus its own previous take.
@@ -669,6 +686,39 @@ class Drama3Engine(HiggsV3Engine):
                 yield from settle(pending.pop(0))
         for item in pending:
             yield from settle(item)
+
+    def _gap_lanes(self, rows, texts, history, run_outputs, workers, parent, in_flight,
+                   sampling_by_index, take_by_index, tracker):
+        """A resume by gaps (Owen, 2026-12-10): plan_gap_lanes, each lane that starts a run
+        primed with the seed before it. With an anchor seed the lanes start at once;
+        otherwise the job's first chunk renders first as the anchor (re-rendered while it
+        caps), as in book lanes."""
+        layout = plan_gap_lanes(rows, history.book_chapters, workers,
+                                getattr(history, 'min_lane', MIN_LANE_CHUNKS),
+                                getattr(history, 'paragraph_starts', None),
+                                anchor_seeded=history.has_anchor(None))
+        self.last_lane_layout = layout
+        plan = layout[0]
+        primed = [n for n, lane in enumerate(plan['lanes'], 1) if history.prime(None, n, lane[0])]
+        plan['primed_lanes'] = len(primed)
+        log(f"[DRAMA3] lanes: book (gaps, {len(plan['lanes'])} lane(s), {len(primed)} from a "
+            f"seed, anchor {'seeded' if plan['anchor'] is None else plan['anchor']})"
+            + (f"; {plan['anchor_note']}" if plan.get('anchor_note') else ''), flush=True)
+        jobs = [(None, n, lane) for n, lane in enumerate(plan['lanes'], 1)]
+        if plan['anchor'] is None:
+            yield from self._side_by_side(jobs, run_outputs, workers)
+            return
+        def run_anchor(chapter, lane, indices):
+            yield from self._anchor_outputs(plan, texts, history, parent, in_flight,
+                                            sampling_by_index, take_by_index, tracker)
+
+        def unlocked(chapter):
+            if plan.get('anchor_failed'):
+                return [], [index for lane in plan['lanes'] for index in lane]
+            return jobs, []
+
+        yield from self._as_ready([(None, None, [plan['anchor']])], run_anchor, run_outputs,
+                                  unlocked, workers)
 
     #: A chapter's anchor that hits the frame cap is rendered again, up to this many tries
     #: in all; if every try caps, the chapter fails (Owen, 2026-12-10: "Re-render it").

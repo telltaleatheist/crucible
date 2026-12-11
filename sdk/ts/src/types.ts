@@ -2123,6 +2123,9 @@ export interface RenderOptions {
     readonly text: string;
     readonly input: string;
     readonly role?: 'previous' | 'anchor';
+    /** A resume by gaps (book lanes): the job chunk this take immediately precedes. An anchor
+     * seed carries none (it is book-wide, and no anchor chunk renders). */
+    readonly before?: number;
   }>;
   /** The job's input files, by name (for `previous`). */
   readonly inputs?: Readonly<Record<string, JobInput>>;

@@ -7,6 +7,14 @@ notes.
 
 ## Unreleased
 
+- **A Drama 3 book can resume by gaps (Owen, 2026-12-10).** Send only the missing chunks, with one `previous` seed `{role: anchor}` for the book-wide anchor and, per gap, `{role: previous, before: <gap start>}`.
+  - Each gap starts a lane from its own seed, and no anchor chunk is rendered.
+  - A long gap splits into more lanes to fill the width. A split lane's first chunk gets the anchor alone, and no lane crosses from one gap into another.
+  - Refusals: `history_seed_not_in_job`, `history_seed_not_a_gap_start`, `history_seed_input_missing`.
+  - Without an anchor seed, the job's first chunk is the anchor, and `done.lanes[].anchor_note` says so.
+  - `done.lanes` shows mode `gaps`, `anchor_seeded`, `primed_lanes` and each seam's `gap_start`.
+  - The engine's history and lanes log lines now count the book's own chapters (they said "1 chapter(s)" in book scope).
+
 - **Drama 3 on the Mac (MLX) sends a lane's next chunk on the previous take's codes, as the PC does.** A row's codes go to the lane the moment it retires, before the codec decodes them. Later chunks are prompted with those codes, so the output is unchanged. It runs under the same conditions: one take per chunk (`retake: false`, or `pace_guard` `log`), history from the generated codes, and never for an anchor.
 
 - **Fixed: Drama 3's send-on-codes failed every lane chunk with HTTP 400 on the PC (3.11.58).** The codes key rode `stage_params`, which sglang-omni's speech service refuses for Drama 3 before the model code sees it. The `drama3-codes-key` patch (v2) now carries the key as a marked reference, which the preprocessor drops. Checked against the 0.2.0 speech layer's own field validation.

@@ -1232,3 +1232,41 @@ def test_nothing_in_this_module_touched_a_real_engine_module() -> None:
     assert engines_module.build_voice_engine.__module__ == (
         "tests.fake_narrator_engine"
     )
+
+
+def test_gap_seeds_are_checked_against_the_job_by_name() -> None:
+    """A resume by gaps (Owen, 2026-12-10): `before` must name a job chunk that starts a run."""
+    from crucible.errors import ApiError
+    from crucible.jobs.tts.render import TtsParams, _require_gap_seeds
+
+    def params(*seeds):
+        return TtsParams.model_validate({
+            "language": "en", "take": 0, "history": "anchor+previous",
+            "chunks": [{"index": i, "text": f"c{i}"} for i in (51, 52, 70)],
+            "previous": list(seeds)})
+
+    ok = params({"role": "anchor", "text": "a", "input": "a"},
+                {"role": "previous", "before": 51, "text": "p", "input": "p"},
+                {"role": "previous", "before": 70, "text": "q", "input": "q"})
+    _require_gap_seeds(ok)
+    for seed, code in (({"role": "previous", "before": 60, "text": "p", "input": "p"},
+                        "history_seed_not_in_job"),
+                       ({"role": "previous", "before": 52, "text": "p", "input": "p"},
+                        "history_seed_not_a_gap_start"),
+                       ({"role": "anchor", "before": 51, "text": "p", "input": "p"},
+                        "history_malformed")):
+        with pytest.raises(ApiError) as caught:
+            _require_gap_seeds(params(seed))
+        assert caught.value.code == code
+
+
+def test_a_seed_whose_input_is_missing_is_refused_by_name(tmp_path) -> None:
+    from crucible.errors import JobError
+    from crucible.jobs.tts.render import TtsParams, _history_seeds
+    params = TtsParams.model_validate({
+        "language": "en", "take": 0, "history": "anchor+previous",
+        "chunks": [{"index": 51, "text": "c"}],
+        "previous": [{"role": "previous", "before": 51, "text": "p", "input": "seed-51"}]})
+    with pytest.raises(JobError) as caught:
+        _history_seeds("ffmpeg", params, {}, tmp_path)
+    assert caught.value.code == "history_seed_input_missing"

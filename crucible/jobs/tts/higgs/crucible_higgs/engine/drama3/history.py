@@ -59,6 +59,8 @@ class ChapterHistory:
         self._anchor: Dict[object, _Take] = {}
         #: (chapter, lane) -> that run's last accepted take.
         self._previous: Dict[object, _Take] = {}
+        #: A resume by gaps: chunk index -> the take that immediately precedes it.
+        self.before: Dict[int, _Take] = {}
 
     @property
     def active(self) -> bool:
@@ -70,13 +72,20 @@ class ChapterHistory:
     def lane_of(self, index: int):
         return self.lanes.get(int(index))
 
-    def seed(self, chapter, text: str, path: str, seconds: float, role: str = 'previous') -> None:
-        """A take accepted before this render (a resume). `role` anchor or previous."""
+    def seed(self, chapter, text: str, path: str, seconds: float, role: str = 'previous',
+             before=None) -> None:
+        """A take accepted before this render (a resume). `role` anchor or previous;
+        `before` (book lanes, a resume by gaps): the chunk this take immediately precedes."""
         if role not in ROLES:
             raise ValueError(f'a history seed is {list(ROLES)}, not {role!r}.')
         if not os.path.isfile(path):
             raise ValueError(f'history seed for chapter {chapter!r}: no audio at {path}.')
         take = _Take(text, path, seconds)
+        if before is not None:
+            if role != 'previous':
+                raise ValueError('the anchor seed is book-wide and names no `before`.')
+            self.before[int(before)] = take
+            return
         if role == 'anchor':
             self._anchor[chapter] = take
         else:
@@ -107,6 +116,18 @@ class ChapterHistory:
         if anchor is None or anchor is previous:
             return [previous]
         return [anchor, previous]
+
+    def has_anchor(self, chapter=None) -> bool:
+        return chapter in self._anchor
+
+    def prime(self, chapter, lane, index: int) -> bool:
+        """A lane that starts at chunk `index` takes the seed that precedes it (a resume by
+        gaps) as its previous; True when there was one."""
+        take = self.before.get(int(index))
+        if take is None:
+            return False
+        self._previous[(chapter, lane)] = take
+        return True
 
     def accept_codes(self, chapter, index: int, text: str, frames: int,
                      frames_per_second: float, lane=None) -> str:
@@ -232,6 +253,70 @@ def plan_lanes(rows, chapters: Dict[int, object], width: int,
 #: Whole-chapter lanes fall back to splitting by chunks when one lane would carry more than
 #: this many times the average lane's characters (Owen, 2026-12-10).
 CHAPTER_LANE_LIMIT = 1.5
+
+
+def _runs(rows):
+    """`rows` (index order) split where the indices jump: the job's contiguous runs."""
+    runs, current = [], []
+    for row in rows:
+        if current and int(row[0]) != int(current[-1][0]) + 1:
+            runs.append(current)
+            current = []
+        current.append(row)
+    if current:
+        runs.append(current)
+    return runs
+
+
+def plan_gap_lanes(rows, chapters: Dict[int, object], width: int,
+                   min_lane: int = MIN_LANE_CHUNKS, paragraph_starts=None,
+                   anchor_seeded: bool = False):
+    """A resume by gaps (Owen, 2026-12-10): the job's chunks are runs of indices (the gaps
+    a book still needs). Each run starts a lane at its first chunk, with the seed that
+    precedes it; a long run splits into further lanes (balanced by characters, seams moved
+    to a chapter start, else a paragraph start, as book lanes are) until the lanes fill the
+    width, and no lane crosses from one run into another. With an anchor seed no anchor
+    chunk renders; without one the job's first chunk is the anchor (`anchor_note` says so)."""
+    ordered = sorted(rows, key=lambda r: int(r[0]))
+    if not ordered:
+        return []
+    starts = {int(i) for i in (paragraph_starts or ())}
+    heads = {int(index) for n, (index, _) in enumerate(ordered)
+             if n and chapters.get(int(index)) != chapters.get(int(ordered[n - 1][0]))}
+    note = None
+    if anchor_seeded:
+        anchor, rest = None, ordered
+    else:
+        anchor, rest = int(ordered[0][0]), ordered[1:]
+        if int(ordered[0][0]) != 0:
+            note = (f'no anchor seed and the job starts at chunk {ordered[0][0]}, so that '
+                    'chunk is the anchor')
+    runs = _runs(rest)
+    gap_starts = {int(run[0][0]) for run in _runs(ordered)}
+    min_lane = max(1, int(min_lane))
+    counts = [1] * len(runs)
+    caps = [max(1, len(run) // min_lane) for run in runs]
+    chars = [sum(len(t) for _, t in run) for run in runs]
+    spare = max(0, int(width) - len(runs))
+    while spare > 0:
+        open_runs = [n for n in range(len(runs)) if counts[n] < caps[n]]
+        if not open_runs:
+            break
+        best = max(open_runs, key=lambda n: chars[n] / counts[n])
+        counts[best] += 1
+        spare -= 1
+    lanes = []
+    for run, count in zip(runs, counts):
+        lanes += _split(run, count, min_lane, starts, heads)
+    indices = [[int(index) for index, _ in lane] for lane in lanes if lane]
+    plan = {'chapter': None, 'scope': 'book', 'mode': 'gaps', 'anchor': anchor,
+            'anchor_seeded': bool(anchor_seeded), 'lanes': indices,
+            'seams': [{'at': lane[0], 'gap_start': lane[0] in gap_starts,
+                       'chapter_start': lane[0] in heads,
+                       'paragraph_start': lane[0] in starts} for lane in indices[1:]]}
+    if note:
+        plan['anchor_note'] = note
+    return [plan]
 
 
 def plan_book_lanes(rows, chapters: Dict[int, object], width: int,

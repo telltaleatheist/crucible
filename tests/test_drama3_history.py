@@ -557,3 +557,75 @@ def test_retake_false_sends_on_codes_without_pace_guard_log(worker, tmp_path) ->
     assert built._sends_on_codes(object()) is True
     built.server.history_codes = "reencode"
     assert built._sends_on_codes(None) is False
+
+
+def _wav_seed(tmp_path, name: str) -> str:
+    import soundfile as sf
+    path = tmp_path / f"{name}.wav"
+    sf.write(path, np.zeros(4410, dtype=np.float32), 44100)
+    return str(path)
+
+
+def _gap_engine(worker, tmp_path, width: int):
+    engine, _, served, _ = worker
+    gguf = tmp_path / GGUF
+    gguf.write_bytes(b"GGUF")
+    from crucible_higgs.engine.protocol import DefaultVoice
+    config = engine.Drama3Config(voice=DefaultVoice(name="ft"), gguf_path=str(gguf),
+                                 context_tokens=6144)
+    built = engine.Drama3Engine.__new__(engine.Drama3Engine)
+    built.config, built.voice_ref, built.voice = config, config.voice, "ft"
+    built._budget = engine.HiggsV3Budget(config)
+    built.BATCH_SIZE = width
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, **_extra):
+            asked.append((request.text, [t for t, _ in previous_takes or ()]))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    return built, asked
+
+
+def test_a_resume_by_gaps_starts_each_gap_from_its_own_seed(worker, tmp_path) -> None:
+    """Owen, 2026-12-10: BookForge resumes the missing gaps; each gap continues its own
+    history from the take before it, the book-wide anchor is a seed, and no anchor chunk
+    renders."""
+    built, asked = _gap_engine(worker, tmp_path, width=3)
+    rows = [(5, "G5."), (6, "G6."), (7, "G7."), (20, "H20."), (21, "H21.")]
+    seeds = [{"role": "anchor", "text": "A0.", "path": _wav_seed(tmp_path, "a")},
+             {"role": "previous", "before": 5, "text": "P4.", "path": _wav_seed(tmp_path, "p4")},
+             {"role": "previous", "before": 20, "text": "P19.", "path": _wav_seed(tmp_path, "p19")}]
+    built.set_history("anchor+previous", chapters={i: 1 for i, _ in rows}, seeds=seeds,
+                      directory=str(tmp_path / "h"), min_lane=1)
+    out = sorted(index for index, *_ in built.render_many(rows, tracker=None))
+    assert out == [5, 6, 7, 20, 21]
+    seen = dict(asked)
+    assert "A0." not in seen                                   # no anchor chunk rendered
+    assert seen["G5."] == ["A0.", "P4."] and seen["H20."] == ["A0.", "P19."]
+    assert seen["H21."] == ["A0.", "H20."]
+    plan = built.last_lane_layout[0]
+    assert (plan["mode"], plan["anchor"], plan["anchor_seeded"]) == ("gaps", None, True)
+    assert plan["primed_lanes"] == 2
+    lanes = plan["lanes"]
+    assert all(not ({5, 6, 7} & set(lane) and {20, 21} & set(lane)) for lane in lanes)
+    # The third lane splits the longer gap; its first chunk gets the anchor alone.
+    split = [lane for lane in lanes if lane[0] not in (5, 20)]
+    assert split and seen[dict(rows)[split[0][0]]] == ["A0."]
+
+
+def test_without_an_anchor_seed_the_first_chunk_anchors_and_done_says_so(worker, tmp_path) -> None:
+    built, asked = _gap_engine(worker, tmp_path, width=2)
+    rows = [(51, "C51."), (52, "C52."), (53, "C53."), (70, "C70.")]
+    seeds = [{"role": "previous", "before": 70, "text": "P69.", "path": _wav_seed(tmp_path, "p69")}]
+    built.set_history("anchor+previous", chapters={i: 1 for i, _ in rows}, seeds=seeds,
+                      directory=str(tmp_path / "h"), min_lane=1)
+    assert sorted(i for i, *_ in built.render_many(rows, tracker=None)) == [51, 52, 53, 70]
+    seen = dict(asked)
+    plan = built.last_lane_layout[0]
+    assert plan["anchor"] == 51 and "chunk 51" in plan["anchor_note"]
+    assert seen["C51."] == [] and seen["C52."] == ["C51."]
+    assert seen["C70."] == ["C51.", "P69."]

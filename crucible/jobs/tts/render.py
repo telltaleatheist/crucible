@@ -98,6 +98,15 @@ class HistorySeed(BaseModel):
         description="`previous`: the chapter's last accepted take. `anchor`: its first "
         "(anchor+previous only).",
     )
+    before: int | None = Field(
+        default=None,
+        ge=0,
+        description="A resume by gaps (book lanes): the job chunk index this take "
+        "immediately precedes. role `previous` with `before` is that chunk's previous take; "
+        "the chunk must start a run of the job's indices (its index - 1 is not in the job). "
+        "role `anchor` without `before` is the book-wide anchor: no anchor chunk is "
+        "rendered.",
+    )
 
     @field_validator("text")
     @classmethod
@@ -464,7 +473,43 @@ def _require_history(
             f"(history {params.history!r} and no setting turns it on)",
             {"history": history},
         )
+    _require_gap_seeds(params)
     return history
+
+
+def _require_gap_seeds(params: TtsParams) -> None:
+    """A resume by gaps (Owen, 2026-12-10): each `before` names a chunk of this job that
+    starts a run of its indices, at most once; an anchor seed carries no `before`."""
+    indices = {chunk.index for chunk in params.chunks}
+    seen: set[int] = set()
+    for at, seed in enumerate(params.previous or ()):
+        if seed.before is None:
+            continue
+        if seed.role == "anchor":
+            raise ApiError(
+                400, "history_malformed",
+                f"previous[{at}] is the anchor and names `before` {seed.before}; the anchor "
+                "is book-wide, so it carries no `before`",
+                {"seed": at, "before": seed.before})
+        if seed.before not in indices:
+            raise ApiError(
+                400, "history_seed_not_in_job",
+                f"previous[{at}] seeds chunk {seed.before}, which is not one of this job's "
+                "chunks",
+                {"seed": at, "before": seed.before})
+        if seed.before - 1 in indices:
+            raise ApiError(
+                400, "history_seed_not_a_gap_start",
+                f"previous[{at}] seeds chunk {seed.before}, and chunk {seed.before - 1} is in "
+                "this job too, so its previous take is rendered here; `before` names the "
+                "first chunk of a run",
+                {"seed": at, "before": seed.before})
+        if seed.before in seen:
+            raise ApiError(
+                400, "history_malformed",
+                f"previous[{at}] seeds chunk {seed.before} a second time",
+                {"seed": at, "before": seed.before})
+        seen.add(seed.before)
 
 
 def _history_seeds(
@@ -477,7 +522,7 @@ def _history_seeds(
         source = inputs.get(seed.input)
         if source is None:
             raise JobError(
-                "history_malformed",
+                "history_seed_input_missing",
                 f"previous[{at}] names input {seed.input!r}, and the job's inputs are "
                 f"{sorted(inputs)}",
             )
@@ -495,7 +540,8 @@ def _history_seeds(
                 + done.stderr.decode("utf-8", "replace").strip(),
             )
         seeds.append({"chapter": seed.chapter, "text": seed.text, "path": str(target),
-                      "role": seed.role})
+                      "role": seed.role,
+                      **({} if seed.before is None else {"before": int(seed.before)})})
     return seeds
 
 

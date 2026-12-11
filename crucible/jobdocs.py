@@ -249,7 +249,16 @@ JOB_DOCS: dict[str, JobDoc] = {
             "never crosses one. Null uses `[tts.drama3] history` (PUT /v1/settings/tts/"
             "drama3), default none; GET /v1/voices lists the `history_modes` a voice takes "
             "and `target_chars`, the length to pack toward. Resume a chapter with "
-            "`previous`: its last accepted take as text plus an input file.",
+            "`previous`: its last accepted take as text plus an input file. Resume a book "
+            "by gaps (lane_scope book) by sending only the missing chunks: `previous` "
+            "holds one `{role: anchor}` seed (the book-wide anchor; no anchor chunk is "
+            "rendered) and, per gap, a `{role: previous, before: <the gap's first index>}` "
+            "seed. Each gap starts a lane from its seed; a long gap splits into further "
+            "lanes (their first chunk gets the anchor alone); no lane crosses gaps. A "
+            "`before` not in the job is refused `history_seed_not_in_job`, one that is not "
+            "a gap's first chunk `history_seed_not_a_gap_start`, and a seed whose input is "
+            "missing `history_seed_input_missing`. Without an anchor seed the job's first "
+            "chunk is the anchor, and `done.lanes[].anchor_note` says so.",
             "Drama 3 render options, each a machine default in `[tts.drama3]` (PUT "
             "/v1/settings/tts/drama3, with a note) that a job may override: `engine` "
             "(`mlx` | `audiocpp`; setting `serving_env`, unset is audiocpp), `width` (the "
