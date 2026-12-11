@@ -338,10 +338,23 @@ class DefaultVoice:
     #: where it can be read, not inherited invisibly from a file inside the
     #: model directory.
     sampling: Optional[dict] = None
+    #: AN ADAPTER VOICE (`loraDir` in the voice document): the BASE weights directory the
+    #: server / process loads (`base_dir`, no generation_config.json asked of it - the voice
+    #: states its sampling) and the LoRA adapter directory applied over it at run time
+    #: (`lora_dir`, crucible_higgs.engine.higgs.lora's format). `checkpoint_dir` is None for
+    #: one: the weights are not the voice, the adapter is. Both or neither.
+    base_dir: Optional[str] = None
+    lora_dir: Optional[str] = None
     kind: str = field(default='default', init=False)
 
     def __post_init__(self):
         _check_max_chars(self)
+        if bool(self.lora_dir) != bool(self.base_dir) or (self.lora_dir and self.checkpoint_dir):
+            raise ValueError(
+                f'DefaultVoice({self.name!r}): an adapter voice names a base_dir AND a lora_dir '
+                'and no checkpoint_dir (the adapter is the voice, not a merged directory); got '
+                f'base_dir={self.base_dir!r} lora_dir={self.lora_dir!r} '
+                f'checkpoint_dir={self.checkpoint_dir!r}.')
 
 
 def _check_max_chars(voice) -> None:

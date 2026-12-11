@@ -89,7 +89,7 @@ from ..protocol import (
     SpeechRequest,
     StopPolicy,
 )
-from . import served_common, sgl_served, truncation, v3_served
+from . import lora, served_common, sgl_served, truncation, v3_served
 from .codec import FrameMeasure
 from .prompt import clean_text
 from .served_common import STACK_SGLANG_OMNI
@@ -200,6 +200,10 @@ class HiggsV3Config:
     #: because only a merge carries the `generation_config.json` the sampling
     #: branches below are about; `model_dir` is what points the server.
     base_dir: Optional[str] = None
+    #: AN ADAPTER VOICE's LoRA directory (`protocol.DefaultVoice.lora_dir`): the server runs on
+    #: `base_dir` and the env patch `sglang-omni-higgs-lora` applies this adapter over it
+    #: (HIGGS_SGL_LORA). SGLang-Omni only; vllm-omni's talker has no LoRA path.
+    lora_dir: Optional[str] = None
     sampling: Optional[dict] = None
     seed: Optional[int] = 1234
     sentences_dir: Optional[str] = None
@@ -268,6 +272,26 @@ class HiggsV3Config:
                 'server runs on one model - refusing to pick.')
         if voice_base and not self.base_dir:
             self.base_dir = voice_base
+        voice_lora = getattr(self.voice, 'lora_dir', None)
+        if voice_lora and self.lora_dir and voice_lora != self.lora_dir:
+            raise ValueError(
+                f"Higgs v3 voice '{self.voice.name}' names adapter {voice_lora} but the "
+                f'config names {self.lora_dir}. One server runs one adapter - refusing to pick.')
+        if voice_lora and not self.lora_dir:
+            self.lora_dir = voice_lora
+        if self.lora_dir:
+            if self.stack != STACK_SGLANG_OMNI:
+                raise ValueError(
+                    f"Higgs v3 voice '{self.voice.name}' is an adapter voice and the serving "
+                    f'stack is {self.stack!r}. Only SGLang-Omni runs one (the env patch '
+                    'sglang-omni-higgs-lora); vllm-omni cannot load a LoRA at runtime - its '
+                    'higgs_audio_v3 talker does not implement SupportsLoRA - so that stack '
+                    'serves merged checkpoints only.')
+            if not self.base_dir or self.checkpoint_dir:
+                raise ValueError(
+                    f"Higgs v3 voice '{self.voice.name}' is an adapter voice: it runs on the "
+                    f'BASE weights (base_dir), not a merged checkpoint; got base_dir='
+                    f'{self.base_dir!r} checkpoint_dir={self.checkpoint_dir!r}.')
         if self.checkpoint_dir and self.base_dir:
             raise ValueError(
                 f"Higgs v3 voice '{self.voice.name}' names a merged checkpoint "
@@ -637,6 +661,7 @@ class HiggsV3Engine:
             self.server = HiggsSglServedBackend(
                 base_url=config.base_url, serve_script=config.serve_script,
                 checkpoint_dir=config.model_dir,
+                lora_dir=config.lora_dir,
                 concurrency=self.BATCH_SIZE,
                 server_log=(os.path.join(config.process_dir,
                                          sgl_served.SERVER_LOG_NAME)
@@ -771,6 +796,7 @@ class HiggsV3Engine:
             name, allowed_controls=HiggsV3Defaults.ALLOWED_CONTROLS,
             max_reference_seconds=HiggsV3Defaults.MAX_REFERENCE_SECONDS,
             placeholder_max_chars=HiggsV3Defaults.MAX_CHARS)
+        lora.check_load_adapter(adapter_dir, name, getattr(resolved, 'lora_dir', None))
         # The served directory's REQUIRED FILES are checked here, at the load
         # message, for the same reason `maxChars` is: the refusal belongs
         # before a 55-297 s server start and before anything holds a GPU.
@@ -815,6 +841,8 @@ class HiggsV3Engine:
         re-issuing an identical load actually wants.
         """
         want = (voice or '').strip()
+        if self.config.lora_dir:
+            return self._swap_adapter_voice(want, adapter_dir)
         if want == self.voice and (adapter_dir or None) == (
                 self.config.checkpoint_dir or None):
             return
@@ -832,6 +860,57 @@ class HiggsV3Engine:
               'whole merged checkpoint the server runs ON. Quit this worker and '
               'start one for that voice (~55 s warm, up to ~300 s cold on '
               'vllm-omni; ~110 s on SGLang-Omni).')
+
+    def _swap_adapter_voice(self, want: str, adapter_dir: str = None):
+        """THE EXCEPTION TO ALL OF THE ABOVE: an engine running an ADAPTER voice swaps to
+        another adapter voice over the same base, in place, between requests (the Drama 3 path,
+        `Drama3Engine.swap_to`). The base stays loaded and the CUDA graphs stay valid: the env
+        patch copies the new adapter into the same device buffers (`crucible_lora.swap`).
+        The same voice is a no-op (None); anything else that is not an adapter voice on this
+        base, or an adapter the buffers cannot take, is refused by name and nothing changes -
+        the caller (Crucible's `try_swap_voice`) then restarts the server the ordinary way.
+
+        The serve worker runs one action at a time, so this runs between requests."""
+        import time as _time
+        if want == self.voice:
+            lora.check_load_adapter(adapter_dir, want, self.config.lora_dir)
+            return None
+        started = _time.perf_counter()
+        try:
+            new = higgs_v3_config_from_worker_kwargs(voice=want, adapter_dir=adapter_dir)
+        except Exception as exc:
+            raise ValueError(f"HiggsV3Engine cannot switch to '{want}': {exc}") from None
+        if not new.lora_dir:
+            raise ValueError(
+                f"HiggsV3Engine cannot switch voice in place: this server runs the adapter "
+                f"voice '{self.voice}', and '{want}' is a merged or clone voice, a different "
+                'set of weights; it needs a NEW server.')
+        if new.model_dir != self.config.model_dir:
+            raise ValueError(
+                f"HiggsV3Engine cannot switch voice in place: '{want}' runs over another base "
+                f'directory ({new.model_dir}; this server runs {self.config.model_dir}).')
+        try:
+            facts = self.server.swap_adapter(new.lora_dir)
+        except lora.SwapRefused as exc:
+            raise ValueError(
+                f"HiggsV3Engine cannot switch voice in place: swap refused for '{want}' "
+                f'(nothing changed): {exc}') from None
+        except lora.SwapFatal as exc:
+            raise v3_served.HiggsV3ServerError(
+                f"swap_fatal: the adapter swap to '{want}' failed after weights were replaced "
+                f'({exc}); this engine must be restarted') from None
+        previous = self.voice
+        self.config = dataclasses.replace(
+            self.config, voice=new.voice, sampling=new.sampling, lora_dir=new.lora_dir,
+            context_tokens=max(int(new.context_tokens), int(self.config.context_tokens)))
+        self.voice_ref = self.config.voice
+        self.voice = want
+        self._budget = HiggsV3Budget(self.config)
+        self._pace = None
+        seconds = _time.perf_counter() - started
+        log(f"[HIGGS3] voice '{previous}' -> '{want}' by adapter swap in {seconds:.2f} s "
+            f"(server {facts.get('seconds', '?')} s)", flush=True)
+        return {**facts, 'from': previous, 'to': want, 'total_seconds': round(seconds, 3)}
 
     def _apply_voice_caps(self, voice: str, caps: dict) -> None:
         """Orpheus's per-voice tuning registry has no v3 counterpart - v3's
@@ -1545,20 +1624,22 @@ def higgs_v3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None
             'extra_params and its default is the server\'s own. Refusing a payload '
             'that would look applied and do nothing.')
     if adapter_dir:
-        # THE SAME REFUSAL `load_voices` MAKES, at the other boundary. The pool's
-        # field is called `adapterDir`, and taking it as a merged checkpoint
-        # would accept an actual LoRA directory here and hand it to
-        # `vllm-omni serve` - which cannot load one (no adapter flags; the
-        # talker does not implement SupportsLoRA) and would come up on garbage
-        # or on the base model. The two are not interchangeable and the field
-        # name cannot tell them apart, so this end refuses too.
-        raise ValueError(
-            f'Higgs v3 load carried adapterDir={adapter_dir!r}. There is no '
-            'runtime LoRA on this stack, so an adapter directory has nothing to '
-            'be loaded into - and it is NOT a merged checkpoint. A fine-tuned '
-            "voice is declared in the NARRATOR_HIGGS_VOICES document as "
-            '{"kind": "checkpoint", "checkpointDir": ...}, and the server is '
-            'started on that directory.')
+        # `adapterDir` is refused here UNLESS the voice is an adapter voice and the field echoes
+        # its own `loraDir` (`lora.check_load_adapter`). The pool's field name cannot tell a
+        # merged checkpoint from a LoRA directory, and taking an adapter directory as a
+        # checkpoint would start a server on garbage or on the base model, so a load that is
+        # not an adapter voice's echo is still refused by name - including when the voice
+        # cannot be read at all, which proves nothing.
+        try:
+            probe = load_voice(
+                (voice or '').strip(),
+                allowed_controls=HiggsV3Defaults.ALLOWED_CONTROLS,
+                max_reference_seconds=HiggsV3Defaults.MAX_REFERENCE_SECONDS,
+                placeholder_max_chars=HiggsV3Defaults.MAX_CHARS)
+        except Exception:
+            probe = None
+        lora.check_load_adapter(adapter_dir, (voice or '').strip(),
+                                getattr(probe, 'lora_dir', None))
     if extra:
         raise ValueError(f'Higgs v3 load carried unknown keys: {sorted(extra)}.')
     if not (voice or '').strip():
@@ -1572,7 +1653,7 @@ def higgs_v3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None
         allowed_controls=HiggsV3Defaults.ALLOWED_CONTROLS,
         max_reference_seconds=HiggsV3Defaults.MAX_REFERENCE_SECONDS,
         placeholder_max_chars=HiggsV3Defaults.MAX_CHARS)
-    strategy = (os.environ.get('NARRATOR_HIGGS3_ADAPTER_STRATEGY') or '').strip()
+    strategy =(os.environ.get('NARRATOR_HIGGS3_ADAPTER_STRATEGY') or '').strip()
     if strategy:
         # Retained as a refusal, not a switch: the only strategy is 'checkpoint'
         # and the retired names say why in their own message.
@@ -1587,6 +1668,7 @@ def higgs_v3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None
         voice=resolved,
         checkpoint_dir=getattr(resolved, 'checkpoint_dir', None),
         base_dir=getattr(resolved, 'base_dir', None),
+        lora_dir=getattr(resolved, 'lora_dir', None),
         # THE WINDOW THE SERVER WAS LAUNCHED WITH, not the class default: this
         # bounds `max_total_tokens`, so a prompt is refused against the context
         # that actually exists rather than against 8192 forever.

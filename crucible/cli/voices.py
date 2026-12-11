@@ -627,8 +627,15 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="convert a Drama 3 training run's lora-NNNNN.pt into a Crucible adapter "
         "directory (adapter.safetensors + adapter.json)",
     )
-    voices_convert.add_argument("lora", help="the training run's lora-NNNNN.pt")
+    voices_convert.add_argument(
+        "lora",
+        help="Drama 3: the training run's lora-NNNNN.pt. Higgs v3: a PEFT adapter directory "
+        "(a ckpt-NNNN with adapter_config.json + adapter_model.safetensors), converted for "
+        "the pinned higgs-default base")
     voices_convert.add_argument("out", help="the adapter directory to write")
+    voices_convert.add_argument(
+        "--voice", default=None,
+        help="Higgs v3 only: the voice name recorded in adapter.json")
     voices_convert.add_argument(
         "--voice-json", default=None,
         help="the export's voice.json (alpha, bases, prompt and sampling travel with the adapter)")
@@ -715,10 +722,19 @@ def cmd_voices_install_fused(args: argparse.Namespace) -> int:
 
 
 def cmd_voices_convert_lora(args: argparse.Namespace) -> int:
-    from .. import drama3lora
+    from .. import drama3lora, higgslora
 
     config, backend = common.here()
     lora = caller_path(args.lora)
+    if lora.is_dir():
+        # A PEFT adapter directory (a training run's ckpt-NNNN) is a Higgs v3 adapter; a
+        # Drama 3 training run's lora-NNNNN.pt is a file.
+        try:
+            higgslora.convert(config, backend.kind, lora, caller_path(args.out),
+                              voice=args.voice, dtype=args.dtype)
+        except (higgslora.AdapterInstallError, jobenv.EnvError) as exc:
+            return _fail(str(exc))
+        return EXIT_OK
     voice_json = caller_path(args.voice_json) if args.voice_json else None
     try:
         drama3lora.convert(
@@ -730,10 +746,20 @@ def cmd_voices_convert_lora(args: argparse.Namespace) -> int:
 
 
 def cmd_voices_install_lora(args: argparse.Namespace) -> int:
-    from .. import drama3lora
+    from .. import drama3lora, higgslora
 
     config, backend = common.here()
     adapter = caller_path(args.adapter)
+    if higgslora.is_higgs_adapter(adapter):
+        try:
+            higgs = higgslora.install(
+                config, backend.kind, adapter, args.id, production=args.production,
+                display=args.display, like=args.like)
+        except (higgslora.AdapterInstallError, VoiceError, jobenv.EnvError) as exc:
+            return _fail(str(exc))
+        print(f"{higgs.voice_id}: {higgs.identity} ({'placed' if higgs.copied else 'cached'} "
+              f"{higgs.directory})")
+        return EXIT_OK
     try:
         done = drama3lora.install(
             config, backend.kind, adapter, args.id, target_chars=args.target_chars,

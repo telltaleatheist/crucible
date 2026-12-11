@@ -1243,10 +1243,13 @@ def _check_backend(
 def _check_adapter(
     where: str, block: dict[str, Any], voice: dict[str, Any], source: "_Source"
 ) -> str | None:
-    """`adapter`: the directory of a Drama 3 LoRA adapter this arm runs over its base.
+    """`adapter`: the directory of a LoRA adapter (Drama 3's or Higgs v3's format) this arm runs
+    over its base.
 
-    The arm is LOCAL: its `path` is the base's directory (the pulled drama3-zeroshot weights;
-    on the PC the plain int4 base, which is what the LoRA was trained against) and its
+    The arm is LOCAL: its `path` is the base's directory (Drama 3: the pulled drama3-zeroshot
+    weights, on the PC the plain int4 base, which is what the LoRA was trained against; Higgs
+    v3: the pulled higgs-default weights, the bosonai/higgs-tts-3-4b revision the merges came
+    from) and its
     `identity` must name base and adapter together (the install writes
     `<base revision>+lora-<sha12>`), because the identity is the voice's fingerprint and the
     base alone is another voice. A pin would fetch a second copy of a 28 GB base under this
@@ -1255,10 +1258,10 @@ def _check_adapter(
     adapter = block.get("adapter")
     if adapter is None:
         return None
-    if voice["narrator_engine"] != DRAMA3:
+    if voice["narrator_engine"] not in (DRAMA3, HIGGS_V3):
         raise VoiceError(
-            f"{where}: names an adapter, and only a {DRAMA3} voice runs as a LoRA adapter "
-            f"(this voice is {voice['narrator_engine']})")
+            f"{where}: names an adapter, and only a {DRAMA3} or {HIGGS_V3} voice runs as a "
+            f"LoRA adapter (this voice is {voice['narrator_engine']})")
     if voice["kind"] != "checkpoint":
         raise VoiceError(
             f"{where}: names an adapter on a {voice['kind']} voice; an adapter IS a "

@@ -792,6 +792,49 @@ SGLANG_OMNI_DRAMA3_LORA_RUNTIME = EnvPatch(
 DRAMA3_LORA_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_LORA, SGLANG_OMNI_DRAMA3_LORA_RUNTIME)
 
+HIGGS_LORA_SCRIPT = "patch_sglang_omni_higgs_lora.py"
+HIGGS_LORA_TAG = (
+    "# PATCH (crucible higgs-lora v1, envs/tts/patches/patch_sglang_omni_higgs_lora.py)"
+)
+#: The server variable naming the adapter directory the patched model applies at load.
+HIGGS_LORA_ENV = "HIGGS_SGL_LORA"
+HIGGS_LORA_RUNTIME_MARKER = 'RUNTIME_VERSION = "crucible higgs-lora runtime v1"'
+SGLANG_OMNI_HIGGS_LORA = EnvPatch(
+    id="sglang-omni-higgs-lora",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/higgs_tts/model.py",
+    marker=HIGGS_LORA_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=HIGGS_LORA_SCRIPT,
+    why=(
+        "a Higgs v3 fine-tune runs only merged on sglang-omni 0.1.4 (an 8.5 GB checkpoint "
+        "the server is started on, so switching voice is a ~110 s restart; vllm-omni's talker "
+        "has no LoRA support either). The patch lets the server load the one base checkpoint "
+        "and apply the adapter named by HIGGS_SGL_LORA instead: forward hooks on the fused "
+        "qkv / o / gate_up / down linears of the Qwen3 backbone with persistent device buffers "
+        "(CUDA-graph capturable), and an in-place hot swap between adapters. Inert while the "
+        "variable is unset"
+    ),
+    versions=("0.1.4",),
+)
+SGLANG_OMNI_HIGGS_LORA_RUNTIME = EnvPatch(
+    id="sglang-omni-higgs-lora-runtime",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/higgs_tts/crucible_lora.py",
+    marker=HIGGS_LORA_RUNTIME_MARKER,
+    absent_marker=None,
+    stale_marker=None,
+    script=HIGGS_LORA_SCRIPT,
+    why="the higgs-lora patch's runtime (crucible_lora.py) at its current version: v1",
+    versions=("0.1.4",),
+    creates=True,
+)
+#: Applied only for a Higgs voice that runs as an adapter, so a merged voice's env is untouched
+#: until somebody opts in (engines/narrator.py `_require_patched`).
+HIGGS_LORA_PATCHES: tuple[EnvPatch, ...] = (
+    SGLANG_OMNI_HIGGS_LORA, SGLANG_OMNI_HIGGS_LORA_RUNTIME)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -1055,6 +1098,13 @@ __all__ = [
     "REGISTRY",
     "REPAIRABLE",
     "DRAMA3_HOST_EMBED_SCRIPT",
+    "HIGGS_LORA_ENV",
+    "HIGGS_LORA_PATCHES",
+    "HIGGS_LORA_RUNTIME_MARKER",
+    "HIGGS_LORA_SCRIPT",
+    "HIGGS_LORA_TAG",
+    "SGLANG_OMNI_HIGGS_LORA",
+    "SGLANG_OMNI_HIGGS_LORA_RUNTIME",
     "DRAMA3_LORA_ENV",
     "DRAMA3_LORA_PATCHES",
     "DRAMA3_LORA_SCRIPT",

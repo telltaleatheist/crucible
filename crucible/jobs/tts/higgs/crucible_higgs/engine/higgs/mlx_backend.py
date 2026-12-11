@@ -105,6 +105,7 @@ NO MLX AT IMPORT. Every mlx / mlx_lm / mlx_audio import is inside a function,
 exactly as `engine/orpheus/mlx_backend.py` does it, so this module imports on a
 machine with no MLX at all (`tests/test_engine_lazy_imports.py`).
 """
+import dataclasses
 import os
 import time as _time
 from dataclasses import dataclass
@@ -115,7 +116,7 @@ import numpy as np
 from ...env import env_number
 from ..log import log
 from ..protocol import EMPTY_SENTENCE_SILENCE_SEC, BackendSpec, ClipsVoice, DefaultVoice, StopPolicy
-from . import served_common, truncation, v3_served
+from . import lora, mlx_lora, served_common, truncation, v3_served
 from .codec import FrameMeasure
 from .prompt import clean_text
 from .stall_guard import RowStall, counted, stall_guard_from_env
@@ -490,6 +491,9 @@ class HiggsV3MlxConfig:
     voice: object
     model_dir: str
     sampling: Optional[dict] = None
+    #: AN ADAPTER VOICE's LoRA directory (`DefaultVoice.lora_dir`): `model_dir` is then the BASE
+    #: weights and `mlx_lora.apply_adapter` wraps the backbone's linears with it after the load.
+    lora_dir: Optional[str] = None
     seed: Optional[int] = 1234
     sentences_dir: Optional[str] = None
     process_dir: Optional[str] = None
@@ -512,6 +516,17 @@ class HiggsV3MlxConfig:
         if not (self.voice.name or '').strip():
             raise ValueError('HiggsV3MlxConfig needs a NAMED voice.')
         self.voice = apply_v3_voice_defaults(self.voice)
+        voice_lora = getattr(self.voice, 'lora_dir', None)
+        if voice_lora and self.lora_dir and voice_lora != self.lora_dir:
+            raise ValueError(
+                f"Higgs v3 voice '{self.voice.name}' names adapter {voice_lora} but the config "
+                f'names {self.lora_dir}. One process runs one adapter - refusing to pick.')
+        if voice_lora and not self.lora_dir:
+            self.lora_dir = voice_lora
+        if self.lora_dir and getattr(self.voice, 'checkpoint_dir', None):
+            raise ValueError(
+                f"Higgs v3 voice '{self.voice.name}' is an adapter voice and also names a merged "
+                'checkpoint; an adapter runs over the BASE weights.')
         if isinstance(self.voice, ClipsVoice):
             v3_served.check_reference_budget(self.voice)
         if not (self.model_dir or '').strip():
@@ -826,6 +841,7 @@ class HiggsV3MlxEngine:
         self.voice = config.voice.name
         self.params = {'samplerate': self.SAMPLE_RATE}
         self._model = None
+        self._lora_state = None
         self._reference_codes = None
         self._reference_texts = None
         self._codec_obj = None
@@ -917,6 +933,11 @@ class HiggsV3MlxEngine:
         started = time.perf_counter()
         model = load_model(target, model_type=MLX_AUDIO_ARCH)
         self._require_mlx_audio_surface(model)
+        if self.config.lora_dir:
+            # AN ADAPTER VOICE: wrap the backbone's linears over the untouched base, at the
+            # rank swaps reserve; refuses (by name, before changing anything) a module the
+            # model does not have. `_lora_state` is what `set_voice` swaps in place.
+            self._lora_state = mlx_lora.apply_adapter(model, self.config.lora_dir, log=_log)
         mx.eval(model.parameters())
         elapsed = time.perf_counter() - started
         _log(f'model loaded in {elapsed:.1f}s '
@@ -1114,12 +1135,8 @@ class HiggsV3MlxEngine:
             raise ValueError(
                 f'Higgs v3 load carried baseDir={base_dir!r}. v3 has no shared-base + '
                 'per-voice-adapter split.')
-        if adapter_dir:
-            raise ValueError(
-                f'Higgs v3 load carried adapterDir={adapter_dir!r}. A fine-tuned Higgs '
-                'voice is a MERGED checkpoint declared in the NARRATOR_HIGGS_VOICES '
-                'document ({"kind": "checkpoint", "checkpointDir": ...}), not an '
-                'adapter directory - and mlx-audio loads whole weights, not adapters.')
+        # `adapterDir` is refused HERE unless the voice is an adapter voice and the field echoes
+        # its own `loraDir` (`lora.check_load_adapter`, below, once the voice is read).
         name = (voice or '').strip()
         if not name:
             raise ValueError(
@@ -1131,6 +1148,7 @@ class HiggsV3MlxEngine:
             name, allowed_controls=HiggsV3Defaults.ALLOWED_CONTROLS,
             max_reference_seconds=HiggsV3Defaults.MAX_REFERENCE_SECONDS,
             placeholder_max_chars=HiggsV3Defaults.MAX_CHARS)
+        lora.check_load_adapter(adapter_dir, name, getattr(resolved, 'lora_dir', None))
         # The named directory's REQUIRED FILES, at the load message - and for
         # a MERGE the generation_config.json is not just the server's
         # sampling, it is THIS process's (see HiggsV3MlxConfig.mlx_sampling).
@@ -1177,10 +1195,13 @@ class HiggsV3MlxEngine:
         server start - but it is still a reload.
         """
         want = (voice or '').strip()
+        if self.config.lora_dir:
+            return self._swap_adapter_voice(want, adapter_dir)
         if adapter_dir:
             raise ValueError(
-                f'HiggsV3MlxEngine.set_voice({want!r}, adapterDir={adapter_dir!r}): '
-                'there is no runtime adapter on this stack.')
+                f'HiggsV3MlxEngine.set_voice({want!r}, adapterDir={adapter_dir!r}): this '
+                'process runs a merged or clone voice, and an adapter directory has nothing '
+                'to be loaded into; load an adapter voice on a fresh worker.')
         if want == self.voice:
             return
         raise ValueError(
@@ -1188,6 +1209,51 @@ class HiggsV3MlxEngine:
             f"'{self.voice}' from {self.config.model_dir}, and a load for '{want}' "
             'needs the weights and/or the encoded reference of a different voice. '
             'Quit this worker and start one for that voice.')
+
+    def _swap_adapter_voice(self, want: str, adapter_dir: str = None):
+        """An adapter voice swaps to another adapter voice over the same base, in place, between
+        requests: each wrapper's A and B arrays are replaced (`mlx_lora.swap_adapter`), the base
+        weights and the model stay. The same voice is a no-op (None); a merged or clone voice,
+        another base, or an adapter the wrappers cannot take is refused by name, nothing
+        changes, and the caller reloads the voice the ordinary way."""
+        import time as _time
+        if want == self.voice:
+            lora.check_load_adapter(adapter_dir, want, self.config.lora_dir)
+            return None
+        started = _time.perf_counter()
+        try:
+            new = higgs_v3_mlx_config_from_worker_kwargs(voice=want, adapter_dir=adapter_dir)
+        except Exception as exc:
+            raise ValueError(f"HiggsV3MlxEngine cannot switch to '{want}': {exc}") from None
+        if not new.lora_dir:
+            raise ValueError(
+                f"HiggsV3MlxEngine cannot switch voice in place: this process runs the adapter "
+                f"voice '{self.voice}', and '{want}' is a merged or clone voice, a different "
+                'set of weights; it needs a fresh worker.')
+        if new.model_dir != self.config.model_dir:
+            raise ValueError(
+                f"HiggsV3MlxEngine cannot switch voice in place: '{want}' runs over another "
+                f'base directory ({new.model_dir}; this process loaded {self.config.model_dir}).')
+        try:
+            facts = mlx_lora.swap_adapter(self._lora_state, new.lora_dir, log=_log)
+        except lora.SwapRefused as exc:
+            raise ValueError(
+                f"HiggsV3MlxEngine cannot switch voice in place: swap refused for '{want}' "
+                f'(nothing changed): {exc}') from None
+        import mlx.core as mx
+        mx.eval(self._model.parameters())
+        previous = self.voice
+        self.config = dataclasses.replace(self.config, voice=new.voice, sampling=new.sampling,
+                                          lora_dir=new.lora_dir)
+        self.voice_ref = self.config.voice
+        self.voice = want
+        self._budget = HiggsV3MlxBudget(self.config)
+        self._sampling = self.config.mlx_sampling()
+        self._pace = None
+        seconds = _time.perf_counter() - started
+        _log(f"voice '{previous}' -> '{want}' by adapter swap in {seconds:.2f} s")
+        return {**facts, 'seconds': round(seconds, 3), 'from': previous, 'to': want,
+                'backend': 'mlx', 'adapter': new.lora_dir}
 
     def _apply_voice_caps(self, voice: str, caps: dict) -> None:
         """The Orpheus tuning caps have no meaning here. An EMPTY payload is the
@@ -2598,4 +2664,5 @@ def higgs_v3_mlx_config_from_worker_kwargs(voice=None, model_dir=None,
                             # what this factory produced before.
                             context_tokens=served_common.context_length(
                                 HiggsV3Defaults.CONTEXT_TOKENS),
-                            sampling=getattr(resolved, 'sampling', None))
+                            sampling=getattr(resolved, 'sampling', None),
+                            lora_dir=getattr(resolved, 'lora_dir', None))

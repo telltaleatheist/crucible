@@ -250,7 +250,7 @@ and `crucible voices export` write them back when present.
   absent.
 - `fingerprint` is `<id>@<identity>` in both cases. `weights_identity` is the
   single reader of "revision, else identity".
-- **`adapter`** (Drama 3 only, `kind = "checkpoint"`, a LOCAL arm): an absolute
+- **`adapter`** (Drama 3 and Higgs v3, `kind = "checkpoint"`, a LOCAL arm; Higgs below): an absolute
   directory holding a LoRA adapter (`adapter.safetensors` + `adapter.json`, the format
   of `crucible_higgs.engine.drama3.lora`). The arm's `path` is then the BASE (the pulled
   drama3-zeroshot weights) and its `identity` names base and adapter together
@@ -275,6 +275,25 @@ and `crucible voices export` write them back when present.
   job itself) or a TTS stream holds the engine, so a swap queues behind them in the line.
   `crucible voices retire-fused` lists the fused builds a verified adapter makes
   redundant and deletes nothing.
+  **Higgs v3 adapters (2026-12-11, `crucible/higgslora.py`).** `adapter` is also valid on a
+  `higgs-v3` `kind = "checkpoint"` arm (MLX and sglang-omni only: vllm-omni's talker has no
+  LoRA support, so an adapter voice on that stack is refused by name). The arm's `path` is the
+  pulled `higgs-default` weights (`bosonai/higgs-tts-3-4b` at the revision the merges came
+  from), the adapter is PEFT's `r 32 / alpha 64` LoRA over the seven Qwen3 backbone
+  projections converted to `crucible-higgs-lora` (`crucible_higgs.engine.higgs.lora`:
+  `body.layers.N.{self_attn|mlp}.X_proj`, 252 modules, 264 MB fp32). `convert-lora <PEFT dir>`
+  and `install-lora <dir> --id X [--like <merged voice>] [--production]` route on what they
+  are given (a directory with `adapter_config.json` is Higgs; a `.pt` is Drama 3). The voices
+  document writes `kind: checkpoint`, `checkpointDir` = the base and `loraDir`; the Higgs
+  reader takes the pair as an adapter voice (`DefaultVoice.base_dir` + `lora_dir`, no
+  generation_config.json asked of the base, the voice's own `sampling` is the sampling). A
+  load message's `adapterDir` is still refused except as the echo of an adapter voice's own
+  `loraDir`; the document key `adapterDir` stays refused. PC: the env patch
+  `sglang-omni-higgs-lora` hooks the fused qkv/o/gate_up/down linears (persistent device
+  buffers, CUDA-graph capturable, an all-hooks-ran check) and swaps in place through a
+  mailbox directory (`HIGGS_SGL_LORA`, `HIGGS_SGL_SWAP_DIR`); Mac: `higgs/mlx_lora.py` wraps
+  the backbone's linears. Swap rules are Drama 3's (`jobs/tts/common.swap_refusal`, rank floor
+  32 for Higgs).
 - `weights_of` makes a voice share its base's download (Owen, 2026-09-24:
   *"lets reduce it to a single copy of everything"*). The base must be served,
   must not itself be an alias, and must pin the same repo and revision.

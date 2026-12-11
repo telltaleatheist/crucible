@@ -7,7 +7,7 @@ from typing import Any
 
 from .backend import CUDA_LINUX, MLX_DARWIN
 from .errors import EngineError
-from .narratorengines import DOCUMENT_READERS, DRAMA3, engine_unavailable
+from .narratorengines import DOCUMENT_READERS, DRAMA3, HIGGS_V3, engine_unavailable
 from .voicereference import ClipEntry, VoiceReference, place
 from .voices import VoiceBackendSpec, VoiceManifest
 from .weights import PINNED
@@ -164,9 +164,12 @@ def voice_entry(
             entry["paceGuard"] = manifest.pace_guard
         if manifest.pause_cap_s is not None:
             entry["pauseCapS"] = manifest.pause_cap_s
-    if manifest.narrator_engine == DRAMA3 and spec.adapter is not None:
+    if manifest.narrator_engine in (DRAMA3, HIGGS_V3) and spec.adapter is not None:
         # An adapter voice: the arm's weights are the BASE and the engine applies this
-        # LoRA over it at run time (MLX and sglang; audio.cpp refuses it by name).
+        # LoRA over it at run time (Drama 3: MLX and sglang, audio.cpp refuses it by name;
+        # Higgs v3: MLX and sglang-omni, vllm-omni refuses it by name). The entry stays
+        # `kind: checkpoint` with `checkpointDir` = the base; the Higgs reader takes the pair
+        # for what it is (config.load_voices).
         entry["loraDir"] = spec.adapter
     if clip is not None:
         entry["clips"] = [clip.to_dict()]

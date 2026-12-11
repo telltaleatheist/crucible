@@ -399,11 +399,19 @@ def load_voices(path: str = None, *, allowed_controls=None,
                 f'{type(entry).__name__}.')
         if 'adapterDir' in entry:
             raise ValueError(
-                f"{path}: voice '{name}' names 'adapterDir'. There is no runtime "
-                'LoRA on this stack - vllm-omni has no adapter flags and its talker '
-                'does not implement SupportsLoRA - so a fine-tuned voice is a MERGED '
-                "checkpoint the server runs on. Use \"kind\": \"checkpoint\" with "
-                '"checkpointDir".')
+                f"{path}: voice '{name}' names 'adapterDir'. That key stays refused: an "
+                'adapter voice names its LoRA directory as "loraDir" (beside '
+                '"kind": "checkpoint" and the BASE weights as "checkpointDir"; the '
+                "engine applies it at run time, crucible_higgs.engine.higgs.lora - "
+                "vllm-omni's talker implements no SupportsLoRA, so no engine feature does "
+                'it), and a merged fine-tune names its checkpoint as "checkpointDir" alone. '
+                'The field name cannot tell the two apart, which is why it is not '
+                'accepted for either.')
+        lora_dir = entry.get('loraDir') or None
+        if lora_dir is not None and (not isinstance(lora_dir, str) or not os.path.isabs(lora_dir)):
+            raise ValueError(
+                f"{path}: voice '{name}' names loraDir {lora_dir!r}, which is not an "
+                'absolute directory.')
         entry_kind = entry.get(
             'kind', 'checkpoint' if entry.get('checkpointDir') else
             ('clips' if 'clips' in entry else None))
@@ -442,6 +450,20 @@ def load_voices(path: str = None, *, allowed_controls=None,
                 "'checkpointDir'. The checkpoint IS the voice - there is nothing to "
                 'serve without it.')
         base_dir = None
+        if lora_dir is not None:
+            # AN ADAPTER VOICE (2026-12-11): `checkpointDir` beside `loraDir` is the BASE the
+            # adapter runs over, not a merged fine-tune, so it is read into `base_dir` (no
+            # generation_config.json is asked of it: the voice's own `sampling` is the
+            # sampling) and the voice carries the adapter directory.
+            if kind != 'checkpoint':
+                raise ValueError(
+                    f"{path}: voice '{name}' names loraDir on a {kind!r} voice; an adapter "
+                    'IS a fine-tune, so its kind is "checkpoint".')
+            for needed in ('adapter.json', 'adapter.safetensors'):
+                if not os.path.isfile(os.path.join(lora_dir, needed)):
+                    raise ValueError(
+                        f"{path}: voice '{name}' names loraDir {lora_dir}, which has no {needed}.")
+            base_dir, checkpoint_dir = checkpoint_dir, None
         if kind == 'clips' and checkpoint_dir:
             # A `clips` VOICE'S DIRECTORY IS THE BASE MODEL, and it is read
             # into a different field for that reason (2026-09-15).
@@ -512,8 +534,13 @@ def load_voices(path: str = None, *, allowed_controls=None,
                 target_chars=target, safe_min_chars=safe_min,
                 safe_max_chars=safe_max, max_chars_per_sec=band[0],
                 min_chars_per_sec=band[1], pace_chars_per_sec=band[2],
-                sampling=sampling)
+                sampling=sampling, base_dir=base_dir if lora_dir else None,
+                lora_dir=lora_dir)
             continue
+        if lora_dir:
+            raise ValueError(
+                f"{path}: voice '{name}' names loraDir and reference clips; an adapter "
+                'voice is text-only, its voice is in the adapter.')
         voices[name] = ClipsVoice(
             clips=tuple(clips),
             name=name,

@@ -714,6 +714,11 @@ def _resident_record(
 #: The rank a swap always has room for: the adapter wrappers and buffers are built at least
 #: this wide (crucible_higgs.engine.drama3.lora.SWAP_RANK_FLOOR).
 SWAP_RANK_FLOOR = 16
+#: The same, per engine: Higgs v3's adapters are rank 32 and its runtime reserves 32
+#: (crucible_higgs.engine.higgs.lora.SWAP_RANK_FLOOR).
+SWAP_RANK_FLOORS = {DRAMA3: SWAP_RANK_FLOOR, HIGGS_V3: 32}
+#: The engines whose adapter voices hot-swap (`swap_refusal`).
+ADAPTER_ENGINES = frozenset(SWAP_RANK_FLOORS)
 
 
 def _adapter_facts(directory: str) -> tuple[int, str | None]:
@@ -742,16 +747,23 @@ def swap_refusal(
         return "no voice is resident"
     if resident.voice_id == manifest.id:
         return "it is already resident"
-    if manifest.narrator_engine != DRAMA3 or resident.narrator_engine != DRAMA3:
-        return "only Drama 3 adapter voices swap"
+    engine = manifest.narrator_engine
+    if engine not in ADAPTER_ENGINES or resident.narrator_engine != engine:
+        return "only adapter voices of one engine (Drama 3, Higgs v3) swap"
     if spec.adapter is None or resident.adapter is None:
-        return "a fused or base voice is a different set of weights"
+        return "a fused or base voice (or a merged checkpoint) is a different set of weights"
     if resident.backend != spec.backend:
         return f"the resident voice runs on {resident.backend}, this one on {spec.backend}"
     if resident.base != str(weights_dir):
         return "the resident voice runs over another base directory"
-    wanted = drama3_launch(residency.home, launch, spec.backend)
     levers = resident.levers or {}
+    if engine == DRAMA3:
+        wanted = drama3_launch(residency.home, launch, spec.backend)
+    else:
+        # A Higgs voice's levers are its serving numbers; the memory estimate is the voice's
+        # own (base + its adapter), so two adapter voices need not agree on it.
+        wanted = {k: v for k, v in started_levers(manifest, spec).items()
+                  if k != "memory_bytes_estimate"}
     differs = sorted(k for k, v in wanted.items() if levers.get(k) != v)
     if differs:
         return f"the engine was started with other options ({', '.join(differs)})"
@@ -762,8 +774,9 @@ def swap_refusal(
         return f"an adapter.json is unreadable ({exc})"
     if have_pin != new_pin:
         return f"it was trained against {new_pin!r}, the resident one against {have_pin!r}"
-    if new_rank > max(have_rank, SWAP_RANK_FLOOR):
-        return f"rank {new_rank} is above the {max(have_rank, SWAP_RANK_FLOOR)} the engine reserved"
+    floor = SWAP_RANK_FLOORS[engine]
+    if new_rank > max(have_rank, floor):
+        return f"rank {new_rank} is above the {max(have_rank, floor)} the engine reserved"
     return None
 
 

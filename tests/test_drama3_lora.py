@@ -264,11 +264,7 @@ def test_an_arm_names_its_base_and_its_adapter_and_round_trips() -> None:
     (arm('adapter = "relative/dir"'), "not an absolute directory"),
     (arm('adapter = ""'), "not an absolute directory"),
     (arm('adapter = "/a"', head='kind = "zeroshot"'), "adapter IS a fine-tune|clips"),
-    (arm('adapter = "/a"').replace('narrator_engine = "drama3"', 'narrator_engine = "higgs-v3"')
-     .replace("temperature = 1.0, top_p = 0.9, top_k = 4097",
-              "temperature = 0.8, top_p = 0.95, top_k = 50")
-     + '\n[voice.serving]\nmax_num_seqs = 4\nmax_num_seqs_note = "measured width"\n',
-     "only a drama3 voice"),
+    # (a higgs-v3 arm may carry an adapter since 2026-12-11: tests/test_higgs_lora.py)
     (arm('adapter = "/a"').replace(
         'path = "/srv/base"\nidentity = "a6f588691a13+lora-0123456789ab"',
         'hf_repo = "akhaliq/drama-3-int4"\nrevision = "' + "a" * 40 + '"'), "pinned block"),

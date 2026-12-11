@@ -475,10 +475,18 @@ class NarratorEngine(SubprocessEngine):
                 "again"
             ) from exc
 
+    def _runs_adapter(self) -> bool:
+        """The voices document names a `loraDir`: this server runs an adapter voice, so the
+        higgs-lora env patch is required before it starts (a merged voice's env is untouched)."""
+        voices = getattr(self._voices, "voices", None)
+        return bool(voices) and any(
+            isinstance(entry, dict) and entry.get("loraDir") for entry in voices.values())
+
     def _require_patched(self, env_dir: Path) -> None:
         try:
             envpatches.ensure_applied(
-                envpatches.STALL_GUARD_PATCHES,
+                (envpatches.STALL_GUARD_PATCHES + envpatches.HIGGS_LORA_PATCHES
+                 if self._runs_adapter() else envpatches.STALL_GUARD_PATCHES),
                 env_dir,
                 self._python,
                 scripts_dir=envpatches.TTS_SCRIPTS_DIR,

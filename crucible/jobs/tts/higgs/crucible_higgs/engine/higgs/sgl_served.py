@@ -121,12 +121,15 @@ import os
 import shlex
 import shutil
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.request
 
 from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice
-from . import served_common, v3_served
+from . import lora, served_common, v3_served
 from .served_common import (
     CHECKPOINT_ENV,
     GuestOwnedServer,
@@ -203,6 +206,14 @@ SERVE_CUDA_GRAPH_MAX_BS_ENV = 'HIGGS_SGL_CUDA_GRAPH_MAX_BS'
 #: number stated once is what stops the two disagreeing.
 SERVE_MAX_NUM_SEQS_ENV = v3_served.SERVE_MAX_NUM_SEQS_ENV
 SERVE_MODEL_DIR_ENV = served_common.SERVE_MODEL_DIR_ENV
+#: AN ADAPTER VOICE (the env patch `sglang-omni-higgs-lora`, envs/tts/patches/crucible_higgs_lora.py):
+#: the adapter directory the server applies over its base at load, the mailbox directory it
+#: watches for hot-swap requests, and (not set here) the rank the buffers reserve.
+LORA_ENV = 'HIGGS_SGL_LORA'
+SWAP_DIR_ENV = 'HIGGS_SGL_SWAP_DIR'
+#: How long a swap may take before the server is declared stuck (a swap is a few hundred MB of
+#: device copies; the Drama 3 patch measures well under a second).
+SWAP_TIMEOUT_SECONDS = 120.0
 
 #: The launch script's own bind defaults, mirrored so a launch with neither
 #: variable set polls the port the script binds. Not a fallback that hides a
@@ -636,6 +647,14 @@ class HiggsSglServedBackend(GuestOwnedServer):
     HEALTH_PATH = HEALTH_PATH
     LOG_TAG = '[HIGGSSGL]'
     SERVER_LOG_ENV = SERVER_LOG_ENV
+    # Class-level defaults so a backend built without `__init__` (a test, an adoption) is a
+    # merged-voice backend: no adapter, nothing swapping, no request open.
+    lora_dir = None
+    swap_dir = None
+    _swap_lock = threading.Lock()
+    _open_requests = 0
+    _swapping = False
+    _swap_serial = 0
     READY_FAILURE_HINT = (
         'The usual causes are flashinfer\'s JIT (the env needs CUDA_HOME pointed '
         'at nvidia/cu13 with lib64 -> lib and libcudart.so -> libcudart.so.13, '
@@ -644,7 +663,8 @@ class HiggsSglServedBackend(GuestOwnedServer):
 
     def __init__(self, base_url: str = None, serve_script: str = None,
                  wsl_distro: str = None, checkpoint_dir: str = None,
-                 server_log: str = None, concurrency: int = None):
+                 server_log: str = None, concurrency: int = None,
+                 lora_dir: str = None):
         # THE LAUNCHER, IN THREE MODES, decided here and nowhere else - the
         # vllm-omni arm's comment, and now its behaviour:
         #
@@ -693,6 +713,24 @@ class HiggsSglServedBackend(GuestOwnedServer):
             notes=('higgs-audio-v3-tts-4b; no site-packages patches (the '
                    'sentinel filter is vllm-omni\'s); 4096-token context'))
         self.checkpoint_dir = (checkpoint_dir or '').strip() or None
+        # AN ADAPTER VOICE: the server runs on the base `checkpoint_dir` and applies this LoRA
+        # (HIGGS_SGL_LORA). Only a server this process launches can be given one - an attached
+        # server was started by somebody else with whatever environment they chose.
+        self.lora_dir = (lora_dir or '').strip() or None
+        if self.lora_dir and self.launcher_source == LAUNCHER_ATTACH:
+            raise ValueError(
+                'Higgs SGLang: an adapter voice cannot be served by an ATTACHED server '
+                f'({BASE_URL_ENV}); the adapter is applied by the server\'s own environment '
+                f'({LORA_ENV}) at its start, which only a server this process launches carries.')
+        if self.lora_dir and not self.checkpoint_dir:
+            raise ValueError('Higgs SGLang: an adapter voice needs the base weights directory.')
+        #: The mailbox the env patch's swap watcher reads (guest-visible: on the Windows arm
+        #: it is a /mnt/c path), one per process.
+        self.swap_dir = os.path.join(tempfile.gettempdir(), f'higgs-lora-swap-{os.getpid()}')
+        self._swap_serial = 0
+        self._swap_lock = threading.Lock()
+        self._open_requests = 0
+        self._swapping = False
         self._proc = None
         self._guest_pid = None
 
@@ -772,6 +810,15 @@ class HiggsSglServedBackend(GuestOwnedServer):
             model = ''
         else:
             model = f'unset {SERVE_MODEL_DIR_ENV}; '
+        if self.lora_dir:
+            # STATED, never inherited: the adapter and the swap mailbox, in the guest's own
+            # spelling. The patched model reads them once, at load.
+            exports.append(f'{LORA_ENV}={shlex.quote(_guest_form(self.lora_dir))}')
+            exports.append(f'{SWAP_DIR_ENV}={shlex.quote(_guest_form(self.swap_dir))}')
+        else:
+            # Unset, for the same reason HIGGS_MODEL_DIR is: a caller's environment carrying
+            # an adapter would start a merged or base voice with a LoRA on it.
+            model += f'unset {LORA_ENV} {SWAP_DIR_ENV}; '
         return f'{model}export {" ".join(exports)}; '
 
     def _wrapper(self) -> str:
@@ -957,6 +1004,74 @@ class HiggsSglServedBackend(GuestOwnedServer):
                if source == 'asserted-base'
                else f'(the server carries no {SERVE_MODEL_DIR_ENV})'), flush=True)
 
+    # -- hot swap ------------------------------------------------------------
+
+    @property
+    def swappable(self) -> bool:
+        return bool(self.lora_dir) and self._proc is not None and self._proc.poll() is None
+
+    def swap_adapter(self, adapter_dir: str, timeout: float = SWAP_TIMEOUT_SECONDS) -> dict:
+        """Replace the adapter the server runs with `adapter_dir`, in place, between requests:
+        the env patch's runtime (`crucible_lora.swap`) copies the new LoRA into the same device
+        buffers the CUDA graphs read.
+
+        Raises `lora.SwapRefused` (nothing changed: the server keeps the old adapter; rank above
+        what it reserved, another base, other modules) or `lora.SwapFatal` (weights may be half
+        replaced: the caller must stop this server), and `HiggsServerError` while a request is
+        open. Nothing is sent to the server while it swaps."""
+        if not adapter_dir or not os.path.isfile(os.path.join(adapter_dir, lora.META_FILE)):
+            raise lora.SwapRefused(f'no LoRA adapter (adapter.json) in {adapter_dir!r}.')
+        if not self.swappable:
+            raise lora.SwapRefused('the server is not running an adapter voice')
+        with self._swap_lock:
+            if self._open_requests:
+                raise HiggsServerError(
+                    'a Higgs adapter is only swapped between requests, and '
+                    f'{self._open_requests} are open')
+            self._swap_serial += 1
+            serial = f'{os.getpid()}-{self._swap_serial}'
+            self._swapping = True
+        try:
+            os.makedirs(self.swap_dir, exist_ok=True)
+            request = os.path.join(self.swap_dir, f'request-{serial}.json')
+            result = os.path.join(self.swap_dir, f'result-{serial}.json')
+            with open(request + '.partial', 'w', encoding='utf-8') as handle:
+                json.dump({'adapter': _guest_form(adapter_dir)}, handle)
+            os.replace(request + '.partial', request)
+            deadline = time.time() + float(timeout)
+            while time.time() < deadline:
+                if os.path.isfile(result):
+                    break
+                if self._proc is not None and self._proc.poll() is not None:
+                    raise lora.SwapFatal(f'sgl-omni exited {self._proc.returncode} during the swap')
+                time.sleep(0.05)
+            else:
+                raise lora.SwapFatal(
+                    f'the server did not answer a swap within {timeout:.0f}s (is the higgs-lora '
+                    'env patch applied?)')
+            with open(result, 'r', encoding='utf-8') as handle:
+                answer = json.load(handle)
+            os.remove(result)
+        finally:
+            with self._swap_lock:
+                self._swapping = False
+        if not answer.get('ok'):
+            if answer.get('fatal'):
+                raise lora.SwapFatal(str(answer.get('error')))
+            raise lora.SwapRefused(str(answer.get('error')))
+        self.lora_dir = adapter_dir
+        return {**answer, 'backend': 'sglang'}
+
+    def _enter_request(self) -> None:
+        with self._swap_lock:
+            if self._swapping:
+                raise HiggsServerError('the server is swapping its adapter; retry in a moment')
+            self._open_requests += 1
+
+    def _leave_request(self) -> None:
+        with self._swap_lock:
+            self._open_requests -= 1
+
     # -- use -----------------------------------------------------------------
 
     def speak(self, request):
@@ -997,6 +1112,7 @@ class HiggsSglServedBackend(GuestOwnedServer):
         req = urllib.request.Request(
             self.base_url + SPEECH_PATH, data=payload,
             headers={'Content-Type': 'application/json'}, method='POST')
+        self._enter_request()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 data = response.read()
@@ -1025,6 +1141,8 @@ class HiggsSglServedBackend(GuestOwnedServer):
                 f'Higgs SGLang-Omni server at {self.base_url} is unreachable: '
                 f'{exc.reason}. Is it started (serve_higgs_sgl.sh; ~110 s to '
                 'health) and is the sglomni env intact?') from exc
+        finally:
+            self._leave_request()
 
 
 def launch_base_url() -> str:

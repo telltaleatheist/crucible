@@ -523,7 +523,9 @@ class CheckpointVoiceTest(V3TestCase):
         message = str(caught.exception)
         self.assertIn('adapterDir', message)
         self.assertIn('checkpointDir', message)
-        self.assertIn('no runtime LoRA', message)
+        # Lifted only for an adapter voice's own loraDir (tests/test_higgs_lora.py); a merged
+        # or unreadable voice still gets the refusal.
+        self.assertIn('not an adapter voice', message)
 
     def test_a_checkpoint_voice_carries_its_directory_into_the_config(self):
         from crucible_higgs.engine.protocol import DefaultVoice
