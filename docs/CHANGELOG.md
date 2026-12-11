@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.72 — 2026-12-10
+
 - **Drama 3 adapters on the PC capture their CUDA graphs.** The LoRA runtime put the backbone's factors on the device of the backbone's first parameter. That is the embedding table, which the host-embed patch keeps on the CPU, so CUDA graph capture failed ("mat2 is on cpu").
   - The factors now go where the adapted linears are (runtime v3).
   - A new `sglang-omni-drama3-lora-runtime` check refreshes an env that was patched with the old runtime.
