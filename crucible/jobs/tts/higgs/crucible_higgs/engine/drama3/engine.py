@@ -705,8 +705,9 @@ class Drama3Engine(HiggsV3Engine):
             thread.start()
             while not ready.is_set() and thread.is_alive():
                 ready.wait(0.05)
-            if ready.is_set() and holder.get('codes'):
-                codes = holder['codes']
+            codes = holder.get('codes') if ready.is_set() else None
+            # A list on sglang, a numpy [codebooks, frames] on MLX: never truth-test it.
+            if codes is not None and len(codes) and len(codes[0]):
                 holder['path'] = history.accept_codes(
                     chapter, index, texts[index], len(codes[0]), served.FRAMES_PER_SECOND,
                     lane=lane)
