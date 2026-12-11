@@ -445,9 +445,11 @@ class Drama3Engine(HiggsV3Engine):
                          seed.get('role', 'previous'))
         self._history = history if history.active else None
         if self._history is not None:
-            log(f'[DRAMA3] history {mode}: {len(set(history.chapters.values()) or {None})} '
-                f'chapter(s), {len(seeds or ())} resume seed(s), takes under {directory}',
-                flush=True)
+            # The book's own chapters (book scope keys history on one run, so counting
+            # history.chapters there always said 1: CRU-56, the 841-chunk book of 2026-12-10).
+            log(f'[DRAMA3] history {mode}, lanes by {scope}: '
+                f'{len(set(book_chapters.values()) or {None})} chapter(s), '
+                f'{len(seeds or ())} resume seed(s), takes under {directory}', flush=True)
 
     def render_many(self, rows, in_flight=None, sampling_by_index=None,
                     take_by_index=None, *, tracker, width=None):
@@ -543,7 +545,10 @@ class Drama3Engine(HiggsV3Engine):
                     plan['scope'] = 'chapter'
             self.last_lane_layout = layout
             log('[DRAMA3] lanes: ' + '; '.join(
-                f"chapter {plan['chapter']!r}: anchor {plan['anchor']}, "
+                (f"book ({plan.get('mode')}, {sum(s.get('chapter_start', False) for s in plan['seams'])}"
+                 f" of {len(plan['seams'])} seams on a chapter start)"
+                 if plan.get('scope') == 'book' else f"chapter {plan['chapter']!r}")
+                + f": anchor {plan['anchor']}, "
                 f"{len(plan['lanes'])} lane(s) {[len(lane) for lane in plan['lanes']]}"
                 for plan in layout), flush=True)
             by_chapter = {plan['chapter']: plan for plan in layout}
