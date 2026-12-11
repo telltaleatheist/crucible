@@ -768,9 +768,29 @@ SGLANG_OMNI_DRAMA3_LORA = EnvPatch(
     versions=("0.2.0",),
 )
 
+#: The runtime the patch installs beside sglang_model.py, by its version line: an env patched
+#: with an older runtime reads MISSING here, and the patch script (idempotent) refreshes it.
+DRAMA3_LORA_RUNTIME_MARKER = 'RUNTIME_VERSION = "crucible drama3-lora runtime v3"'
+SGLANG_OMNI_DRAMA3_LORA_RUNTIME = EnvPatch(
+    id="sglang-omni-drama3-lora-runtime",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/crucible_lora.py",
+    marker=DRAMA3_LORA_RUNTIME_MARKER,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_LORA_SCRIPT,
+    why=(
+        "the drama3-lora patch's runtime (crucible_lora.py) at its current version: v3 puts "
+        "the backbone's LoRA factors on the adapted linears' device, not the CPU embedding "
+        "the host-embed patch keeps (v2 broke CUDA graph capture, owens-pc 2026-12-10)"
+    ),
+    versions=("0.2.0",),
+)
+
 #: Applied by narrator only for a voice that runs as an adapter, so a fused or base voice's
 #: env is untouched until somebody opts in.
-DRAMA3_LORA_PATCHES: tuple[EnvPatch, ...] = (SGLANG_OMNI_DRAMA3_LORA,)
+DRAMA3_LORA_PATCHES: tuple[EnvPatch, ...] = (
+    SGLANG_OMNI_DRAMA3_LORA, SGLANG_OMNI_DRAMA3_LORA_RUNTIME)
 
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,

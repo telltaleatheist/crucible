@@ -7,6 +7,10 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 adapters on the PC capture their CUDA graphs.** The LoRA runtime put the backbone's factors on the device of the backbone's first parameter. That is the embedding table, which the host-embed patch keeps on the CPU, so CUDA graph capture failed ("mat2 is on cpu").
+  - The factors now go where the adapted linears are (runtime v3).
+  - A new `sglang-omni-drama3-lora-runtime` check refreshes an env that was patched with the old runtime.
+
 ## 3.11.71 — 2026-12-10
 
 - **The PC's Drama 3 base pulls from `fishaudio/drama-3-int4`.** The pinned revision a6f58869 exists there and not on `akhaliq/drama-3-int4`, so `crucible voices pull drama3-zeroshot` failed with a 404 and `install-lora` had no base to sit over.

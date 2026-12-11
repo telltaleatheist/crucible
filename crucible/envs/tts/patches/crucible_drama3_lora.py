@@ -64,6 +64,9 @@ from typing import Optional
 
 import torch
 
+#: envpatches' SGLANG_OMNI_DRAMA3_LORA_RUNTIME looks for this line in the installed copy, so an
+#: env patched with an older runtime is refreshed (bump it with any change to this file).
+RUNTIME_VERSION = "crucible drama3-lora runtime v3"
 ENV = "DRAMA3_SGL_LORA"
 META_FILE = "adapter.json"
 WEIGHTS_FILE = "adapter.safetensors"
@@ -396,6 +399,17 @@ def _activation_dtype(modules: dict, fallback=None):
     return fallback or torch.get_default_dtype()
 
 
+def _module_device(modules: dict):
+    """Where the adapted linears' own weights live (the factors go there). Not the backbone's
+    first parameter: the host-embed patch keeps the embedding table on the CPU, and factors
+    put there broke CUDA graph capture on owens-pc (2026-12-10)."""
+    for module in modules.values():
+        for tensor in list(module.parameters(recurse=False)) + list(module.buffers(recurse=False)):
+            if tensor.device.type != "meta":
+                return tensor.device
+    return torch.device("cpu")
+
+
 def attach_backbone(backbone, dtype=None) -> int:
     """Hook every adapted backbone linear; returns how many. A forward on the backbone then
     checks, once, that every hook ran (a linear sglang calls some other way would otherwise
@@ -409,8 +423,7 @@ def attach_backbone(backbone, dtype=None) -> int:
         if found:
             modules[module_key(found)] = module
     dtype = _activation_dtype(modules, dtype)
-    first = next(backbone.parameters(), None)
-    device = first.device if first is not None else torch.device("cpu")
+    device = _module_device(modules)
     paths = plan_backbone(adapter, modules, dtype, device)
     fired: set = set()
     for name, (module, path) in paths.items():

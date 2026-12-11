@@ -889,10 +889,29 @@ def test_the_registry_knows_the_lora_patch_by_its_marker(tmp_path: Path) -> None
     env = make_env(tmp_path)
     pins = {"sglang-omni": "0.2.0"}
     before = envpatches.check_patches(env, pins, patches=envpatches.DRAMA3_LORA_PATCHES)
-    assert [row["status"] for row in before] == [envpatches.MISSING]
+    assert [row["status"] for row in before] == [envpatches.MISSING, envpatches.NO_FILE]
     run_patch(patch.script, env)
     after = envpatches.check_patches(env, pins, patches=envpatches.DRAMA3_LORA_PATCHES)
-    assert [row["status"] for row in after] == [envpatches.APPLIED]
+    assert [row["status"] for row in after] == [envpatches.APPLIED, envpatches.APPLIED]
+    # An env patched with an older runtime is refreshed by the same script (owens-pc, v2).
+    runtime = env / DRAMA3_REL / "crucible_lora.py"
+    runtime.write_text("# an older runtime\n", encoding="utf-8")
+    stale = envpatches.check_patches(env, pins, patches=envpatches.DRAMA3_LORA_PATCHES)
+    assert [row["status"] for row in stale] == [envpatches.APPLIED, envpatches.MISSING]
+    done = run_patch(patch.script, env)
+    assert "RUNTIME_UPDATED" in done.stdout
+    assert envpatches.DRAMA3_LORA_RUNTIME_MARKER in runtime.read_text(encoding="utf-8")
+
+
+def test_the_backbone_factors_go_where_the_adapted_linears_are(runtime) -> None:
+    """Not the backbone's first parameter: the host-embed patch keeps the embedding on the
+    CPU, and factors put there broke CUDA graph capture on owens-pc (2026-12-10)."""
+    import torch
+    linear = torch.nn.Linear(4, 4, bias=False, device="meta")
+    linear.weight = torch.nn.Parameter(torch.zeros(4, 4, device="cpu"))
+    meta_only = torch.nn.Linear(4, 4, bias=False, device="meta")
+    assert runtime._module_device({"a": meta_only, "b": linear}) == torch.device("cpu")
+    assert runtime._module_device({"a": meta_only}) == torch.device("cpu")
 
 
 # ---- install-lora --------------------------------------------------------------------------
