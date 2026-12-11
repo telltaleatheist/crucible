@@ -226,7 +226,9 @@ JOB_DOCS: dict[str, JobDoc] = {
         "(sglang-omni, source `machine`): it takes no seed, so `render_options.seed` is "
         "null and a take can't be reproduced. History sends the codes the earlier takes "
         "were generated from (`history_codes` `generated`, the default; `reencode` sends "
-        "their audio for the server to encode).",
+        "their audio for the server to encode). The stall guard (`stall_guard_s`, 3 seconds "
+        "by default, 0 is off) re-renders a chunk with a pause longer than that inside its "
+        "speech, up to twice, and keeps the best take.",
         example={
             "type": "tts",
             "model": "deathstalker",

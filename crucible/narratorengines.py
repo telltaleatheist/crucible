@@ -130,6 +130,9 @@ class EngineFootprint:
     # CRU-67: earlier takes as their generated codes (unset) or re-encoded audio, on MLX.
     history_codes: str | None = None
     history_codes_note: str | None = None
+    # CRU-74: seconds of interior pause that make Drama 3 re-render a chunk (0 is off).
+    stall_guard_s: float | None = None
+    stall_guard_s_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -151,6 +154,7 @@ class EngineFootprint:
             "overlay_bits", "overlay_bits_note",
             "overlay_scope", "overlay_scope_note",
             "history_codes", "history_codes_note",
+            "stall_guard_s", "stall_guard_s_note",
         ):
             value = getattr(self, key)
             if value is not None:

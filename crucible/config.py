@@ -976,6 +976,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "overlay_scope_note": str,
     "history_codes": str,
     "history_codes_note": str,
+    "stall_guard_s": (int, float),
+    "stall_guard_s_note": str,
 }
 
 
@@ -1101,6 +1103,13 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 f"{where}: history_codes is how Drama 3 on MLX feeds earlier takes back: "
                 "generated (the default; the codes each take was generated from) or reencode "
                 "(its audio re-encoded, as audio.cpp does)")
+        stall_guard_s = _tts_engine_lever(where, block, "stall_guard_s")
+        if stall_guard_s is not None and (
+                engine != DRAMA3 or isinstance(stall_guard_s, bool) or stall_guard_s < 0):
+            raise ConfigError(
+                f"{where}: stall_guard_s is Drama 3's stall guard: re-render a chunk with a "
+                "pause longer than this many seconds inside it; a number of seconds, 0 turns "
+                "it off (3 is the default)")
         overlay_scope = _tts_engine_lever(where, block, "overlay_scope")
         if overlay_scope is not None and (engine != DRAMA3
                                           or overlay_scope not in ("backbone", "all")):
@@ -1156,6 +1165,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 overlay_scope_note=block.get("overlay_scope_note"),
                 history_codes=history_codes,
                 history_codes_note=block.get("history_codes_note"),
+                stall_guard_s=stall_guard_s,
+                stall_guard_s_note=block.get("stall_guard_s_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
                 lane_scope=lane_scope,
                 lane_scope_note=block.get("lane_scope_note"),

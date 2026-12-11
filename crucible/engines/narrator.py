@@ -279,6 +279,7 @@ class NarratorEngine(SubprocessEngine):
         drama3_cache_dir: Path | None = None,
         drama3_mlx: Drama3Mlx | None = None,
         drama3_sgl: Drama3Sgl | None = None,
+        drama3_stall_guard_s: float | None = None,
     ) -> None:
         super().__init__(python=python, log_path=log_path)
         if drama3_mlx is not None and narrator_engine != DRAMA3:
@@ -299,6 +300,7 @@ class NarratorEngine(SubprocessEngine):
             )
         self._drama3_mlx = drama3_mlx
         self._drama3_sgl = drama3_sgl
+        self._drama3_stall_guard_s = drama3_stall_guard_s
         self._narrator_engine = narrator_engine
         self._serving_stack = serving_stack
         self._max_num_seqs = max_num_seqs
@@ -563,6 +565,8 @@ class NarratorEngine(SubprocessEngine):
             )
             if self._drama3_cache_dir is not None:
                 environment[DRAMA3_CACHE_DIR_VARIABLE] = str(self._drama3_cache_dir)
+        if self._narrator_engine == DRAMA3 and self._drama3_stall_guard_s is not None:
+            environment["DRAMA3_STALL_GUARD_S"] = f"{self._drama3_stall_guard_s:g}"
         if self._drama3_mlx is not None:
             environment[DRAMA3_BACKEND_VARIABLE] = "mlx"
             environment[DRAMA3_MLX_MODEL_VARIABLE] = str(self._drama3_mlx.model_dir)

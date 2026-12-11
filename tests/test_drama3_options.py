@@ -23,7 +23,7 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
     assert options.sampling == VOICE
     assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
                                 "overlay_bits": None, "overlay_scope": None,
-                                "history_codes": None}
+                                "history_codes": None, "stall_guard_s": 3.0}
     shown = options.to_dict()
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
@@ -46,7 +46,7 @@ def test_the_machine_setting_then_the_job_win() -> None:
     assert options.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
     assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192,
                                 "overlay_bits": 8, "overlay_scope": "backbone",
-                                "history_codes": "generated"}
+                                "history_codes": "generated", "stall_guard_s": 3.0}
     job = resolve(footprint, VOICE, engine="audiocpp", history="anchor+previous",
                   sampling={"top_k": 30}, context_length=12288, width=2)
     assert job.engine == "audiocpp" and job.launch()["max_num_seqs"] == 1

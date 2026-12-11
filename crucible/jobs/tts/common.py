@@ -531,6 +531,7 @@ def _build_narrator(
         ),
         drama3_mlx=drama3_mlx,
         drama3_sgl=drama3_sgl,
+        drama3_stall_guard_s=None if launch is None else launch.get("stall_guard_s"),
     )
 
 

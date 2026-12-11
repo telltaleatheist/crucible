@@ -366,6 +366,7 @@ def build_voice_engine(
     drama3_cache_dir: Path | None = None,
     drama3_mlx: "Drama3Mlx | None" = None,
     drama3_sgl: "Drama3Sgl | None" = None,
+    drama3_stall_guard_s: float | None = None,
 ) -> NarratorEngine:
     if narrator_engine not in NARRATOR_ENGINES:
         raise EngineError(
@@ -387,6 +388,7 @@ def build_voice_engine(
         drama3_cache_dir=drama3_cache_dir,
         drama3_mlx=drama3_mlx,
         drama3_sgl=drama3_sgl,
+        drama3_stall_guard_s=drama3_stall_guard_s,
     )
 
 

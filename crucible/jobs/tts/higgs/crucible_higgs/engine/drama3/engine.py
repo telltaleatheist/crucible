@@ -145,6 +145,9 @@ class Drama3Config:
     #: `[voice] pause_cap_s` (CRU-63): the longest interior pause the render door keeps;
     #: None (the default) trims nothing - no Higgs protection runs on Drama 3 unasked.
     pause_cap_s: Optional[float] = None
+    #: CRU-74: a take with an interior pause longer than this many seconds is rendered again
+    #: (a new seed, then a cooler temperature) and the best take kept. None or 0 is off.
+    stall_guard_s: Optional[float] = 3.0
 
     def __post_init__(self):
         if not isinstance(self.voice, (ClipsVoice, DefaultVoice)):
@@ -491,14 +494,71 @@ class Drama3Engine(HiggsV3Engine):
             seed=self._request_seed(seed, index, take),
             sampling=self._sampling_for(sampling))
         hook = getattr(self, '_codes_hooks', {}).get(int(index))
+        history_kwargs = ({'previous_takes': takes,
+                           'history_anchor': history.mode == 'anchor+previous'}
+                          if takes else {})
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
-                                         **({'previous_takes': takes,
-                                             'history_anchor': history.mode == 'anchor+previous'}
-                                            if takes else {}),
+                                         **history_kwargs,
                                          **({'on_codes': hook} if hook is not None else {}))
+        audio = self._stall_guarded(audio, request, clean, index, seed, take,
+                                    history_kwargs, hook is not None)
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
+
+    def _longest_interior_pause(self, audio) -> float:
+        """Seconds of the longest silent run with speech on both sides (the lead and tail
+        silence are not counted): pause_cap's own detector."""
+        from ...serve.pause_cap import interior_pauses
+        runs = interior_pauses(audio, int(self.SAMPLE_RATE))
+        return max((e - s for s, e in runs), default=0) / float(self.SAMPLE_RATE)
+
+    def _stall_guarded(self, audio, request, clean, index, seed, take, history_kwargs,
+                       had_hook):
+        """CRU-74 (Owen: re-render at a different setting if there is a pause over 3
+        seconds): a take whose longest interior pause is over `stall_guard_s` is rendered
+        again, up to STALL_RETAKES times: a new seed, then the same sampling at no more than
+        temperature 0.8. The first take under the threshold wins; if none is, the take with
+        the shortest longest pause. Retakes never carry the codes hook: it fired on the
+        first take and the lane has moved on."""
+        limit = getattr(self.config, 'stall_guard_s', DEFAULT_STALL_GUARD_S)
+        if not limit or limit <= 0:
+            return audio
+        longest = self._longest_interior_pause(audio)
+        if longest <= limit:
+            return audio
+        best, best_longest, best_n = audio, longest, 0
+        for n in range(1, STALL_RETAKES + 1):
+            how = 'new seed' if n == 1 else 'cooler temperature'
+            log(f'[DRAMA3] stall guard: chunk {index}: {longest:.2f} s interior pause > '
+                f'{limit:g} s, retake {n} ({how})', flush=True)
+            sampling = dict(request.sampling or {})
+            if n == 2:
+                sampling['temperature'] = min(
+                    float(sampling.get('temperature', STALL_COOL_TEMPERATURE)),
+                    STALL_COOL_TEMPERATURE)
+            retake = SpeechRequest(
+                text=request.text, voice=request.voice,
+                max_new_tokens=request.max_new_tokens,
+                seed=self._request_seed(seed, index, STALL_TAKE_BASE + 2 * take + n - 1),
+                sampling=sampling)
+            again, _rate = self.server.speak(retake, text_chunk_size=len(clean) + 1,
+                                             **history_kwargs)
+            longest = self._longest_interior_pause(again)
+            if longest < best_longest:
+                best, best_longest, best_n = again, longest, n
+            if longest <= limit:
+                break
+        if best_n:
+            log(f'[DRAMA3] stall guard: chunk {index}: kept retake {best_n} (longest pause '
+                f'{best_longest:.2f} s)', flush=True)
+            if had_hook:
+                log(f'[DRAMA3] stall guard: chunk {index}: the next chunk in its lane was '
+                    "already sent with the first take's codes as history", flush=True)
+        else:
+            log(f'[DRAMA3] stall guard: chunk {index}: no retake beat the first take '
+                f'(longest pause {best_longest:.2f} s); kept it', flush=True)
+        return best
 
     # ---- render history (CRU-62) -------------------------------------------------
 
@@ -1005,6 +1065,32 @@ class Drama3Engine(HiggsV3Engine):
         return tracker
 
 
+STALL_GUARD_ENV = 'DRAMA3_STALL_GUARD_S'
+DEFAULT_STALL_GUARD_S = 3.0
+#: Retake seeds sit in take lanes (truncation.TAKE_SEED_STRIDE) far above the pace ladder's
+#: own takes (a handful), so a stall retake never draws a seed the ladder drew.
+STALL_TAKE_BASE = 500
+STALL_RETAKES = 2
+STALL_COOL_TEMPERATURE = 0.8
+
+
+def stall_guard_from_env() -> float:
+    """CRU-74: DRAMA3_STALL_GUARD_S, the longest interior pause (seconds) a take may carry
+    before it is rendered again. Unset is 3.0; 0 is off."""
+    raw = (os.environ.get(STALL_GUARD_ENV) or '').strip()
+    if not raw:
+        return DEFAULT_STALL_GUARD_S
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f'{STALL_GUARD_ENV}={raw!r} is not a number of seconds '
+                         '(0 turns the stall guard off).') from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f'{STALL_GUARD_ENV}={raw!r} must be a number of seconds >= 0 '
+                         '(0 turns the stall guard off).')
+    return value
+
+
 def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
                                      adapter_dir=None, caps=None, check_only=False, **extra):
     """A Drama3Config from the worker's load keywords. The voice is an entry in the
@@ -1051,7 +1137,8 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
             backend=backend, stack=backend, sgl_model_dir=sgl_model_dir,
             lora_dir=entry.get('loraDir') or None,
             pace_guard=entry.get('paceGuard') or 'retake',
-            pause_cap_s=entry.get('pauseCapS'))
+            pause_cap_s=entry.get('pauseCapS'),
+            stall_guard_s=stall_guard_from_env())
         log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on sglang {sgl_model_dir}"
             + (f' + LoRA adapter {config.lora_dir}' if config.lora_dir else '') + ", "
             f'sampling {config.applied_sampling()} (no seed: sglang-omni refuses one)',
@@ -1102,7 +1189,8 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir,
         lora_dir=lora_dir,
         pace_guard=entry.get('paceGuard') or 'retake',
-        pause_cap_s=entry.get('pauseCapS'))
+        pause_cap_s=entry.get('pauseCapS'),
+        stall_guard_s=stall_guard_from_env())
     where = gguf_path if backend != MLX_BACKEND else (
         f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else '')
         + (f' + LoRA adapter {lora_dir}' if lora_dir else ''))

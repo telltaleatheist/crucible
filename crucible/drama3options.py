@@ -62,6 +62,8 @@ OVERLAY_SCOPES = ("backbone", "all")
 #: codes the earlier takes were generated from; reencode re-encodes their audio (audio.cpp's way).
 DEFAULT_HISTORY_CODES = "generated"
 HISTORY_CODES = ("generated", "reencode")
+#: CRU-74: a chunk with an interior pause longer than this many seconds is re-rendered.
+DEFAULT_STALL_GUARD_S = 3.0
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class Drama3Options:
     overlay_bits: int = DEFAULT_OVERLAY_BITS
     overlay_scope: str = DEFAULT_OVERLAY_SCOPE
     history_codes: str = DEFAULT_HISTORY_CODES
+    stall_guard_s: float = DEFAULT_STALL_GUARD_S
 
     @property
     def serving_env(self) -> str | None:
@@ -90,7 +93,8 @@ class Drama3Options:
                 "context_length": self.context_length,
                 "overlay_bits": self.overlay_bits if self.engine == MLX else None,
                 "overlay_scope": self.overlay_scope if self.engine == MLX else None,
-                "history_codes": self.history_codes if self.engine in BATCHED else None}
+                "history_codes": self.history_codes if self.engine in BATCHED else None,
+                "stall_guard_s": self.stall_guard_s}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -112,6 +116,8 @@ class Drama3Options:
                               "source": self.sources["overlay_scope"]},
             "history_codes": {"value": self.history_codes if self.engine in BATCHED else None,
                               "source": self.sources["history_codes"]},
+            "stall_guard_s": {"value": self.stall_guard_s,
+                              "source": self.sources["stall_guard_s"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key],
                                **({"note": AUDIOCPP_HEADS_NOTE}
                                   if key == "top_k" and self.engine == AUDIOCPP
@@ -130,6 +136,7 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             overlay_bits: int | None = None,
             overlay_scope: str | None = None,
             history_codes: str | None = None,
+            stall_guard_s: float | None = None,
             backend_kind: str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's).
@@ -216,9 +223,14 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                         DEFAULT_HISTORY_CODES)
     if chosen_codes not in HISTORY_CODES:
         raise ValueError(f"history_codes {chosen_codes!r} is generated or reencode")
+    chosen_stall = pick("stall_guard_s", stall_guard_s,
+                        None if footprint is None else getattr(footprint, "stall_guard_s", None),
+                        DEFAULT_STALL_GUARD_S)
+    if isinstance(chosen_stall, bool) or not isinstance(chosen_stall, (int, float))             or chosen_stall < 0:
+        raise ValueError(f"stall_guard_s {chosen_stall!r} is a number of seconds, 0 for off")
     return Drama3Options(engine=chosen_engine, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
                          lane_scope=chosen_scope_lanes,
                          overlay_bits=int(chosen_bits), overlay_scope=chosen_scope,
-                         history_codes=chosen_codes)
+                         history_codes=chosen_codes, stall_guard_s=float(chosen_stall))

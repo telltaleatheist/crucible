@@ -199,6 +199,13 @@ class TtsParams(BaseModel):
         "re-encoded (`reencode`, as audio.cpp does). Null uses `[tts.drama3] history_codes`, "
         "else generated. A resident voice started the other way is reloaded.",
     )
+    stall_guard_s: float | None = Field(
+        default=None, ge=0,
+        description="Drama 3 stall guard: a chunk whose longest pause inside the speech "
+        "(not the lead or tail silence) is over this many seconds is re-rendered, up to twice "
+        "(a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. "
+        "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds.",
+    )
     lane_scope: Literal["book", "chapter"] | None = Field(
         default=None,
         description="Drama 3 with anchor+previous: the lane plan. `book` (the default): one "
@@ -376,7 +383,7 @@ def _require_width(
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
                                 "lane_scope",
-                                "overlay_bits", "overlay_scope", "history_codes")
+                                "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -405,6 +412,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
             lane_scope=params.lane_scope,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
+            stall_guard_s=params.stall_guard_s,
             backend_kind=backend_kind,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
