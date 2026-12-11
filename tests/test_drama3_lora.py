@@ -832,7 +832,9 @@ def test_the_lora_patch_applies_to_the_stock_file_beside_the_host_embed_patch(tm
         package = env / DRAMA3_REL
         body = (package / "sglang_model.py").read_text(encoding="utf-8")
         compile(body, "sglang_model.py", "exec")
-        assert body.count(envpatches.DRAMA3_LORA_TAG) == 3
+        assert body.count(envpatches.DRAMA3_LORA_TAG) == 4
+        assert body.index("crucible_lora.debug_capture(self, hidden_states, frames, forward_batch)") \
+            < body.index("return hidden_states, self.logits_processor(")
         assert body.count(envpatches.DRAMA3_HOST_EMBED_TAG) == 4
         compile((package / "crucible_lora.py").read_text(encoding="utf-8"), "crucible_lora.py", "exec")
         assert (package / "crucible_lora.py").read_text(encoding="utf-8") == (
@@ -933,3 +935,222 @@ def test_install_lora_places_the_adapter_and_writes_an_adapter_arm(
     (out / "adapter.safetensors").write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
     with pytest.raises(drama3lora.AdapterInstallError, match="hashes"):
         drama3lora.install(None, "cuda-linux", out, "ds-lora2", say=lambda _l: None)
+
+
+# ---- row order: how sglang places shards, and the unprefixed layer layout ------------------
+
+
+def sglang_place(shards: list[torch.Tensor]) -> torch.Tensor:
+    """What sglang's stacked loaders do at tp=1 (sglang 0.5.10 srt/layers/linear.py:
+    MergedColumnParallelLinear.weight_loader / QKVParallelLinear.weight_loader, and
+    models/qwen3_5.py's `_make_packed_weight_loader`): `param_data.narrow(output_dim, offset,
+    size).copy_(shard)` with offsets that are the running sum of the shard sizes, in the
+    order q, k, v / (in_proj_qkv), z. No permutation: rows keep the checkpoint's order."""
+    fused = torch.empty(sum(s.shape[0] for s in shards), shards[0].shape[1])
+    offset = 0
+    for shard in shards:
+        fused.narrow(0, offset, shard.shape[0]).copy_(shard)
+        offset += shard.shape[0]
+    return fused
+
+
+def test_placing_shards_then_adding_the_lora_equals_adding_it_to_the_placed_weight(
+    runtime, adapter_dir, monkeypatch
+) -> None:
+    """The hook's B rows follow the loader's placement: place W shards and BA shards with the
+    same loader, and the fused linear plus the hook equals the placed (W + BA)."""
+    out, lora = adapter_dir
+    monkeypatch.setenv(runtime.ENV, str(out))
+    gen = torch.Generator().manual_seed(21)
+    sizes = {"q": Q_ROWS, "k": KV_ROWS, "v": KV_ROWS}
+    shards = {p: torch.randn(rows, HIDDEN, generator=gen) for p, rows in sizes.items()}
+    z = torch.randn(KV_ROWS, HIDDEN, generator=gen)
+    qkv = torch.randn(Q_ROWS, HIDDEN, generator=gen)
+    ba = lambda stem: 2.0 * (lora[f"{stem}.lora.b"] @ lora[f"{stem}.lora.a"])    # noqa: E731
+    pre = "backbone.layers.3.self_attn."
+    placed_w = sglang_place([shards[p] for p in "qkv"])
+    placed_ba = sglang_place([ba(f"{pre}{p}_proj") for p in "qkv"])
+    zw = sglang_place([qkv, z])
+    zba = sglang_place([ba("backbone.layers.0.linear_attn.in_proj_qkv"),
+                        ba("backbone.layers.0.linear_attn.in_proj_z")])
+    weights = base_weights()
+    weights["qkv"], weights["qkvz"] = placed_w, zw
+    backbone = fake_backbone(True, weights)
+    runtime.attach_backbone(backbone, torch.float32)
+    x = torch.randn(4, HIDDEN)
+    got, _ = backbone.layers[3].self_attn.qkv_proj(x)
+    assert torch.allclose(got, torch.nn.functional.linear(x, placed_w + placed_ba), atol=1e-5)
+    got, _ = backbone.layers[0].linear_attn.in_proj_qkvz(x)
+    assert torch.allclose(got, torch.nn.functional.linear(x, zw + zba), atol=1e-5)
+    # a permuted placement (the failure this guards against) would NOT match
+    wrong = sglang_place([ba(f"{pre}{p}_proj") for p in "kvq"])
+    assert not torch.allclose(placed_w + wrong, placed_w + placed_ba)
+
+
+def test_full_attention_linears_resolve_with_or_without_the_self_attn_prefix(
+    runtime, adapter_dir, monkeypatch
+) -> None:
+    """sglang 0.5.10's attention layer holds qkv_proj / o_proj on the layer itself (the
+    loader strips `.self_attn`); the version the env pins may keep the prefix."""
+    out, lora = adapter_dir
+    monkeypatch.setenv(runtime.ENV, str(out))
+    weights = base_weights()
+    backbone = fake_backbone(True, weights)
+    layer = backbone.layers[3]
+    flat = Holder()
+    flat.qkv_proj, flat.o_proj = layer.self_attn.qkv_proj, layer.self_attn.o_proj
+    backbone.layers[3] = flat
+    assert runtime.attach_backbone(backbone, torch.float32) == 4
+    x = torch.randn(2, HIDDEN)
+    got, _ = flat.qkv_proj(x)
+    want = torch.nn.functional.linear(x, merged(weights, lora)["qkv"])
+    assert torch.allclose(got, want, atol=1e-5)
+
+
+# ---- the live equivalence tool -------------------------------------------------------------
+
+
+def test_compare_reports_agreement_and_refuses_runs_of_different_prompts(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.syspath_prepend(str(WORKER_ROOT))
+    from crucible_higgs.engine.drama3 import equiv
+
+    rng = np.random.default_rng(0)
+    semantic = rng.standard_normal((12, 50)).astype(np.float32) * 3
+    heads = rng.standard_normal((9, 12, 40)).astype(np.float32) * 3
+    rows = np.array([True] * 8 + [False] * 4)
+    np.savez(tmp_path / "a.npz", semantic=semantic, heads=heads, head_rows=rows, rows=np.array(12))
+    np.savez(tmp_path / "b.npz", semantic=semantic, heads=heads, head_rows=rows, rows=np.array(12))
+    same = equiv.compare(str(tmp_path / "a.npz"), str(tmp_path / "b.npz"), say=lambda _l: None)
+    assert same["semantic"]["max_abs"] == 0 and same["semantic"]["top1_agree"] == 1.0
+    assert len(same["heads"]) == 9 and same["heads"][0]["rows"] == 8     # only audio rows
+    broken = semantic.copy()
+    broken[:, :] = np.roll(broken, 1, axis=1)                           # a permuted order
+    np.savez(tmp_path / "c.npz", semantic=broken, heads=heads, head_rows=rows, rows=np.array(12))
+    lines = []
+    bad = equiv.compare(str(tmp_path / "a.npz"), str(tmp_path / "c.npz"), say=lines.append)
+    assert bad["semantic"]["top1_agree"] < 0.5 and any("top-1 agree" in line for line in lines)
+    np.savez(tmp_path / "d.npz", semantic=semantic[:6], heads=heads[:, :6], head_rows=rows[:6],
+             rows=np.array(6))
+    with pytest.raises(ValueError, match="same prompt"):
+        equiv.compare(str(tmp_path / "a.npz"), str(tmp_path / "d.npz"))
+    assert (equiv.fixed_codes(5, 3) == equiv.fixed_codes(5, 3)).all()
+    assert equiv.fixed_codes(5, 3).shape == (10, 5) and equiv.fixed_codes(5, 3).max() < 4096
+
+
+def test_the_debug_dump_is_off_unless_asked_and_writes_teacher_forced_logits(
+    runtime, monkeypatch, tmp_path: Path
+) -> None:
+    class Mode:
+        EXTEND, DECODE = "extend", "decode"
+
+    batch_info = types.ModuleType("sglang.srt.model_executor.forward_batch_info")
+    batch_info.ForwardMode = Mode
+    inputs = types.ModuleType("sglang_omni.models.fishaudio_drama3.model_inputs")
+
+    def next_frame_labels(frames, last_rows, eos):
+        nxt = frames.roll(-1, dims=0)
+        nxt[last_rows] = 0
+        nxt[last_rows, 0] = eos
+        return nxt
+
+    inputs.next_frame_labels = next_frame_labels
+    for name, module in (("sglang", types.ModuleType("sglang")),
+                         ("sglang.srt", types.ModuleType("sglang.srt")),
+                         ("sglang.srt.model_executor", types.ModuleType("m")),
+                         ("sglang.srt.model_executor.forward_batch_info", batch_info),
+                         ("sglang_omni", types.ModuleType("sglang_omni")),
+                         ("sglang_omni.models", types.ModuleType("sglang_omni.models")),
+                         ("sglang_omni.models.fishaudio_drama3",
+                          types.ModuleType("sglang_omni.models.fishaudio_drama3")),
+                         ("sglang_omni.models.fishaudio_drama3.model_inputs", inputs)):
+        monkeypatch.setitem(sys.modules, name, module)
+    rows, dim, vocab, books = 7, 6, 11, 3
+
+    class Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.self_attn = types.SimpleNamespace(head_count=2, kv_head_count=1, head_dim=3)
+
+    class Decoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.shared_layers = torch.nn.ModuleList([Layer()])
+            self.residual_layers = torch.nn.ModuleList([Layer() for _ in range(books)])
+            self.codebook_heads = torch.nn.ModuleList(
+                [torch.nn.Linear(dim, vocab, bias=False) for _ in range(books)])
+            self.seen = []
+
+        def is_semantic(self, tokens):
+            return tokens >= 5
+
+        def shared_input(self, frames):
+            return frames.float()
+
+        def run_shared_layers(self, hidden, c0, sem, shared, positions, attention):
+            self.seen.append(("shared", c0.clone(), attention(0, hidden[:, :6], hidden[:, :3],
+                                                              hidden[:, :3]).shape))
+            return hidden
+
+        def run_layer(self, layer, index, hidden, codes, sem, shared, positions, attention, dec):
+            assert dec is False
+            self.seen.append(("layer", index, codes.clone()))
+            return hidden + 1
+
+    owner = types.SimpleNamespace(
+        config=types.SimpleNamespace(eos_token_id=99),
+        lm_head=types.SimpleNamespace(weight=torch.randn(9, dim)),
+        audio_decoder=Decoder())
+    frames = torch.arange(rows * 4).view(rows, 4) % 9
+    batch = types.SimpleNamespace(
+        forward_mode=Mode.EXTEND, batch_size=1, extend_num_tokens=rows,
+        extend_start_loc=torch.tensor([0]), extend_seq_lens=torch.tensor([rows]),
+        positions=torch.arange(rows))
+    hidden = torch.randn(rows + 2, dim)                       # padded rows are ignored
+    monkeypatch.delenv(runtime.DEBUG_ENV, raising=False)
+    runtime.debug_capture(owner, hidden, frames, batch)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setenv(runtime.DEBUG_ENV, str(tmp_path / "dump"))
+    monkeypatch.setenv(runtime.DEBUG_ROWS_ENV, "4")
+    batch.forward_mode = Mode.DECODE
+    runtime.debug_capture(owner, hidden, frames, batch)
+    batch.forward_mode, batch.batch_size = Mode.EXTEND, 2
+    runtime.debug_capture(owner, hidden, frames, batch)
+    assert not (tmp_path / "dump").exists()
+    batch.batch_size = 1
+    runtime.debug_capture(owner, hidden, frames, batch)
+    saved = np.load(tmp_path / "dump" / "prefill-0000.npz")
+    assert saved["semantic"].shape == (4, 9) and saved["heads"].shape == (books, 4, vocab)
+    assert saved["head_rows"].shape == (4,) and int(saved["rows"]) == rows
+    np.testing.assert_allclose(
+        saved["semantic"], (hidden[:rows] @ owner.lm_head.weight.T)[-4:].numpy(), rtol=1e-5, atol=1e-5)
+    # the tower was teacher-forced with the NEXT frame's codes: row p gets frame p + 1, and the
+    # last row the eos placeholder
+    shared = owner.audio_decoder.seen[0]
+    assert torch.equal(shared[1][:-1], frames[1:, 1]) and shared[1][-1] == 0
+    assert torch.equal(owner.audio_decoder.seen[1][2][:-1], frames[1:, 1])
+    assert shared[2] == (rows, 6)                             # the dense attention's output
+    # head k sees the tower state after k + 1 residual layers (here: hidden + k + 1)
+    expected = owner.audio_decoder.codebook_heads[2](hidden[:rows] + 3).detach().float()
+    np.testing.assert_allclose(saved["heads"][2], expected[-4:].numpy(), rtol=1e-4, atol=1e-4)
+
+
+def test_the_dense_attention_is_causal_gqa(runtime) -> None:
+    decoder = types.SimpleNamespace(shared_layers=[types.SimpleNamespace(
+        self_attn=types.SimpleNamespace(head_count=4, kv_head_count=2, head_dim=5))])
+    attention = runtime._DenseAttention(decoder)
+    gen = torch.Generator().manual_seed(4)
+    rows = 6
+    q, k, v = (torch.randn(rows, 20, generator=gen), torch.randn(rows, 10, generator=gen),
+               torch.randn(rows, 10, generator=gen))
+    got = attention(0, q, k, v)
+    expected = torch.zeros(rows, 20)
+    for head in range(4):
+        kv = head // 2
+        qh = q[:, head * 5:(head + 1) * 5]
+        kh, vh = k[:, kv * 5:(kv + 1) * 5], v[:, kv * 5:(kv + 1) * 5]
+        scores = (qh @ kh.T) / 5 ** 0.5
+        scores = scores.masked_fill(torch.triu(torch.ones(rows, rows), 1).bool(), float("-inf"))
+        expected[:, head * 5:(head + 1) * 5] = scores.softmax(-1) @ vh
+    assert torch.allclose(got, expected, atol=1e-5)

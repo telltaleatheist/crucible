@@ -13,6 +13,9 @@ Unset, the patched file behaves as stock: both new calls return at once.
       imports crucible_lora; Drama3ForCausalLM.load_weights runs merge_tower on the decoder's
       tensors before load_audio_decoder_weights copies them in, then attach_backbone on the
       backbone once its weights are loaded.
+      Drama3ForCausalLM.backbone_logits also calls crucible_lora.debug_capture, which writes the
+      prefill's logits for the live equivalence check when DRAMA3_SGL_DEBUG_LOGITS names a
+      directory (works with or without an adapter; see engine/drama3/equiv.py).
   models/fishaudio_drama3/crucible_lora.py   (new; envs/tts/patches/crucible_drama3_lora.py)
       the runtime, documented there. Tower weights are merged at load (no run-time cost, the
       Triton tower kernels read them as before); backbone linears get a forward hook that adds
@@ -48,13 +51,24 @@ TARGET = "sglang_model.py"
 RUNTIME_SOURCE = "crucible_drama3_lora.py"
 RUNTIME_TARGET = "crucible_lora.py"
 
-TAG = "# PATCH (crucible drama3-lora v1, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+TAG = "# PATCH (crucible drama3-lora v2,envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
 
 EDITS = (
     (
         "from sglang_omni.models.fishaudio_drama3.audio_decoder import AudioDecoder\n",
         "from sglang_omni.models.fishaudio_drama3 import crucible_lora  " + TAG + "\n"
         "from sglang_omni.models.fishaudio_drama3.audio_decoder import AudioDecoder\n",
+    ),
+    (
+        "        hidden_states = self.model(\n"
+        "            input_ids, positions, forward_batch, input_embeds=input_embeds\n"
+        "        )\n"
+        "        return hidden_states, self.logits_processor(\n",
+        "        hidden_states = self.model(\n"
+        "            input_ids, positions, forward_batch, input_embeds=input_embeds\n"
+        "        )\n"
+        "        crucible_lora.debug_capture(self, hidden_states, frames, forward_batch)  " + TAG + "\n"
+        "        return hidden_states, self.logits_processor(\n",
     ),
     (
         "        load_audio_decoder_weights(self.audio_decoder, decoder_weights)\n",

@@ -39,6 +39,17 @@ THE TWO HALVES, and why they differ
   base-plus-adapter equals the fused export's dequantized-plus-LoRA weights up to the
   rounding of adding in bf16 after the matmul instead of before it.
 
+ROW ORDER. B's rows follow the checkpoint's row order, and sglang's loaders place each
+checkpoint tensor as one contiguous row block, in this order, with no permutation (read in
+sglang 0.5.10, srt/models/qwen3_5.py and srt/layers/linear.py; the env pins 0.5.22, whose
+source was not available to read): QKVParallelLinear puts q_proj (query AND gate, 2*H*D rows,
+left as the checkpoint has them: the layer splits them per head after the matmul), then k, then
+v; in_proj_qkvz puts in_proj_qkv, then in_proj_z (`_make_packed_weight_loader` splits a
+(0, 1, 2) shard by output_sizes and calls the int shard loader, which narrows at the running
+offset). The forward splits the fused output the same way (`fix_query_key_value_ordering`:
+a plain split, "no head group reshape"). The live equivalence tool (equiv.py) is the check on
+the pinned version.
+
 EXPERTS are not adapted by the first adapter. An adapter that has them is REFUSED here, by
 name: the Marlin fused-MoE kernel runs gate_up, the activation and down inside one call, so
 the down projection's LoRA input (the activated hidden) is not reachable from a hook; see the
@@ -70,7 +81,17 @@ GROUPS = (
     ("linear_attn.in_proj_qkvz", ("linear_attn.in_proj_qkv", "linear_attn.in_proj_z")),
     ("linear_attn.out_proj", ("linear_attn.out_proj",)),
 )
-_MODULE_NAME = re.compile(r"(?:^|\.)layers\.(\d+)\.((?:self_attn|linear_attn)\.\w+)$")
+# sglang's full-attention layer holds qkv_proj / o_proj either under `self_attn.` or directly
+# on the layer (0.5.10's Qwen3_5AttentionDecoderLayer drops the prefix; the loader strips
+# `.self_attn` from checkpoint names), so both resolve to the checkpoint's `self_attn.` key.
+_MODULE_NAME = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.(?:(?:self_attn\.)?(qkv_proj|o_proj)|(linear_attn\.\w+))$"
+)
+
+
+def module_key(match) -> tuple:
+    layer = int(match.group(1))
+    return layer, (f"self_attn.{match.group(2)}" if match.group(2) else match.group(3))
 
 
 def _say(message: str) -> None:
@@ -131,6 +152,96 @@ def _adapter() -> Optional[Adapter]:
     if cached is None or cached.directory != directory:
         cached = _state["adapter"] = Adapter(directory)
     return cached
+
+
+# ---- the live equivalence dump (DRAMA3_SGL_DEBUG_LOGITS) ----------------------------------
+
+DEBUG_ENV = "DRAMA3_SGL_DEBUG_LOGITS"
+DEBUG_ROWS_ENV = "DRAMA3_SGL_DEBUG_ROWS"
+_debug: dict = {"count": 0}
+
+
+class _DenseAttention:
+    """The tower's DecoderAttention over one sequence, no paged pool: causal GQA with fresh
+    keys and values per layer (a prefill hands over every row)."""
+
+    def __init__(self, decoder) -> None:
+        attention = decoder.shared_layers[0].self_attn
+        self.heads, self.kv_heads = attention.head_count, attention.kv_head_count
+        self.head_dim = attention.head_dim
+
+    def __call__(self, layer_index, query, key, value):
+        rows = query.shape[0]
+
+        def split(x, heads):
+            return x.view(rows, heads, self.head_dim).transpose(0, 1).unsqueeze(0)
+
+        k = split(key, self.kv_heads).repeat_interleave(self.heads // self.kv_heads, dim=1)
+        v = split(value, self.kv_heads).repeat_interleave(self.heads // self.kv_heads, dim=1)
+        out = torch.nn.functional.scaled_dot_product_attention(
+            split(query, self.heads), k, v, is_causal=True
+        )
+        return out.squeeze(0).transpose(0, 1).reshape(rows, self.heads * self.head_dim)
+
+
+@torch.no_grad()
+def debug_capture(owner, hidden_states, frames, forward_batch) -> None:
+    """With DRAMA3_SGL_DEBUG_LOGITS=<dir>, write the logits of a single-request prefill to
+    <dir>/prefill-NNNN.npz: the semantic logits of the last DRAMA3_SGL_DEBUG_ROWS rows (256)
+    and the 9 codebook heads' logits for the same rows, the tower teacher-forced with the
+    prompt's own following frames (so no sampling is involved: a fixed prompt gives fixed
+    numbers). The tower runs here through its plain-PyTorch layers over a dense causal
+    attention, not the fused Triton kernels and the paged pool, so what is compared between two
+    loads is the weights (merged tower, hooked backbone) and nothing else. Decode and
+    multi-request batches are skipped."""
+    directory = (os.environ.get(DEBUG_ENV) or "").strip()
+    if not directory:
+        return
+    from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+    if forward_batch.forward_mode != ForwardMode.EXTEND:
+        return
+    if forward_batch.batch_size != 1:
+        _say("debug logits: skipped a prefill of more than one request")
+        return
+    import numpy as np
+
+    from sglang_omni.models.fishaudio_drama3.model_inputs import next_frame_labels
+
+    rows = forward_batch.extend_num_tokens
+    hidden = hidden_states[:rows]
+    frames = frames[:rows]
+    last_rows = forward_batch.extend_start_loc + forward_batch.extend_seq_lens - 1
+    next_frames = next_frame_labels(frames, last_rows, owner.config.eos_token_id)
+    positions = forward_batch.positions[:rows]
+    decoder = owner.audio_decoder
+    semantic = torch.nn.functional.linear(hidden, owner.lm_head.weight).float()
+    attention = _DenseAttention(decoder)
+    is_semantic = decoder.is_semantic(next_frames[:, 0])
+    state = decoder.run_shared_layers(
+        hidden, next_frames[:, 1], is_semantic, decoder.shared_input(frames),
+        positions, attention,
+    )
+    heads = []
+    for index, (layer, head) in enumerate(zip(decoder.residual_layers, decoder.codebook_heads)):
+        state = decoder.run_layer(
+            layer, len(decoder.shared_layers) + index, state, next_frames[:, 1 + index],
+            is_semantic, None, positions, attention, False,
+        )
+        heads.append(head(state).float())
+    keep = max(1, min(rows, int(os.environ.get(DEBUG_ROWS_ENV) or 256)))
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, f"prefill-{_debug['count']:04d}.npz")
+    _debug["count"] += 1
+    np.savez(
+        path,
+        semantic=semantic[-keep:].cpu().numpy(),
+        heads=torch.stack(heads)[:, -keep:].cpu().numpy(),
+        head_rows=is_semantic[-keep:].cpu().numpy(),
+        rows=np.array(rows),
+        adapter=np.array(adapter_dir() or ""),
+    )
+    _say(f"debug logits: {keep} of {rows} rows -> {path}")
 
 
 # ---- the tower: merged as it loads ------------------------------------------------------
@@ -296,7 +407,7 @@ def attach_backbone(backbone, dtype=None) -> int:
     for name, module in backbone.named_modules():
         found = _MODULE_NAME.search(name)
         if found:
-            modules[(int(found.group(1)), found.group(2))] = module
+            modules[module_key(found)] = module
     dtype = _activation_dtype(modules, dtype)
     first = next(backbone.parameters(), None)
     device = first.device if first is not None else torch.device("cpu")
