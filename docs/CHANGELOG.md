@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.69 — 2026-12-10
+
 - **Drama 3 on MLX: send-on-codes no longer fails every lane chunk.** MLX hands over a take's codes as a numpy array, and the lane truth-tested it ("The truth value of an array ... is ambiguous"), so every chunk after the anchor failed with retake:false. It now checks for codes by length. The job's history note also names its lane scope and a resume by gaps.
 
 ## 3.11.64 — 2026-12-10

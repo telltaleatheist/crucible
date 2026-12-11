@@ -1,6 +1,6 @@
 {
   "name": "@crucible/client",
-  "version": "3.11.64",
+  "version": "3.11.69",
   "description": "TypeScript client for a Crucible inference server. Zero runtime dependencies.",
   "type": "module",
   "license": "MIT",
