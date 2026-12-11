@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 reads square brackets as parentheses.** Fish's models take `[...]` as a stage direction, so an editorial "[the]" or "[communism]" was acted on or skipped instead of read. After narrator's own markers are stripped, any square brackets left go to the model as parentheses (Owen, 2026-12-10: "trade out square brackets for parentheses if they ever appear in a book").
+
 ## 3.11.58 — 2026-12-10
 
 - **Drama 3 on the PC sends a lane's next chunk as soon as the previous take's codes exist, without waiting for its audio (Owen, 2026-12-10).** That wait was about 2.6 s a chunk, the vocoder's decode, measured on owens-pc.
