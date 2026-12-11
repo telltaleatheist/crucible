@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.64 — 2026-12-10
+
 - **A Drama 3 book can resume by gaps (Owen, 2026-12-10).** Send only the missing chunks, with one `previous` seed `{role: anchor}` for the book-wide anchor and, per gap, `{role: previous, before: <gap start>}`.
   - Each gap starts a lane from its own seed, and no anchor chunk is rendered.
   - A long gap splits into more lanes to fill the width. A split lane's first chunk gets the anchor alone, and no lane crosses from one gap into another.
