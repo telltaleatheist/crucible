@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 adapter voices are ordinary voices, and swap in place (Owen, 2026-12-10).** Owen: "list adapters as regular models on bookforge ... crucible should also be capable of hot swapping the adapters".
+  - `install-lora` takes `--production`, `--display` and `--like <voice>` (carries display, pace, caps and guards). On the Mac it builds the trained base itself when it is missing.
+  - A job or stream asking for another adapter voice on the same base, backend, options and pin swaps the adapter between requests, without reloading the base. Ranks up to the reserved capacity (max of 16 and the first adapter's) are zero-padded. Anything else is a full reload.
+  - Mac: wrappers' A/B replaced on the MLX thread while the batcher is idle. PC: backbone factors copied into the same buffers (CUDA graphs stay valid) and the tower re-merged from kept bf16 weights in place; the LoRA runtime is v4.
+  - A stream holds its voice for its whole life; switching voices closes it and opens another, which swaps.
+  - `crucible voices retire-fused` lists fused builds a verified adapter replaces; it deletes nothing.
+
 ## 3.11.72 — 2026-12-10
 
 - **Drama 3 adapters on the PC capture their CUDA graphs.** The LoRA runtime put the backbone's factors on the device of the backbone's first parameter. That is the embedding table, which the host-embed patch keeps on the CPU, so CUDA graph capture failed ("mat2 is on cpu").
