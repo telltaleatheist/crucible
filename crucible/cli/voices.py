@@ -622,6 +622,37 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "placeholder)")
     voices_fused.set_defaults(func=cmd_voices_install_fused)
 
+    voices_convert = voice_commands.add_parser(
+        "convert-lora",
+        help="convert a Drama 3 training run's lora-NNNNN.pt into a Crucible adapter "
+        "directory (adapter.safetensors + adapter.json)",
+    )
+    voices_convert.add_argument("lora", help="the training run's lora-NNNNN.pt")
+    voices_convert.add_argument("out", help="the adapter directory to write")
+    voices_convert.add_argument(
+        "--voice-json", default=None,
+        help="the export's voice.json (alpha, bases, prompt and sampling travel with the adapter)")
+    voices_convert.add_argument(
+        "--alpha", type=float, default=None,
+        help="the LoRA's alpha (default: voice.json's fused.alpha)")
+    voices_convert.add_argument(
+        "--dtype", choices=("float32", "bfloat16"), default="float32",
+        help="how the factors are stored (default float32: exactly what training wrote)")
+    voices_convert.set_defaults(func=cmd_voices_convert_lora)
+
+    voices_lora = voice_commands.add_parser(
+        "install-lora",
+        help="install a converted Drama 3 LoRA adapter as a voice that runs over the pulled "
+        "base at run time (opt-in; install-fused stays the fused default)",
+    )
+    voices_lora.add_argument("adapter", help="the adapter directory (convert-lora's output)")
+    voices_lora.add_argument("--id", required=True, help="the voice id to install it as")
+    voices_lora.add_argument("--target-chars", type=int, default=None)
+    voices_lora.add_argument("--max-chars", type=int, default=None)
+    voices_lora.add_argument(
+        "--max-chars-basis", choices=("measured", "placeholder"), default=None)
+    voices_lora.set_defaults(func=cmd_voices_install_lora)
+
 
 def caller_path(raw: str) -> Path:
     """A path the person typed, read from THEIR directory. The installed `crucible` launcher
@@ -658,4 +689,35 @@ def cmd_voices_install_fused(args: argparse.Namespace) -> int:
     except (drama3fused.FusedInstallError, VoiceError, jobenv.EnvError) as exc:
         return _fail(str(exc))
     print(f"{done.voice_id}: {done.gguf} ({'built' if done.built else 'cached'})")
+    return EXIT_OK
+
+
+def cmd_voices_convert_lora(args: argparse.Namespace) -> int:
+    from .. import drama3lora
+
+    config, backend = common.here()
+    lora = caller_path(args.lora)
+    voice_json = caller_path(args.voice_json) if args.voice_json else None
+    try:
+        drama3lora.convert(
+            config, backend.kind, lora, caller_path(args.out), voice_json=voice_json,
+            alpha=args.alpha, dtype=args.dtype)
+    except (drama3lora.AdapterInstallError, jobenv.EnvError) as exc:
+        return _fail(str(exc))
+    return EXIT_OK
+
+
+def cmd_voices_install_lora(args: argparse.Namespace) -> int:
+    from .. import drama3lora
+
+    config, backend = common.here()
+    adapter = caller_path(args.adapter)
+    try:
+        done = drama3lora.install(
+            config, backend.kind, adapter, args.id, target_chars=args.target_chars,
+            max_chars=args.max_chars, max_chars_basis=args.max_chars_basis)
+    except (drama3lora.AdapterInstallError, VoiceError, jobenv.EnvError) as exc:
+        return _fail(str(exc))
+    print(f"{done.voice_id}: {done.identity} ({'placed' if done.copied else 'cached'} "
+          f"{done.directory})")
     return EXIT_OK

@@ -79,6 +79,9 @@ class Drama3Sgl:
     width: int
     #: History as the generated codes (the drama3-codes-out patch) or re-encoded audio.
     history_codes: str | None = None
+    #: A LoRA adapter directory the server applies over `model_dir` (the plain int4 base):
+    #: the env patch sglang-omni-drama3-lora is then required before the server starts.
+    lora_dir: Path | None = None
 
 
 DRAMA3_SGL_ENV_VARIABLE = "DRAMA3_SGL_ENV"
@@ -457,8 +460,10 @@ class NarratorEngine(SubprocessEngine):
         """CRU-56: the Drama 3 env patches, applied here when one is missing (a release
         that adds a patch reaches an env built before it)."""
         try:
+            lora = self._drama3_sgl is not None and self._drama3_sgl.lora_dir is not None
             envpatches.ensure_applied(
-                envpatches.DRAMA3_SGL_PATCHES,
+                (envpatches.DRAMA3_SGL_PATCHES + envpatches.DRAMA3_LORA_PATCHES
+                 if lora else envpatches.DRAMA3_SGL_PATCHES),
                 env_dir,
                 self._python,
                 scripts_dir=envpatches.TTS_SCRIPTS_DIR,

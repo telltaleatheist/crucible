@@ -36,6 +36,9 @@ BATCH_ENV = 'DRAMA3_MLX_BATCH'
 MODEL_ENV = 'DRAMA3_MLX_MODEL'
 #: A fused fine-tune's overlay directory (HF names, bf16), laid over the base at load.
 OVERLAY_ENV = 'DRAMA3_MLX_OVERLAY'
+#: A LoRA adapter's directory (adapter.safetensors + adapter.json, see `lora`), applied over
+#: the base at runtime instead of an overlay: the opt-in per-voice alternative to a fused voice.
+ADAPTER_ENV = 'DRAMA3_MLX_ADAPTER'
 #: MLX's buffer cache cap, in GB. mlx-audio clears its cache after every chunk; a batch
 #: keeps a bounded one instead.
 CACHE_LIMIT_ENV = 'DRAMA3_MLX_CACHE_LIMIT_GB'
@@ -137,15 +140,23 @@ class MlxBatchedBackend:
     #: Earlier takes are laid into a row's prompt as audio.cpp lays them (CRU-62).
     SUPPORTS_HISTORY = True
 
-    def __init__(self, *, model_dir: str, width: int, overlay_dir: Optional[str] = None):
+    def __init__(self, *, model_dir: str, width: int, overlay_dir: Optional[str] = None,
+                 adapter_dir: Optional[str] = None):
         if not model_dir or not os.path.isfile(os.path.join(model_dir, 'config.json')):
             raise Drama3ServerError(
                 f'the Drama 3 MLX weights are not at {model_dir!r} (no config.json). '
                 f'Crucible names the directory in {MODEL_ENV}.')
         if overlay_dir and not os.path.isdir(overlay_dir):
             raise Drama3ServerError(f'the Drama 3 fine-tune overlay is not at {overlay_dir}.')
+        if adapter_dir and not os.path.isdir(adapter_dir):
+            raise Drama3ServerError(f'the Drama 3 LoRA adapter is not at {adapter_dir}.')
+        if adapter_dir and overlay_dir:
+            raise Drama3ServerError(
+                'a Drama 3 voice runs fused (an overlay) or as an adapter, not both: the '
+                f'overlay {overlay_dir} already contains the fine-tune {adapter_dir} would add again.')
         self.model_dir = model_dir
         self.overlay_dir = overlay_dir
+        self.adapter_dir = adapter_dir
         self.width = int(width)
         self.server_log = None
         self.base_url = None
@@ -166,6 +177,8 @@ class MlxBatchedBackend:
         notes = f'fish_drama3 batched x{self.width} on {os.path.basename(self.model_dir)}'
         if self.overlay_dir:
             notes += f' + overlay {os.path.basename(self.overlay_dir)}'
+        if self.adapter_dir:
+            notes += f' + LoRA adapter {os.path.basename(self.adapter_dir.rstrip("/"))}'
         return BackendSpec(kind='inprocess', name='mlx-audio', version=MLX_AUDIO_VERSION,
                            notes=notes)
 
@@ -296,6 +309,9 @@ class MlxBatchedBackend:
             apply_overlay(model, self.overlay_dir, bits=overlay_bits(),
                           scope=(os.environ.get(OVERLAY_SCOPE_ENV) or 'all').strip(),
                           log=lambda m: log(f'[DRAMA3] {m}', flush=True))
+        if self.adapter_dir:
+            from .mlx_lora import apply_adapter
+            apply_adapter(model, self.adapter_dir, log=lambda m: log(f'[DRAMA3] {m}', flush=True))
         codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
         if codec_dtype:
             # CRU-67 sweep: the DAC in half precision (fp32 is mlx-audio's and the default).

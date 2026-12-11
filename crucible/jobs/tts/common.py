@@ -492,7 +492,7 @@ def _build_narrator(
     launch = (drama3_launch(home, launch, spec.backend)
               if manifest.narrator_engine == DRAMA3 else None)
     drama3_mlx = _drama3_mlx(home, launch) if launch is not None else None
-    drama3_sgl = (_drama3_sgl(home, launch, weights_dir, python)
+    drama3_sgl = (_drama3_sgl(home, launch, weights_dir, python, spec.adapter)
                   if launch is not None else None)
     return engines.build_voice_engine(
         manifest.narrator_engine,
@@ -534,10 +534,11 @@ def _build_narrator(
 
 
 def _drama3_sgl(home: Path, launch: dict[str, Any], weights_dir: Path,
-                python: Path) -> "engines.Drama3Sgl | None":
+                python: Path, adapter: str | None = None) -> "engines.Drama3Sgl | None":
     """Drama 3 on sglang-omni (CRU-56) when the launch says so (cuda-linux): the voice's
     cuda-linux weights directory is the model, served from the env the worker runs in
-    (tts-higgs-v3-sgl020), with the int4 base's codec."""
+    (tts-higgs-v3-sgl020), with the int4 base's codec. An adapter voice's directory is the
+    plain int4 base, and `adapter` the LoRA directory the server applies over it."""
     from ...drama3options import SGLANG
 
     if launch.get("serving_env") != SGLANG:
@@ -545,7 +546,8 @@ def _drama3_sgl(home: Path, launch: dict[str, Any], weights_dir: Path,
     return engines.Drama3Sgl(
         env_prefix=Path(python).parent.parent, model_dir=Path(weights_dir),
         codec_dir=_drama3_codec_dir(home, Path(weights_dir)),
-        width=int(launch["max_num_seqs"]), history_codes=launch.get("history_codes"))
+        width=int(launch["max_num_seqs"]), history_codes=launch.get("history_codes"),
+        lora_dir=None if adapter is None else Path(adapter))
 
 
 def _drama3_codec_dir(home: Path, weights_dir: Path) -> Path:

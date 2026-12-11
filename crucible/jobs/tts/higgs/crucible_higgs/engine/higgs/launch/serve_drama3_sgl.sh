@@ -16,6 +16,9 @@
 #   DRAMA3_SGL_WIDTH     max_running_requests, the render width (default 4)
 #   DRAMA3_SGL_CONTEXT   context_length in rows (default 8192)
 #   DRAMA3_SGL_FRACTION  the engine's gpu_memory_fraction (default 0.885)
+#   DRAMA3_SGL_LORA      (optional) a LoRA adapter directory; the model is then the plain int4
+#                        base and the env patch sglang-omni-drama3-lora applies the adapter
+#                        at load (the server inherits this variable). Unset: nothing changes.
 #
 # Async decode (sglang's lookahead) launches the next decode step before the host has
 # collected the last one, hiding the per-step scheduler work (CRU-56, owens-pc 2026-12-10,
@@ -44,6 +47,15 @@ for marker in "crucible drama3-host-embed:sglang_model.py" \
   grep -q "${marker%%:*}" "$PKG/${marker##*:}" \
     || { echo "ENV_UNPATCHED: ${marker%%:*} missing from $PKG/${marker##*:}; run crucible env patch tts"; exit 3; }
 done
+if [ -n "${DRAMA3_SGL_LORA:-}" ]; then
+  [ -f "$DRAMA3_SGL_LORA/adapter.json" ] \
+    || { echo "NO_ADAPTER: no adapter.json in $DRAMA3_SGL_LORA"; exit 3; }
+  grep -q "crucible drama3-lora" "$PKG/sglang_model.py" \
+    || { echo "ENV_UNPATCHED: crucible drama3-lora missing from $PKG/sglang_model.py; run crucible env patch tts"; exit 3; }
+else
+  # An adapter variable left over from somewhere else must not turn an adapter on.
+  unset DRAMA3_SGL_LORA
+fi
 [ -f "$CODEC/codec.pth" ] || { echo "NO_CODEC: no codec.pth in $CODEC"; exit 3; }
 export CUDA_HOME="$(echo "$ENV"/lib/python3*/site-packages/nvidia/cu13)"
 export PATH="$CUDA_HOME/bin:$ENV/bin:$PATH"

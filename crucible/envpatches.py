@@ -744,6 +744,34 @@ DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT,
 )
 
+DRAMA3_LORA_SCRIPT = "patch_sglang_omni_drama3_lora.py"
+DRAMA3_LORA_TAG = (
+    "# PATCH (crucible drama3-lora v1, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+)
+#: The server variable naming the adapter directory the patched model applies at load.
+DRAMA3_LORA_ENV = "DRAMA3_SGL_LORA"
+SGLANG_OMNI_DRAMA3_LORA = EnvPatch(
+    id="sglang-omni-drama3-lora",
+    distribution="sglang-omni",
+    rel_path="sglang_omni/models/fishaudio_drama3/sglang_model.py",
+    marker=DRAMA3_LORA_TAG,
+    absent_marker=None,
+    stale_marker=None,
+    script=DRAMA3_LORA_SCRIPT,
+    why=(
+        "a Drama 3 fine-tune runs only fused on sglang-omni 0.2.0: its LoRA baked into a "
+        "dense bf16 or int8 copy of the backbone (4.4 GB of overlay). The patch lets the "
+        "server load the plain int4 base and apply the adapter named by DRAMA3_SGL_LORA "
+        "instead: tower weights merged as they load, backbone linears given a CUDA-graph-"
+        "capturable low-rank path (a forward hook). Inert while the variable is unset"
+    ),
+    versions=("0.2.0",),
+)
+
+#: Applied by narrator only for a voice that runs as an adapter, so a fused or base voice's
+#: env is untouched until somebody opts in.
+DRAMA3_LORA_PATCHES: tuple[EnvPatch, ...] = (SGLANG_OMNI_DRAMA3_LORA,)
+
 STALL_GUARD_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_STALL_GUARD_SAMPLER,
     SGLANG_OMNI_STALL_GUARD_MODEL,
@@ -1007,6 +1035,11 @@ __all__ = [
     "REGISTRY",
     "REPAIRABLE",
     "DRAMA3_HOST_EMBED_SCRIPT",
+    "DRAMA3_LORA_ENV",
+    "DRAMA3_LORA_PATCHES",
+    "DRAMA3_LORA_SCRIPT",
+    "DRAMA3_LORA_TAG",
+    "SGLANG_OMNI_DRAMA3_LORA",
     "DRAMA3_DECODE_ONLY_VOCODER_SCRIPT",
     "DRAMA3_DECODE_ONLY_VOCODER_TAG",
     "DRAMA3_HOST_EMBED_TAG",

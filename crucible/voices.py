@@ -143,6 +143,7 @@ _BACKEND_OPTIONAL: dict[str, type] = {
     "max_chars_basis": str,
     "clips": object,
     "files": list,
+    "adapter": str,
     **ARM_FACT_KEYS,
 }
 
@@ -218,6 +219,10 @@ class VoiceBackendSpec:
     # The arm's own files of its repo, when it runs only some of them (FILES_ENGINES);
     # empty is the whole snapshot.
     weight_files: tuple[str, ...] = ()
+    # A Drama 3 LoRA adapter directory (crucible_higgs.engine.drama3.lora's format) the
+    # engine applies at run time over the base this arm's `path` names: the opt-in
+    # alternative to a fused voice, whose fine-tune is baked into the weights.
+    adapter: str | None = None
 
     @property
     def clips_from_request(self) -> bool:
@@ -273,6 +278,7 @@ class VoiceBackendSpec:
                 else list(self.facts.allowed_controls)
             ),
             "files": list(self.weight_files),
+            "adapter": self.adapter,
         }
 
 
@@ -1230,7 +1236,45 @@ def _check_backend(
         facts=facts,
         weight_files=_check_files(where, block, voice["narrator_engine"], source, kind),
         max_chars_basis=_check_max_chars_basis(where, block, max_chars),
+        adapter=_check_adapter(where, block, voice, source),
     )
+
+
+def _check_adapter(
+    where: str, block: dict[str, Any], voice: dict[str, Any], source: "_Source"
+) -> str | None:
+    """`adapter`: the directory of a Drama 3 LoRA adapter this arm runs over its base.
+
+    The arm is LOCAL: its `path` is the base's directory (the pulled drama3-zeroshot weights;
+    on the PC the plain int4 base, which is what the LoRA was trained against) and its
+    `identity` must name base and adapter together (the install writes
+    `<base revision>+lora-<sha12>`), because the identity is the voice's fingerprint and the
+    base alone is another voice. A pin would fetch a second copy of a 28 GB base under this
+    voice's id, so a pinned arm may not carry one. The directory is read by the server that
+    runs the voice, so it is absolute here and checked when the voice loads."""
+    adapter = block.get("adapter")
+    if adapter is None:
+        return None
+    if voice["narrator_engine"] != DRAMA3:
+        raise VoiceError(
+            f"{where}: names an adapter, and only a {DRAMA3} voice runs as a LoRA adapter "
+            f"(this voice is {voice['narrator_engine']})")
+    if voice["kind"] != "checkpoint":
+        raise VoiceError(
+            f"{where}: names an adapter on a {voice['kind']} voice; an adapter IS a "
+            "fine-tune, so the voice's kind is checkpoint")
+    if _blank(adapter) or not _is_absolute(adapter):
+        raise VoiceError(
+            f"{where}: adapter {adapter!r} is not an absolute directory. The SERVER resolves "
+            "it, so a relative path would resolve against whatever directory that process "
+            "happens to have been started in")
+    if source.hf_repo is not None:
+        raise VoiceError(
+            f"{where}: is a pinned block and also names an adapter. An adapter voice's "
+            "arm is local: path = the base's directory (`crucible pull drama3-zeroshot` put "
+            "it there), identity = base and adapter together; a pin would fetch the base a "
+            "second time under this voice's id")
+    return adapter
 
 
 def _check_max_chars_basis(where: str, block: dict[str, Any], max_chars: int | None) -> str | None:
@@ -1401,6 +1445,8 @@ def _backend_document(spec: VoiceBackendSpec) -> dict[str, Any]:
         block["identity"] = spec.identity
     if spec.weight_files:
         block["files"] = list(spec.weight_files)
+    if spec.adapter is not None:
+        block["adapter"] = spec.adapter
     block["memory_bytes_estimate"] = spec.memory_bytes_estimate
     block["estimate_basis"] = spec.estimate_basis
     if spec.estimate_note is not None:

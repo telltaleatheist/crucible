@@ -164,6 +164,10 @@ def voice_entry(
             entry["paceGuard"] = manifest.pace_guard
         if manifest.pause_cap_s is not None:
             entry["pauseCapS"] = manifest.pause_cap_s
+    if manifest.narrator_engine == DRAMA3 and spec.adapter is not None:
+        # An adapter voice: the arm's weights are the BASE and the engine applies this
+        # LoRA over it at run time (MLX and sglang; audio.cpp refuses it by name).
+        entry["loraDir"] = spec.adapter
     if clip is not None:
         entry["clips"] = [clip.to_dict()]
     if spec.max_chars is not None:

@@ -136,6 +136,9 @@ class Drama3Config:
     overlay_dir: Optional[str] = None
     #: The sglang model directory (sglang only): the int4 base, or a fine-tune's overlay dir.
     sgl_model_dir: Optional[str] = None
+    #: A LoRA adapter directory (see `lora`) applied at runtime over the base: mlx_dir's
+    #: weights on MLX, sgl_model_dir's on sglang. The opt-in alternative to a fused voice.
+    lora_dir: Optional[str] = None
     #: `[voice] pace_guard` (CRU-62): 'retake' (the shared ladder, as before) or 'log' (one
     #: take per chunk at the voice's own sampling, pace logged only).
     pace_guard: str = 'retake'
@@ -162,6 +165,19 @@ class Drama3Config:
                     f'the {Drama3Defaults.MAX_REFERENCE_SECONDS:.0f} s this engine takes.')
         if self.backend not in BACKENDS:
             raise ValueError(f'Drama 3 backend {self.backend!r} is not one of {BACKENDS}.')
+        if self.lora_dir:
+            if self.backend not in (MLX_BACKEND, SGL_BACKEND):
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}' is a LoRA adapter voice, and the "
+                    f'{self.backend} backend cannot apply one: only MLX and sglang do.')
+            if self.overlay_dir:
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}' names a fused overlay and a LoRA "
+                    'adapter; a voice is one or the other.')
+            if not os.path.isfile(os.path.join(self.lora_dir, 'adapter.json')):
+                raise ValueError(
+                    f"Drama 3 voice '{self.voice.name}': no LoRA adapter (adapter.json) in "
+                    f'{self.lora_dir}.')
         if self.backend == SGL_BACKEND:
             if not self.sgl_model_dir or not os.path.isfile(
                     os.path.join(self.sgl_model_dir, 'config.json')):
@@ -282,7 +298,8 @@ class Drama3Engine(HiggsV3Engine):
             self.BATCH_SIZE = width
             self.batch_pool_size = 2 * width
             self.server = mlx_served.MlxBatchedBackend(
-                model_dir=config.mlx_dir, width=width, overlay_dir=config.overlay_dir)
+                model_dir=config.mlx_dir, width=width, overlay_dir=config.overlay_dir,
+                adapter_dir=config.lora_dir)
             self.load_engine()
             return
         if config.backend == SGL_BACKEND:
@@ -303,6 +320,7 @@ class Drama3Engine(HiggsV3Engine):
                 model_dir=config.sgl_model_dir, port=int(port),
                 codec_dir=(os.environ.get(sgl_served.CODEC_ENV) or '').strip() or None,
                 width=width, fraction=float(fraction) if fraction else None,
+                lora_dir=config.lora_dir,
                 server_log=(os.path.join(config.process_dir, sgl_served.SERVER_LOG_NAME)
                             if config.process_dir
                             else (os.environ.get(sgl_served.SERVER_LOG_ENV) or '').strip()
@@ -970,9 +988,11 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
             max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
             context_tokens=sgl_served.context_length(),
             backend=backend, stack=backend, sgl_model_dir=sgl_model_dir,
+            lora_dir=entry.get('loraDir') or None,
             pace_guard=entry.get('paceGuard') or 'retake',
             pause_cap_s=entry.get('pauseCapS'))
-        log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on sglang {sgl_model_dir}, "
+        log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on sglang {sgl_model_dir}"
+            + (f' + LoRA adapter {config.lora_dir}' if config.lora_dir else '') + ", "
             f'sampling {config.applied_sampling()} (no seed: sglang-omni refuses one)',
             flush=True)
         return config
@@ -985,14 +1005,19 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
                           placeholder_max_chars=Drama3Defaults.MAX_CHARS)
     gguf_path = os.path.join(directory, gguf)
     mlx_dir = overlay_dir = None
+    lora_dir = entry.get('loraDir') or None
+    if lora_dir and backend != MLX_BACKEND:
+        raise ValueError(
+            f"Drama 3 voice '{name}' is a LoRA adapter voice, and the {backend} backend cannot "
+            'apply one: only MLX and sglang do.')
     if backend == MLX_BACKEND:
         from . import mlx_served
         # The base MLX weights are the engine's (Crucible names them); a fused fine-tune
-        # adds its overlay through the voice entry.
+        # adds its overlay through the voice entry, an adapter voice its `loraDir`.
         mlx_dir = (os.environ.get(mlx_served.MODEL_ENV) or '').strip() or None
         overlay_dir = (entry.get('overlayDir')
                        or (os.environ.get(mlx_served.OVERLAY_ENV) or '').strip() or None)
-        if entry.get('kind') == 'checkpoint' and not overlay_dir:
+        if entry.get('kind') == 'checkpoint' and not overlay_dir and not lora_dir:
             # A fine-tune's weights ARE the voice. Without its overlay the MLX base would
             # render the base model's own voice under the fine-tune's name (seen live,
             # CRU-60: a voice installed before install-fused kept the overlay).
@@ -1014,10 +1039,12 @@ def drama3_config_from_worker_kwargs(voice=None, model_dir=None, base_dir=None,
         max_chars=resolved.max_chars or Drama3Defaults.MAX_CHARS,
         context_tokens=served.context_length(),
         backend=backend, stack=backend, mlx_dir=mlx_dir, overlay_dir=overlay_dir,
+        lora_dir=lora_dir,
         pace_guard=entry.get('paceGuard') or 'retake',
         pause_cap_s=entry.get('pauseCapS'))
     where = gguf_path if backend != MLX_BACKEND else (
-        f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else ''))
+        f'{mlx_dir}' + (f' + overlay {overlay_dir}' if overlay_dir else '')
+        + (f' + LoRA adapter {lora_dir}' if lora_dir else ''))
     log(f"[DRAMA3] voice '{name}': {type(resolved).__name__} on {backend} {where}, sampling "
         f'{config.applied_sampling()}', flush=True)
     return config

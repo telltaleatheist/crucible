@@ -60,6 +60,9 @@ PORT_ENV = 'DRAMA3_SGL_PORT'
 WIDTH_ENV = 'DRAMA3_SGL_WIDTH'
 CONTEXT_ENV = 'DRAMA3_SGL_CONTEXT'
 FRACTION_ENV = 'DRAMA3_SGL_FRACTION'
+#: A LoRA adapter directory for the server to apply over the base (env patch
+#: sglang-omni-drama3-lora reads this name; the launcher checks the patch is in).
+LORA_ENV = 'DRAMA3_SGL_LORA'
 SERVER_LOG_ENV = 'DRAMA3_SERVER_LOG'
 #: 'generated' (unset) sends a take's history as the codes it was generated from, which the
 #: drama3-codes-out patch writes; 'reencode' sends its audio for the server to encode.
@@ -180,7 +183,10 @@ class SglServedBackend:
 
     def __init__(self, *, env_prefix: str, model_dir: str, port: int,
                  codec_dir: Optional[str] = None, width: int = DEFAULT_WIDTH,
-                 fraction: Optional[float] = None, server_log: Optional[str] = None):
+                 fraction: Optional[float] = None, server_log: Optional[str] = None,
+                 lora_dir: Optional[str] = None):
+        if lora_dir and not os.path.isfile(os.path.join(lora_dir, 'adapter.json')):
+            raise Drama3ServerError(f'no LoRA adapter (adapter.json) in {lora_dir}.')
         if not env_prefix or not os.path.isdir(env_prefix):
             raise Drama3ServerError(
                 f'the sglang-omni env is not at {env_prefix!r}; Crucible names it in '
@@ -189,6 +195,7 @@ class SglServedBackend:
             raise Drama3ServerError(f'no Drama 3 model directory at {model_dir}.')
         self.env_prefix = env_prefix
         self.model_dir = model_dir
+        self.lora_dir = lora_dir
         self.codec_dir = codec_dir or model_dir
         self.port = int(port)
         self.width = int(width)
@@ -217,7 +224,8 @@ class SglServedBackend:
     def spec(self) -> BackendSpec:
         return BackendSpec(kind='served', name='sglang-omni', version='0.2.0',
                            base_url=self.base_url, server_log=self.server_log,
-                           notes=f'fishaudio_drama3 on {self.model_dir}, width {self.width}')
+                           notes=f'fishaudio_drama3 on {self.model_dir}, width {self.width}'
+                                 + (f' + LoRA adapter {self.lora_dir}' if self.lora_dir else ''))
 
     def launch_environment(self) -> dict:
         env = dict(os.environ)
@@ -227,6 +235,12 @@ class SglServedBackend:
                     CODEC_ENV: self.codec_dir, PORT_ENV: str(self.port),
                     WIDTH_ENV: str(self.width), CONTEXT_ENV: str(self.context),
                     FRACTION_ENV: f'{self.fraction:g}'})
+        # The env patch sglang-omni-drama3-lora reads this at model load; unset (every fused
+        # and base voice) it does nothing, and a stray value from the caller's own
+        # environment must not turn an adapter on.
+        env.pop(LORA_ENV, None)
+        if self.lora_dir:
+            env[LORA_ENV] = self.lora_dir
         return env
 
     def start(self) -> None:

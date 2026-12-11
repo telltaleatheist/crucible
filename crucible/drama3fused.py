@@ -276,11 +276,31 @@ def install(
     }
     if test:
         voice[TEST_KEY] = True
-    # CRU-62/63: how the voice packs. A flag beats voice.json, which beats what an earlier
-    # install of this voice id states (a re-install must not drop a cap or a pace somebody
-    # set since). Render history is a job option now (CRU-63), never the voice's.
+    apply_pacing(
+        voice, "mlx-darwin", document, voice_id, say=say, target_chars=target_chars,
+        max_chars=max_chars, max_chars_basis=max_chars_basis)
+    write_home_voice(voice_id, {"voice": voice})
+    say(f"installed {voice_id}{' (test: loadable by name, never offered)' if test else ''}")
+    return Installed(voice_id=voice_id, gguf=gguf, built=built, flags=flags)
+
+
+def apply_pacing(
+    voice: dict[str, Any],
+    backend_kind: str,
+    document: dict[str, Any],
+    voice_id: str,
+    *,
+    say: Callable[[str], None],
+    target_chars: int | None = None,
+    max_chars: int | None = None,
+    max_chars_basis: str | None = None,
+) -> None:
+    """Fill `voice`'s pace, caps and guards (CRU-62/63): how the voice packs. A flag beats
+    voice.json, which beats what an earlier install of this voice id states (a re-install
+    must not drop a cap or a pace somebody set since). Render history is a job option now
+    (CRU-63), never the voice's. Shared by install-fused and the adapter install."""
     before = _installed_voice(voice_id)
-    before_arm = (before.get("backends") or {}).get("mlx-darwin") or {}
+    before_arm = (before.get("backends") or {}).get(backend_kind) or {}
     if before.get("pace_guard"):
         voice["pace_guard"] = before["pace_guard"]
     if before.get("pause_cap_s"):
@@ -310,9 +330,6 @@ def install(
     if cap is None:
         cap = DEFAULT_MAX_CHARS
     if cap is not None:
-        arm = voice["backends"]["mlx-darwin"]
+        arm = voice["backends"][backend_kind]
         arm["max_chars"] = int(cap)
         arm["max_chars_basis"] = basis or "placeholder"
-    write_home_voice(voice_id, {"voice": voice})
-    say(f"installed {voice_id}{' (test: loadable by name, never offered)' if test else ''}")
-    return Installed(voice_id=voice_id, gguf=gguf, built=built, flags=flags)

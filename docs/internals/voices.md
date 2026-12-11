@@ -250,6 +250,13 @@ and `crucible voices export` write them back when present.
   absent.
 - `fingerprint` is `<id>@<identity>` in both cases. `weights_identity` is the
   single reader of "revision, else identity".
+- **`adapter`** (Drama 3 only, `kind = "checkpoint"`, a LOCAL arm): an absolute
+  directory holding a LoRA adapter (`adapter.safetensors` + `adapter.json`, the format
+  of `crucible_higgs.engine.drama3.lora`). The arm's `path` is then the BASE (the pulled
+  drama3-zeroshot weights) and its `identity` names base and adapter together
+  (`<base revision>+lora-<sha12>`); the engine applies the LoRA at run time on MLX and
+  sglang-omni. The opt-in alternative to `install-fused`: `crucible voices convert-lora`
+  then `install-lora`. Written to the voices document as `loraDir`.
 - `weights_of` makes a voice share its base's download (Owen, 2026-09-24:
   *"lets reduce it to a single copy of everything"*). The base must be served,
   must not itself be an alias, and must pin the same repo and revision.
