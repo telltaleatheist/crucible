@@ -746,7 +746,7 @@ DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
 
 DRAMA3_LORA_SCRIPT = "patch_sglang_omni_drama3_lora.py"
 DRAMA3_LORA_TAG = (
-    "# PATCH (crucible drama3-lora v2,envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+    "# PATCH (crucible drama3-lora v2, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
 )
 #: The server variable naming the adapter directory the patched model applies at load.
 DRAMA3_LORA_ENV = "DRAMA3_SGL_LORA"

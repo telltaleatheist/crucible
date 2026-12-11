@@ -41,8 +41,8 @@ THE TWO HALVES, and why they differ
 
 ROW ORDER. B's rows follow the checkpoint's row order, and sglang's loaders place each
 checkpoint tensor as one contiguous row block, in this order, with no permutation (read in
-sglang 0.5.10, srt/models/qwen3_5.py and srt/layers/linear.py; the env pins 0.5.22, whose
-source was not available to read): QKVParallelLinear puts q_proj (query AND gate, 2*H*D rows,
+sglang 0.5.10 and re-read in the INSTALLED 0.5.22, srt/models/qwen3_5.py and
+srt/layers/linear.py: identical placement): QKVParallelLinear puts q_proj (query AND gate, 2*H*D rows,
 left as the checkpoint has them: the layer splits them per head after the matmul), then k, then
 v; in_proj_qkvz puts in_proj_qkv, then in_proj_z (`_make_packed_weight_loader` splits a
 (0, 1, 2) shard by output_sizes and calls the int shard loader, which narrows at the running
@@ -425,7 +425,10 @@ def attach_backbone(backbone, dtype=None) -> int:
             raise RuntimeError(
                 f"the LoRA adapter's hooks did not run on {len(missing)} of {len(expected)} "
                 f"backbone linears after one forward (e.g. {missing[0]}); sglang reaches them "
-                "some way a forward hook does not see, and this voice would render as the base"
+                "some way a forward hook does not see, and this voice would render as the base "
+                "(sglang 0.5.22's Qwen3_5GatedDeltaNet packs in_proj_qkvz and in_proj_ba into "
+                "one GEMM when both are unquantized bf16; the int4 base quantizes in_proj_qkvz, "
+                "so it should not, and a bf16 dense folder with an adapter would)"
             )
         _say(f"backbone: all {len(expected)} adapted linears ran their low-rank path")
         handle[0].remove()

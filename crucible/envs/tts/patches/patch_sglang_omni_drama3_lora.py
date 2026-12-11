@@ -51,7 +51,7 @@ TARGET = "sglang_model.py"
 RUNTIME_SOURCE = "crucible_drama3_lora.py"
 RUNTIME_TARGET = "crucible_lora.py"
 
-TAG = "# PATCH (crucible drama3-lora v2,envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+TAG = "# PATCH (crucible drama3-lora v2, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
 
 EDITS = (
     (
