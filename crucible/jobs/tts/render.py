@@ -1047,10 +1047,17 @@ class TtsJobType:
             None if options is None else options.lane_scope,
         )
         if history != "none":
+            scope = None if options is None else options.lane_scope
+            gaps = sum(1 for seed in seeds if seed.get("before") is not None)
             ctx.note(
-                f"history {history}: each chapter renders in order, every chunk with "
-                "its chapter's accepted takes"
-                + (f"; resuming from {len(seeds)} take(s)" if seeds else "")
+                (f"history {history}, lanes by book: each lane renders in order, every chunk "
+                 + ("with the book's anchor and its lane's last accepted take"
+                    if history == "anchor+previous" else "with its lane's last accepted take")
+                 + " (lanes carry across chapters)" if scope == "book" else
+                 f"history {history}, lanes by chapter: each chapter renders in order, every "
+                 "chunk with its chapter's accepted takes")
+                + (f"; resuming {gaps} gap(s) from their seeds" if gaps else
+                   f"; resuming from {len(seeds)} take(s)" if seeds else "")
             )
 
         ctx.expect_chunks(tally.total)
