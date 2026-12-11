@@ -483,7 +483,9 @@ def test_book_scope_has_one_anchor_and_a_lane_carries_previous_across_chapters(
             assert seen[after] == ["A0.", before]              # previous carries across chapters
 
 
-def test_a_lane_sends_its_next_chunk_on_the_previous_takes_codes(worker, tmp_path) -> None:
+@pytest.mark.parametrize("as_numpy", [False, True])  # sglang lists, MLX numpy
+def test_a_lane_sends_its_next_chunk_on_the_previous_takes_codes(worker, tmp_path,
+                                                                as_numpy) -> None:
     """Owen, 2026-12-10: with pace_guard log and history from the codes, a lane's next
     chunk goes out once the previous take's codes exist, before its audio; the prompts are
     exactly the ones the audio would have given."""
@@ -520,7 +522,8 @@ def test_a_lane_sends_its_next_chunk_on_the_previous_takes_codes(worker, tmp_pat
                 in_flight.add(request.text)
                 asked.append((request.text, [t for t, _ in previous_takes or ()]))
             if on_codes is not None:
-                on_codes([[1] * 50] * 10)          # the codes are in ...
+                codes = [[1] * 50] * 10
+                on_codes(np.array(codes, dtype=np.int32) if as_numpy else codes)  # in ...
             time.sleep(0.2)                        # ... the audio comes later
             with lock:
                 in_flight.discard(request.text)
