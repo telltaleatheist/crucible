@@ -561,6 +561,14 @@ class Drama3Batcher:
             self._prefix_cache.popitem(last=False)
         return tuple([_copy_cache(c) for c in group] for group in snapshot), end
 
+    def forget_prefixes(self) -> int:
+        """Drop the kept prompt-prefix KV snapshots: they were computed through the weights a
+        swapped-out adapter made, and a prompt prefilled through another adapter is not this
+        voice's. The anchors' codes (the codec's, adapter-free) stay. Returns how many."""
+        dropped = len(self._prefix_cache)
+        self._prefix_cache.clear()
+        return dropped
+
     def _join(self, request: RowRequest):
         started = time.perf_counter()
         prepared = self._prefill(request)

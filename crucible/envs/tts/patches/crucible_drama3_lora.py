@@ -66,8 +66,16 @@ import torch
 
 #: envpatches' SGLANG_OMNI_DRAMA3_LORA_RUNTIME looks for this line in the installed copy, so an
 #: env patched with an older runtime is refreshed (bump it with any change to this file).
-RUNTIME_VERSION = "crucible drama3-lora runtime v3"
+RUNTIME_VERSION = "crucible drama3-lora runtime v4"
 ENV = "DRAMA3_SGL_LORA"
+#: The rank every backbone buffer is built at, when above the first adapter's own (default
+#: SWAP_RANK_FLOOR): an adapter of this rank or lower is swapped in by copying into the same
+#: buffers, which keeps the captured CUDA graphs valid. A smaller adapter is zero-padded.
+RANK_ENV = "DRAMA3_SGL_LORA_MAX_RANK"
+SWAP_RANK_FLOOR = 16
+#: A directory the server watches for hot-swap requests (crucible_higgs sgl_served writes
+#: `request-<id>.json` {"adapter": dir}; the answer is `result-<id>.json`). Unset: no swap.
+SWAP_DIR_ENV = "DRAMA3_SGL_SWAP_DIR"
 META_FILE = "adapter.json"
 WEIGHTS_FILE = "adapter.safetensors"
 FORMAT = "crucible-drama3-lora"
@@ -125,6 +133,7 @@ class Adapter:
         if abs(self.scale - float(meta["alpha"]) / self.rank) > 1e-9 * max(1.0, self.scale):
             raise RuntimeError(f"{directory}: scale is not alpha / rank")
         self.targets: dict = meta["targets"]
+        self.meta = meta
         experts = sorted(m for m, t in self.targets.items() if t.get("kind") == "experts")
         if experts:
             raise NotImplementedError(
@@ -144,7 +153,21 @@ class Adapter:
             self.tensors[module] = (a.float(), b.float())
 
 
-_state: dict = {"adapter": None}
+_state: dict = {
+    "adapter": None,
+    # the adapter the hooks were built for: what a later one must fit
+    "frame": None,
+    # hot swap (attach_backbone / attach_tower fill these in)
+    "capacity": None, "modules": None, "paths": None, "dtype": None, "device": None,
+    "tower_source": None, "decoder": None, "loader": None, "tower_ptrs": None,
+}
+
+
+def rank_capacity(adapter: "Adapter") -> int:
+    """The rank the backbone buffers are built at: the adapter's own, the floor, or the
+    environment's, whichever is largest."""
+    raw = (os.environ.get(RANK_ENV) or "").strip()
+    return max(adapter.rank, int(raw) if raw else SWAP_RANK_FLOOR)
 
 
 def _adapter() -> Optional[Adapter]:
@@ -257,6 +280,21 @@ def merge_tower(weights):
     adapter = _adapter()
     if adapter is None:
         return weights
+    weights = list(weights)
+    # Hot swap needs the weights as the checkpoint has them: kept on the CPU (the tower is a
+    # few hundred MB), each with the device it came on, so a later adapter is merged from
+    # these and never from an already-merged copy.
+    _state["tower_source"] = [
+        (name, tensor.detach().to("cpu", copy=True), tensor.device) for name, tensor in weights
+    ]
+    merged, seen = _merge_tower_weights(weights, adapter)
+    _say(f"tower: merged {len(seen)} adapted modules into the bf16 weights as they load")
+    return merged
+
+
+def _merge_tower_weights(weights, adapter: "Adapter"):
+    """([(name, tensor)] with the adapter's tower modules merged, the set merged). Refuses an
+    adapter tower target the checkpoint did not carry."""
     wanted = {m for m in adapter.targets if _TOWER.match(m)}
     merged = []
     seen = set()
@@ -279,8 +317,7 @@ def merge_tower(weights):
             f"the adapter adapts {len(missing)} tower modules the checkpoint did not carry "
             f"(e.g. {missing[0]})"
         )
-    _say(f"tower: merged {len(seen)} adapted modules into the bf16 weights as they load")
-    return merged
+    return merged, seen
 
 
 # ---- the backbone: a low-rank path beside each linear ----------------------------------
@@ -330,9 +367,25 @@ def _make_hook(path: _Path, fired: set):
     return hook
 
 
-def plan_backbone(adapter: Adapter, modules: dict, dtype, device):
-    """{sglang module name: _Path} for every adapted backbone module, checked against the
-    modules `modules` ({(layer, 'self_attn.qkv_proj'): module}) the model actually has."""
+def _pad_rank(a, b, rank: int):
+    """A [r, in] and B [out, r] zero-padded to `rank` (exactly the same low-rank product)."""
+    have = a.shape[0]
+    if have == rank:
+        return a, b
+    if have > rank:
+        raise RuntimeError(f"rank {have} does not fit buffers built for rank {rank}")
+    a = torch.cat([a, a.new_zeros(rank - have, a.shape[1])], dim=0)
+    b = torch.cat([b, b.new_zeros(b.shape[0], rank - have)], dim=1)
+    return a, b
+
+
+def plan_backbone(adapter: Adapter, modules: dict, dtype, device, capacity: Optional[int] = None):
+    """{sglang module name: (module, _Path)} for every adapted backbone module, checked
+    against the modules `modules` ({(layer, 'self_attn.qkv_proj'): module}) the model
+    actually has. `capacity` (default the adapter's rank) is the rank every buffer is built
+    at: a lower-rank adapter is zero-padded to it, so a swap can copy another adapter into
+    the same buffers."""
+    rank = int(capacity or adapter.rank)
     by_layer: dict = {}
     for module in adapter.targets:
         found = _BACKBONE.match(module)
@@ -367,11 +420,12 @@ def plan_backbone(adapter: Adapter, modules: dict, dtype, device):
                 a_list, row0, col0, shards, outs = [], 0, 0, [], 0
                 for part in shard_parts:
                     a, b = adapter.tensors[f"model.language_model.layers.{layer}.{part}"]
+                    a, b = _pad_rank(a, b, rank)
                     a_list.append(a)
                     cols = b.shape[0]
                     bt = (adapter.scale * b).to(dtype).t().contiguous().to(device)
-                    shards.append((col0, col0 + cols, row0, row0 + adapter.rank, bt))
-                    row0 += adapter.rank
+                    shards.append((col0, col0 + cols, row0, row0 + rank, bt))
+                    row0 += rank
                     col0 += cols
                 size = _linear_size(module)
                 a_cat = torch.cat(a_list, dim=0)
@@ -424,7 +478,10 @@ def attach_backbone(backbone, dtype=None) -> int:
             modules[module_key(found)] = module
     dtype = _activation_dtype(modules, dtype)
     device = _module_device(modules)
-    paths = plan_backbone(adapter, modules, dtype, device)
+    capacity = rank_capacity(adapter)
+    paths = plan_backbone(adapter, modules, dtype, device, capacity)
+    _state.update(capacity=capacity, modules=modules, paths=paths, dtype=dtype, device=device,
+                  frame=adapter)
     fired: set = set()
     for name, (module, path) in paths.items():
         module.register_forward_hook(_make_hook(path, fired))
@@ -448,7 +505,195 @@ def attach_backbone(backbone, dtype=None) -> int:
 
     handle.append(backbone.register_forward_hook(check))
     _say(
-        f"backbone: {len(paths)} sglang linears (rank {adapter.rank}, scale {adapter.scale:g}, "
-        f"{dtype}) hooked, {total / 2 ** 20:.1f} MiB on {device}"
+        f"backbone: {len(paths)} sglang linears (rank {adapter.rank} in rank-{capacity} "
+        f"buffers, scale {adapter.scale:g}, {dtype}) hooked, {total / 2 ** 20:.1f} MiB on {device}"
     )
+    _start_swap_watcher()
     return len(paths)
+
+
+# ---- hot swap: another adapter into the same buffers -----------------------------------------
+
+
+class SwapRefused(RuntimeError):
+    """The adapter cannot replace the loaded one in place; nothing changed. The caller
+    reloads the server instead."""
+
+
+class SwapFatal(RuntimeError):
+    """A swap failed after weights were already replaced: the server's weights are no
+    adapter's. The caller must restart the server."""
+
+
+def _pins(meta: dict):
+    bases = meta.get("bases") or {}
+    return bases.get(meta.get("trained_against") or "cuda-linux") or bases.get("cuda-linux")
+
+
+def swap_refusal(loaded: Adapter, new: Adapter, capacity: int) -> Optional[str]:
+    """Why `new` cannot replace `loaded` in the buffers built for `capacity` rank, or None.
+    The same rules as crucible_higgs.engine.drama3.lora.swap_refusal (that module cannot be
+    imported in the server's env): the rank fits, the same base, the same modules."""
+    if new.rank > capacity:
+        return (f"rank {new.rank} is above the {capacity} this server reserved; a swap only "
+                "takes the same rank or lower")
+    if _pins(loaded.meta) != _pins(new.meta):
+        return f"it was trained against {_pins(new.meta)!r}, the loaded one against {_pins(loaded.meta)!r}"
+    for module, target in new.targets.items():
+        have = loaded.targets.get(module)
+        if have is None:
+            if _TOWER.match(module):
+                continue            # the tower is re-merged from the checkpoint: no structure
+            return f"it adapts {module}, which no hook was built for"
+        if (have["in"], have["out"]) != (target["in"], target["out"]):
+            return f"{module} has another shape"
+    return None
+
+
+def attach_tower(decoder, loader) -> None:
+    """Remember the tower's live module and the function that loads checkpoint tensors into
+    it (`load_audio_decoder_weights`), so a swap can load the re-merged weights through the
+    same path, in place. Records where the parameters live: a swap that moved one is fatal."""
+    if _adapter() is None:
+        return
+    _state["decoder"] = decoder
+    _state["loader"] = loader
+    _state["tower_ptrs"] = _tower_pointers(decoder)
+
+
+def _tower_pointers(decoder) -> dict:
+    found = {}
+    for name, tensor in decoder.named_parameters():
+        found[name] = (tensor.data_ptr(), tuple(tensor.shape))
+    for name, tensor in decoder.named_buffers():
+        found["buffer:" + name] = (tensor.data_ptr(), tuple(tensor.shape))
+    return found
+
+
+@torch.no_grad()
+def swap(directory: str) -> dict:
+    """Replace the loaded adapter with the one in `directory`, in place. Call only between
+    requests (Crucible stops sending, and nothing is running, before it asks).
+
+      backbone   copy_ the new A and B into the persistent buffers the hooks (and any
+                 captured CUDA graph) read; a lower rank is zero-padded; a hooked linear the
+                 new adapter does not adapt is zeroed
+      tower      re-merge from the checkpoint's own bf16 weights (kept on the CPU) and load
+                 them through the same loader into the same parameters; the parameters'
+                 addresses are checked afterwards, because a graph that read the old ones
+                 would otherwise render a mixture
+
+    Raises SwapRefused with nothing changed, or SwapFatal after weights moved."""
+    import time
+
+    started = time.perf_counter()
+    old = _state["adapter"]
+    if old is None or _state["paths"] is None:
+        raise SwapRefused("no adapter is loaded on this server")
+    new = Adapter(directory)
+    why = swap_refusal(_state["frame"], new, _state["capacity"])
+    if why:
+        raise SwapRefused(f"{os.path.basename(directory.rstrip('/'))}: {why}")
+    tower_targets = {m for m in new.targets if _TOWER.match(m)}
+    old_tower = {m for m in old.targets if _TOWER.match(m)}
+    if (tower_targets or old_tower) and (
+        _state["decoder"] is None or _state["loader"] is None or _state["tower_source"] is None
+    ):
+        raise SwapRefused("the tower's loader was not recorded (the env patch is older than the swap)")
+    dtype, device = _state["dtype"], _state["device"]
+    planned = plan_backbone(new, _state["modules"], dtype, device, _state["capacity"])
+    live = _state["paths"]
+    for name, (_, path) in planned.items():
+        if name not in live:
+            raise SwapRefused(f"the new adapter hooks {name}, which the loaded one did not")
+        have = live[name][1]
+        if have.a_t.shape != path.a_t.shape or [s[4].shape for s in have.shards] != [
+            s[4].shape for s in path.shards
+        ]:
+            raise SwapRefused(f"{name}: the new buffers are another shape")
+    merged = None
+    if tower_targets or old_tower:
+        source = [(n, t.to(dev)) for n, t, dev in _state["tower_source"]]
+        merged, _ = _merge_tower_weights(source, new)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    # ---- from here weights are replaced ----
+    try:
+        for name, (_, have) in live.items():
+            if name in planned:
+                path = planned[name][1]
+                have.a_t.copy_(path.a_t)
+                for mine, theirs in zip(have.shards, path.shards):
+                    mine[4].copy_(theirs[4])
+            else:
+                have.a_t.zero_()
+                for shard in have.shards:
+                    shard[4].zero_()
+        if merged is not None:
+            _state["loader"](_state["decoder"], merged)
+            if _tower_pointers(_state["decoder"]) != _state["tower_ptrs"]:
+                raise SwapFatal(
+                    "the tower's loader moved a parameter instead of writing into it; a captured "
+                    "graph would read the old weights")
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    except SwapFatal:
+        raise
+    except Exception as exc:  # noqa: BLE001 - weights may be half replaced
+        raise SwapFatal(f"{type(exc).__name__}: {exc}") from exc
+    _state["adapter"] = new
+    os.environ[ENV] = directory
+    seconds = time.perf_counter() - started
+    _say(f"swapped adapter -> {os.path.basename(directory.rstrip('/'))} (rank {new.rank} in "
+         f"rank-{_state['capacity']} buffers) in {seconds:.2f} s")
+    return {"seconds": round(seconds, 3), "rank": new.rank, "capacity": _state["capacity"],
+            "backbone": len(planned), "tower": len(tower_targets)}
+
+
+def _answer(directory: str, request_id: str, payload: dict) -> None:
+    final = os.path.join(directory, f"result-{request_id}.json")
+    with open(final + ".partial", "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+    os.replace(final + ".partial", final)
+
+
+def serve_swap_requests(directory: str, stop=None, poll: float = 0.1) -> None:
+    """Run hot-swap requests from `directory` one at a time until `stop` (a threading.Event)
+    is set: `request-<id>.json` {"adapter": dir} -> `result-<id>.json` {"ok": true, ...} or
+    {"ok": false, "fatal": bool, "error": ...}. Crucible's request means the server is idle."""
+    import glob
+    import threading
+    import time
+
+    stop = stop or threading.Event()
+    while not stop.is_set():
+        for path in sorted(glob.glob(os.path.join(directory, "request-*.json"))):
+            request_id = os.path.basename(path)[len("request-"):-len(".json")]
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    asked = json.load(handle)
+                os.remove(path)
+            except (OSError, ValueError):
+                continue                       # half written: the next pass reads it whole
+            try:
+                answer = {"ok": True, **swap(str(asked["adapter"]))}
+            except SwapRefused as exc:
+                answer = {"ok": False, "fatal": False, "error": str(exc)}
+            except Exception as exc:  # noqa: BLE001 - reported, never raised into sglang
+                answer = {"ok": False, "fatal": isinstance(exc, SwapFatal),
+                          "error": f"{type(exc).__name__}: {exc}"}
+            _answer(directory, request_id, answer)
+        time.sleep(poll)
+
+
+def _start_swap_watcher() -> None:
+    directory = (os.environ.get(SWAP_DIR_ENV) or "").strip()
+    if not directory:
+        return
+    import threading
+
+    os.makedirs(directory, exist_ok=True)
+    threading.Thread(
+        target=serve_swap_requests, args=(directory,), name="crucible-lora-swap", daemon=True
+    ).start()
+    _say(f"hot swap: watching {directory}")

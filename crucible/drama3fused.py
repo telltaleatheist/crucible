@@ -294,12 +294,16 @@ def apply_pacing(
     target_chars: int | None = None,
     max_chars: int | None = None,
     max_chars_basis: str | None = None,
+    carry_from: str | None = None,
 ) -> None:
     """Fill `voice`'s pace, caps and guards (CRU-62/63): how the voice packs. A flag beats
     voice.json, which beats what an earlier install of this voice id states (a re-install
-    must not drop a cap or a pace somebody set since). Render history is a job option now
+    must not drop a cap or a pace somebody set since), which beats `carry_from`'s: another
+    installed voice (the fused build an adapter replaces) whose pace, caps and guards this
+    one inherits when its own id has no earlier install. Render history is a job option now
     (CRU-63), never the voice's. Shared by install-fused and the adapter install."""
-    before = _installed_voice(voice_id)
+    before = _installed_voice(voice_id) or (
+        _installed_voice(carry_from) if carry_from else {})
     before_arm = (before.get("backends") or {}).get(backend_kind) or {}
     if before.get("pace_guard"):
         voice["pace_guard"] = before["pace_guard"]

@@ -141,6 +141,22 @@ def _base(config: Config, backend_kind: str, document: dict[str, Any]) -> tuple[
     return Path(found.path), spec.revision, None
 
 
+def _display(document: dict[str, Any], voice_id: str, test: bool, production: bool,
+             display: str | None, like: str | None) -> str:
+    """The voice's display name (see `install`)."""
+    if display:
+        return display
+    for earlier in (voice_id, like):
+        if earlier is None:
+            continue
+        kept = drama3fused._installed_voice(earlier).get("display")
+        if kept and not (production and ", TEST)" in kept):
+            return kept
+    if production:
+        return str(document["voice"])
+    return f"{document['voice']} (Drama 3 LoRA adapter{', TEST' if test else ''})"
+
+
 def _place(adapter_dir: Path, sha: str, say: Callable[[str], None]) -> tuple[Path, bool]:
     """The adapter under voices/_adapters/<sha12>/, so the manifest does not depend on where
     the export was left. A file already there is this adapter (the directory is keyed by the
@@ -160,6 +176,62 @@ def _place(adapter_dir: Path, sha: str, say: Callable[[str], None]) -> tuple[Pat
     return target, True
 
 
+def _trained_base_module():
+    """crucible_higgs.engine.drama3.trained_base, loaded by path (stdlib at import; MLX is
+    imported only inside its build)."""
+    path = WORKER_ROOT / "crucible_higgs" / "engine" / "drama3" / "trained_base.py"
+    spec = importlib.util.spec_from_file_location("crucible_drama3_trained_base", path)
+    module = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def ensure_trained_base(
+    config: Config,
+    backend_kind: str,
+    adapter_dir: Path,
+    *,
+    say: Callable[[str], None] = print,
+    run: Callable[..., Any] = subprocess.run,
+) -> Path | None:
+    """The trained base an adapter runs over on the Mac (`<voices>/_trained_base/<key>`, the
+    int4 checkpoint's own dense linears held exactly in MLX 4-bit plus its bf16 tower), built
+    here when it is missing, so installing an adapter needs no hand step. None on the PC: the
+    sglang server's base IS the int4 checkpoint. Built from the pin the adapter names, in
+    the tts env (MLX), under a `.partial` name and renamed whole."""
+    if backend_kind != MLX_DARWIN:
+        return None
+    fmt = _format_module()
+    pin = fmt.base_pin(fmt.load_adapter(str(adapter_dir)).meta)
+    if not pin:
+        raise AdapterInstallError(
+            f"{adapter_dir}/adapter.json names no base it was trained against (bases), so no "
+            "trained base can be built for it; convert it again with --voice-json")
+    trained = _trained_base_module()
+    target = home_voices_dir() / trained.ROOT_NAME / trained.key(pin)
+    if (target / trained.META_FILE).is_file() and (target / trained.WEIGHTS_FILE).is_file():
+        return target
+    python = jobenv.require_env(config.home, jobenv.tts_env(DRAMA3, backend_kind, None), backend_kind)
+    partial = target.with_name(target.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    say(f"building the trained base for {pin} (~2.4 GB fetched by range reads; once per base)")
+    done = run([str(python), "-m", "crucible_higgs.engine.drama3.trained_base", "build",
+                str(partial), "--pin", pin],
+               env={**os.environ, "PYTHONPATH": str(WORKER_ROOT)},
+               capture_output=True, text=True, check=False)
+    if done.returncode != 0:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise AdapterInstallError(f"the trained base build failed:\n{done.stderr[-3000:]}")
+    shutil.rmtree(target, ignore_errors=True)
+    partial.replace(target)
+    say(f"trained base placed at {target}")
+    return target
+
+
 def install(
     config: Config,
     backend_kind: str,
@@ -170,7 +242,20 @@ def install(
     target_chars: int | None = None,
     max_chars: int | None = None,
     max_chars_basis: str | None = None,
+    production: bool = False,
+    display: str | None = None,
+    like: str | None = None,
+    run: Callable[..., Any] = subprocess.run,
 ) -> Installed:
+    """Place the adapter, make sure its base exists (the Mac builds the trained base when
+    it is missing), and write the voice manifest.
+
+    `production` makes an ordinary voice of an export that says `status: test`: listed in
+    /v1/voices and the catalog like any other, not a screening voice. `display` names it;
+    without one an earlier install of this id keeps its display, else `like`'s (the fused
+    voice this adapter replaces), else the export's voice name (production) or that name
+    with "(Drama 3 LoRA adapter)" (not). `like` also lends its pace, caps and guards where
+    this id's own earlier install states none, as install-fused carries them forward."""
     if backend_kind not in (CUDA_LINUX, MLX_DARWIN):
         raise AdapterInstallError(f"no Drama 3 adapter runs on {backend_kind}")
     fmt = _format_module()
@@ -189,10 +274,13 @@ def install(
     base_path, revision, base_file = _base(config, backend_kind, document)
     sha = adapter.meta["sha256"]
     placed, copied = _place(adapter_dir, sha, say)
+    ensure_trained_base(config, backend_kind, placed, say=say, run=run)
     identity = f"{revision[:12]}+lora-{sha[:12]}"
     manifest = engine_voices()[BASE_VOICE]
     base_arm = manifest.spec(backend_kind)
-    test = document.get("status") == "test"
+    test = document.get("status") == "test" and not production
+    if like is not None and not drama3fused._installed_voice(like):
+        raise AdapterInstallError(f"--like {like!r}: no installed voice of that id to carry from")
     arm: dict[str, Any] = {
         "path": str(base_path),
         "identity": identity,
@@ -210,7 +298,7 @@ def install(
         arm["files"] = [base_file]
     voice: dict[str, Any] = {
         "id": voice_id,
-        "display": f"{document['voice']} (Drama 3 LoRA adapter{', TEST' if test else ''})",
+        "display": _display(document, voice_id, test, production, display, like),
         "kind": "checkpoint",
         "narrator_engine": DRAMA3,
         "language": "en",
@@ -221,7 +309,7 @@ def install(
     if test:
         voice[TEST_KEY] = True
     apply_pacing(voice, backend_kind, document, voice_id, say=say, target_chars=target_chars,
-                 max_chars=max_chars, max_chars_basis=max_chars_basis)
+                 max_chars=max_chars, max_chars_basis=max_chars_basis, carry_from=like)
     write_home_voice(voice_id, {"voice": voice})
     say(f"installed {voice_id} as an adapter over {base_path}"
         f"{' (test: loadable by name, never offered)' if test else ''}")

@@ -170,6 +170,11 @@ class ResidentVoice:
     # (memory_bytes_estimate, max_num_seqs, mem_fraction, context_length): Settings
     # compares them with the file to say a voice on the card is running older ones.
     levers: dict[str, Any] | None = None
+    # A Drama 3 adapter voice: the adapter directory the engine runs and the base directory
+    # under it. Another adapter voice with the same `base`, backend and levers is swapped in
+    # place instead of reloaded (jobs/tts/common.py try_swap_voice).
+    adapter: str | None = None
+    base: str | None = None
 
     @property
     def id(self) -> str:
@@ -1072,6 +1077,48 @@ class Residency:
             "memory_bytes_estimate": resident.memory_bytes_estimate,
             "measured_bytes": self._measured,
             "since": resident.loaded_at,
+        })
+        return resident
+
+    def swap_resident(
+        self,
+        kind: str,
+        subject_id: str,
+        swap: Callable[[Resident], Resident],
+        *,
+        say: Callable[[str], None],
+    ) -> Resident:
+        """Make `subject_id` the resident by changing what the resident engine holds IN
+        PLACE (a Drama 3 adapter swapped over the loaded base), with no process stopped.
+
+        The same gates as `occupy`: nothing may hold the engine (a render job or a stream
+        mid-conversation refuses this by name, and a job that holds it for itself may swap
+        from its own thread), and nothing is stopping. `swap(previous)` does the work and
+        returns the new resident record; when it raises, the previous record stands and the
+        caller falls back to a full load."""
+        self._refuse_mutation_if_claimed(f"swap to {subject_id}")
+        self.refuse_if_stopping(f"swap to {subject_id}")
+        previous = self._resident
+        if previous is None or previous.kind != kind or self._engine is None:
+            raise EngineError(f"nothing of kind {kind} is resident to swap {subject_id} into")
+        self.begin_warming(subject_id, kind)
+        try:
+            resident = swap(previous)
+        finally:
+            self.end_warming()
+        if resident.kind != kind or resident.id != subject_id:
+            raise EngineError(
+                f"swapping to the {kind} {subject_id!r} produced the {resident.kind} "
+                f"{resident.id!r}; that is a bug in the job package that built it")
+        self._resident = resident
+        say(f"{subject_id} is resident (swapped in place from {previous.id}; nothing restarted)")
+        self._record_residents()
+        self.events.publish(CARD, "card.loaded", {
+            **_card_change(resident.id, resident.kind, engine_name(resident)),
+            "memory_bytes_estimate": resident.memory_bytes_estimate,
+            "measured_bytes": self._measured,
+            "since": resident.loaded_at,
+            "swapped_from": previous.id,
         })
         return resident
 

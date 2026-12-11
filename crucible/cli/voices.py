@@ -651,7 +651,29 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     voices_lora.add_argument("--max-chars", type=int, default=None)
     voices_lora.add_argument(
         "--max-chars-basis", choices=("measured", "placeholder"), default=None)
+    voices_lora.add_argument(
+        "--production", action="store_true",
+        help="install a status:test export as an ordinary voice: listed in /v1/voices and the "
+        "catalog like any other, not a screening voice")
+    voices_lora.add_argument(
+        "--display", default=None,
+        help="the voice's display name (default: an earlier install of this id keeps its own, "
+        "else --like's, else the export's voice name)")
+    voices_lora.add_argument(
+        "--like", default=None, metavar="VOICE_ID",
+        help="an installed voice (the fused build this adapter replaces) whose display, pace, "
+        "chunk caps and guards this voice inherits where its own id has none, as install-fused "
+        "carries them across a re-install")
     voices_lora.set_defaults(func=cmd_voices_install_lora)
+
+    voices_retire = voice_commands.add_parser(
+        "retire-fused",
+        help="list the fused Drama 3 builds an installed, verified adapter makes redundant "
+        "(never deletes anything)",
+    )
+    voices_retire.add_argument(
+        "--json", action="store_true", help="the report as JSON")
+    voices_retire.set_defaults(func=cmd_voices_retire_fused)
 
 
 def caller_path(raw: str) -> Path:
@@ -715,9 +737,25 @@ def cmd_voices_install_lora(args: argparse.Namespace) -> int:
     try:
         done = drama3lora.install(
             config, backend.kind, adapter, args.id, target_chars=args.target_chars,
-            max_chars=args.max_chars, max_chars_basis=args.max_chars_basis)
+            max_chars=args.max_chars, max_chars_basis=args.max_chars_basis,
+            production=args.production, display=args.display, like=args.like)
     except (drama3lora.AdapterInstallError, VoiceError, jobenv.EnvError) as exc:
         return _fail(str(exc))
     print(f"{done.voice_id}: {done.identity} ({'placed' if done.copied else 'cached'} "
           f"{done.directory})")
+    return EXIT_OK
+
+
+def cmd_voices_retire_fused(args: argparse.Namespace) -> int:
+    """List what an installed adapter makes redundant; delete nothing."""
+    from .. import drama3retire
+
+    config, backend = common.here()
+    report = drama3retire.report(config, backend.kind)
+    if args.json:
+        import json
+
+        print(json.dumps(report, indent=2))
+    else:
+        print(drama3retire.render(report))
     return EXIT_OK

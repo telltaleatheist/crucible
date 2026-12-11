@@ -93,6 +93,16 @@ class AdapterError(ValueError):
     """An adapter directory or training file this module refuses, by name."""
 
 
+class SwapRefused(AdapterError):
+    """An adapter cannot replace the loaded one in place (rank, base, modules, a request in
+    flight). Nothing changed; the caller reloads the voice instead."""
+
+
+class SwapFatal(RuntimeError):
+    """A swap failed after weights were replaced: the server holds no adapter's weights and
+    must be restarted."""
+
+
 def kind_of(module: str) -> str:
     if _DENSE_NAME.match(module):
         return DENSE
@@ -225,6 +235,44 @@ def load_adapter(directory: str, *, check_sha: bool = False) -> Adapter:
             raise AdapterError(f'{weights} hashes {found}; adapter.json states {meta.get("sha256")}.')
     return Adapter(directory=directory, rank=rank, alpha=float(alpha), scale=float(scale),
                    dtype=dtype, targets=targets, meta=meta)
+
+
+# ---- hot swap: what two adapters must share --------------------------------------------
+
+#: The rank both backends reserve for an adapter that may be swapped for another: an adapter
+#: of this rank or lower fits in place (the smaller one is zero-padded). 16 is the first
+#: adapter's own rank, so a rank-16 adapter pays nothing for it.
+SWAP_RANK_FLOOR = 16
+
+
+def base_pin(meta: dict) -> Optional[str]:
+    """The base an adapter's export was trained against (`adapter.json`'s `bases`, by its
+    `trained_against` machine, else the cuda-linux pin): two adapters on one pin share one
+    base, which is what a swap needs. None when the adapter names none."""
+    bases = meta.get('bases') or {}
+    return bases.get(meta.get('trained_against') or 'cuda-linux') or bases.get('cuda-linux')
+
+
+def swap_refusal(loaded: Adapter, new: Adapter, capacity: int) -> Optional[str]:
+    """Why `new` cannot replace `loaded` in place (the layers are already wrapped or hooked
+    for `loaded`, at `capacity` rank), or None when it can. A refusal means a full reload,
+    never a partial swap."""
+    if new.rank > capacity:
+        return (f'rank {new.rank} is above the {capacity} this load reserved; '
+                'a swap only takes the same rank or lower')
+    if base_pin(loaded.meta) != base_pin(new.meta):
+        return (f'it was trained against {base_pin(new.meta)!r} and the loaded adapter against '
+                f'{base_pin(loaded.meta)!r}')
+    if new.has_experts != loaded.has_experts:
+        return 'one adapts experts and the other does not'
+    for module, target in new.targets.items():
+        have = loaded.targets.get(module)
+        if have is None:
+            return f'it adapts {module}, which the loaded adapter does not (no layer is wrapped there)'
+        if (have['in'], have['out'], have['kind'], have.get('experts')) != (
+                target['in'], target['out'], target['kind'], target.get('experts')):
+            return f'{module} has another shape'
+    return None
 
 
 # ---- names on the MLX model -----------------------------------------------------------

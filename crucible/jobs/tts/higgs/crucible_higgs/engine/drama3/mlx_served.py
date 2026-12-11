@@ -39,6 +39,11 @@ OVERLAY_ENV = 'DRAMA3_MLX_OVERLAY'
 #: A LoRA adapter's directory (adapter.safetensors + adapter.json, see `lora`), applied over
 #: the base at runtime instead of an overlay: the opt-in per-voice alternative to a fused voice.
 ADAPTER_ENV = 'DRAMA3_MLX_ADAPTER'
+#: The rank every adapter wrapper is built at, when above the first adapter's own: a later
+#: adapter up to this rank swaps in place (zero-padded). Unset: the larger of the first
+#: adapter's rank and `lora.SWAP_RANK_FLOOR`, so the usual rank-16 adapters swap freely and a
+#: rank-8 one pads to 16.
+SWAP_RANK_ENV = 'DRAMA3_MLX_LORA_MAX_RANK'
 #: MLX's buffer cache cap, in GB. mlx-audio clears its cache after every chunk; a batch
 #: keeps a bounded one instead.
 CACHE_LIMIT_ENV = 'DRAMA3_MLX_CACHE_LIMIT_GB'
@@ -78,6 +83,33 @@ def overlay_bits():
     if value not in (4, 8):
         raise ValueError(f'{OVERLAY_BITS_ENV}={raw}: 4, 8, or 16 (or unset) for bf16.')
     return value
+
+
+def swap_capacity() -> int:
+    """The rank the adapter wrappers are built at (see SWAP_RANK_ENV)."""
+    from . import lora
+    raw = (os.environ.get(SWAP_RANK_ENV) or '').strip()
+    if not raw:
+        return lora.SWAP_RANK_FLOOR
+    value = int(raw)
+    if value < 1:
+        raise ValueError(f'{SWAP_RANK_ENV}={raw}: a rank is at least 1.')
+    return value
+
+
+def forget_voice_caches(model) -> list:
+    """Clear whatever caches of per-voice prefill the mlx-audio model keeps (any attribute
+    whose name has both 'voice' and 'cache' in it and that can be cleared): a system block
+    prefilled through the swapped-out adapter is not the new adapter's. Returns the names."""
+    cleared = []
+    for name in dir(model):
+        low = name.lower()
+        if 'voice' in low and 'cache' in low:
+            holder = getattr(model, name, None)
+            if hasattr(holder, 'clear') and not callable(holder):
+                holder.clear()
+                cleared.append(name)
+    return cleared
 
 
 def batch_width() -> int:
@@ -167,6 +199,11 @@ class MlxBatchedBackend:
         self._ready = threading.Event()
         self._failed: Optional[BaseException] = None
         self._model = None
+        #: mlx_lora.apply_adapter's result (the wrappers a swap replaces the arrays of).
+        self._adapter_state = None
+        #: Hot-swap requests, run on the MLX thread while no row is in flight.
+        self._control: deque = deque()
+        self._in_flight: list = []
         self.stats = {'rows': 0, 'steps': 0, 'row_steps': 0}
         self._batcher = None
         # CRU-67: the codes behind the latest takes, matched to a written take by identity.
@@ -285,10 +322,79 @@ class MlxBatchedBackend:
             return self._queue.popleft()
 
     def _idle(self) -> bool:
+        """Called by the batcher with no row in flight and nothing to pull: the one place a
+        hot swap runs, so an adapter is never replaced under a row."""
+        while True:
+            self._run_control()
+            with self._lock:
+                if self._stopping:
+                    return False
+                if self._queue:
+                    return True
+                if not self._control:
+                    self._lock.wait(1.0)
+
+    # ---- hot swap -----------------------------------------------------------------
+
+    @property
+    def swappable(self) -> bool:
+        """True when the loaded voice is an adapter over a trained or plain base (not an
+        overlay) and the model is up."""
+        return bool(self.adapter_dir) and self._adapter_state is not None and self.ping()
+
+    @property
+    def adapter_rank_capacity(self) -> int:
+        return int(self._adapter_state['rank']) if self._adapter_state else 0
+
+    def swap_adapter(self, adapter_dir: str, timeout: float = 300.0) -> dict:
+        """Replace the loaded LoRA adapter with the one in `adapter_dir`, in place: no reload
+        of the base, the trained base, the tower or the codec. Runs on the MLX thread between
+        requests; refused (`mlx_lora.SwapRefused`, or Drama3ServerError while a row is
+        queued or running) with nothing changed, and the caller then reloads. Returns
+        {'seconds', 'rank', 'capacity', 'prefixes_dropped', ...}."""
+        from .mlx_lora import SwapRefused
+        if not adapter_dir or not os.path.isdir(adapter_dir):
+            raise SwapRefused(f'the Drama 3 LoRA adapter is not at {adapter_dir!r}.')
+        if not self.swappable:
+            raise SwapRefused('the loaded voice is not an adapter voice on a running backend')
+        future: Future = Future()
         with self._lock:
-            while not self._stopping and not self._queue:
-                self._lock.wait(1.0)
-            return not self._stopping
+            if self._stopping or self._thread is None:
+                raise Drama3ServerDown('the Drama 3 MLX backend is not running.')
+            if self._queue or self._in_flight:
+                raise Drama3ServerError(
+                    'a Drama 3 adapter is only swapped between requests, and rows are queued '
+                    'or running')
+            self._control.append((adapter_dir, future))
+            self._lock.notify_all()
+        return future.result(timeout)
+
+    def _run_control(self) -> None:
+        while True:
+            with self._lock:
+                if not self._control:
+                    return
+                adapter_dir, future = self._control.popleft()
+            try:
+                future.set_result(self._swap_now(adapter_dir))
+            except BaseException as exc:      # noqa: BLE001 - handed to the waiting caller
+                future.set_exception(exc)
+
+    def _swap_now(self, adapter_dir: str) -> dict:
+        import mlx.core as mx
+        from . import mlx_lora
+        started = time.perf_counter()
+        say = lambda m: log(f'[DRAMA3] {m}', flush=True)  # noqa: E731
+        done = mlx_lora.swap_adapter(self._adapter_state, adapter_dir, log=say)
+        mx.eval(self._model.parameters())          # the new arrays exist before the next row
+        dropped = self._batcher.forget_prefixes() if self._batcher is not None else 0
+        cleared = forget_voice_caches(self._model)
+        self.adapter_dir = adapter_dir
+        seconds = time.perf_counter() - started
+        say(f'adapter swap took {seconds:.2f} s ({dropped} prefix snapshot(s) dropped'
+            + (f', caches {cleared} cleared' if cleared else '') + ')')
+        return {**done, 'seconds': round(seconds, 3), 'prefixes_dropped': dropped,
+                'backend': BACKEND_NAME}
 
     def _fail_queue(self, exc: BaseException) -> None:
         with self._lock:
@@ -320,7 +426,8 @@ class MlxBatchedBackend:
             else:
                 say("no trained base built for this adapter's pin: it runs over the MLX "
                     'base, which differs from the one it was trained on (base drift)')
-            apply_adapter(model, self.adapter_dir, log=say)
+            self._adapter_state = apply_adapter(model, self.adapter_dir, log=say,
+                                                capacity=swap_capacity())
         codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
         if codec_dtype:
             # CRU-67 sweep: the DAC in half precision (fp32 is mlx-audio's and the default).
@@ -347,7 +454,7 @@ class MlxBatchedBackend:
         self._ready.set()
         batcher = Drama3Batcher(self._model, self.width)
         self._batcher = batcher
-        in_flight: list = []
+        in_flight = self._in_flight
         flight_lock = threading.Lock()   # retire may run on the decode thread (CRU-67)
 
         def pull():

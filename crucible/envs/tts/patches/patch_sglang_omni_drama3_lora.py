@@ -21,6 +21,12 @@ Unset, the patched file behaves as stock: both new calls return at once.
       Triton tower kernels read them as before); backbone linears get a forward hook that adds
       the low-rank path (CUDA-graph capturable: persistent buffers, no host sync).
 
+HOT SWAP. With DRAMA3_SGL_SWAP_DIR set the runtime watches that directory and, between
+requests, copies another adapter (same base, rank at or below the buffers') into the SAME
+backbone buffers and re-merges the tower into the SAME parameters, so the server stays up and
+its CUDA graphs stay valid (crucible_lora.swap). The tower's loader and module are recorded by
+one more line after attach_backbone (attach_tower).
+
 EXPERTS. The first adapter has none, and a LoRA that adapts the routed experts is refused by
 name at load. To add them, the Marlin MoE call (FusedMoE -> fused_marlin_moe: w13 GEMM,
 activation, w2 GEMM, topk-weighted sum, in one call) has to expose its intermediates: a
@@ -51,7 +57,14 @@ TARGET = "sglang_model.py"
 RUNTIME_SOURCE = "crucible_drama3_lora.py"
 RUNTIME_TARGET = "crucible_lora.py"
 
-TAG = "# PATCH (crucible drama3-lora v2, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+TAG = "# PATCH (crucible drama3-lora v3, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+#: v2 lacked the line that records the tower's loader for hot swap; a v2 file is upgraded in
+#: place (its tag renamed, the one line added), never re-derived.
+TAG_V2 = "# PATCH (crucible drama3-lora v2, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+ATTACH_BACKBONE = "        crucible_lora.attach_backbone(self.model)  "
+ATTACH_TOWER = (
+    "        crucible_lora.attach_tower(self.audio_decoder, load_audio_decoder_weights)  "
+)
 
 EDITS = (
     (
@@ -73,10 +86,22 @@ EDITS = (
     (
         "        load_audio_decoder_weights(self.audio_decoder, decoder_weights)\n",
         "        decoder_weights = crucible_lora.merge_tower(decoder_weights)  " + TAG + "\n"
-        "        load_audio_decoder_weights(self.audio_decoder, decoder_weights)\n"
-        "        crucible_lora.attach_backbone(self.model)  " + TAG + "\n",
+        + "        load_audio_decoder_weights(self.audio_decoder, decoder_weights)\n"
+        + ATTACH_BACKBONE + TAG + "\n"
+        + ATTACH_TOWER + TAG + "\n",
     ),
 )
+
+
+def upgrade_v2(live: str) -> str:
+    """A file patched by v2, as v3 has it: the tag renamed and the attach_tower line added
+    after attach_backbone. Refuses (ANCHOR_NOT_FOUND) a file whose v2 lines are not as v2
+    wrote them."""
+    anchor = ATTACH_BACKBONE + TAG_V2 + "\n"
+    if live.count(anchor) != 1:
+        fail("ANCHOR_NOT_FOUND",
+             f"expected exactly one v2 attach_backbone line, found {live.count(anchor)}")
+    return live.replace(anchor, anchor + ATTACH_TOWER + TAG_V2 + "\n").replace(TAG_V2, TAG)
 
 
 def package_dir(prefix: str) -> str:
@@ -128,6 +153,13 @@ def main() -> None:
     package = package_dir(prefix)
     path = os.path.join(package, TARGET)
     live = read(path)
+    if TAG_V2 in live and TAG not in live:
+        patched = upgrade_v2(live)
+        install_runtime(package)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(patched)
+        print("PATCHED " + path)
+        return
     if TAG in live:
         # The runtime may be newer than the one installed (it is read at import, not patched in).
         print(("RUNTIME_UPDATED " if install_runtime(package) else "ALREADY_PATCHED ") + path)

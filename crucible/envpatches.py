@@ -746,7 +746,7 @@ DRAMA3_SGL_PATCHES: tuple[EnvPatch, ...] = (
 
 DRAMA3_LORA_SCRIPT = "patch_sglang_omni_drama3_lora.py"
 DRAMA3_LORA_TAG = (
-    "# PATCH (crucible drama3-lora v2, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
+    "# PATCH (crucible drama3-lora v3, envs/tts/patches/patch_sglang_omni_drama3_lora.py)"
 )
 #: The server variable naming the adapter directory the patched model applies at load.
 DRAMA3_LORA_ENV = "DRAMA3_SGL_LORA"
@@ -770,7 +770,7 @@ SGLANG_OMNI_DRAMA3_LORA = EnvPatch(
 
 #: The runtime the patch installs beside sglang_model.py, by its version line: an env patched
 #: with an older runtime reads MISSING here, and the patch script (idempotent) refreshes it.
-DRAMA3_LORA_RUNTIME_MARKER = 'RUNTIME_VERSION = "crucible drama3-lora runtime v3"'
+DRAMA3_LORA_RUNTIME_MARKER = 'RUNTIME_VERSION = "crucible drama3-lora runtime v4"'
 SGLANG_OMNI_DRAMA3_LORA_RUNTIME = EnvPatch(
     id="sglang-omni-drama3-lora-runtime",
     distribution="sglang-omni",
@@ -780,7 +780,7 @@ SGLANG_OMNI_DRAMA3_LORA_RUNTIME = EnvPatch(
     stale_marker=None,
     script=DRAMA3_LORA_SCRIPT,
     why=(
-        "the drama3-lora patch's runtime (crucible_lora.py) at its current version: v3 puts "
+        "the drama3-lora patch's runtime (crucible_lora.py) at its current version: v4 (hot swap: rank-padded buffers, tower re-merge); v3 put "
         "the backbone's LoRA factors on the adapted linears' device, not the CPU embedding "
         "the host-embed patch keeps (v2 broke CUDA graph capture, owens-pc 2026-12-10)"
     ),

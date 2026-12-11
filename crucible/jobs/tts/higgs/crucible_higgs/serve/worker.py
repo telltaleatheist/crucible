@@ -1001,6 +1001,9 @@ class StreamServer:
         # name -> the CATALOG ID that claimed it (see _check_token_owner). Two ids
         # declaring the same name would otherwise collapse into one slot.
         self.engine_voice_ids = {}
+        #: The facts of the latest in-place adapter swap (seconds, ranks), reported once on
+        #: the `loaded` line that asked for it.
+        self.last_swap = None
         self.device = None
         self.backend = None           # the engine's detected backend, probed at 'ready'
         # Set by the STDIN READER THREAD the moment a 'cancel'/'stop' arrives, so a
@@ -1075,7 +1078,13 @@ class StreamServer:
                 })
                 return False
             # The same voice is a no-op; any other is refused by name.
-            self.orph.set_voice(v, adapter_dir)
+            swapped = self.orph.set_voice(v, adapter_dir)
+            if isinstance(swapped, dict):
+                # An adapter swap (CRU-72): the weights ARE the voice, so the voice the
+                # engine served before is gone, on every backend.
+                self.engine_voices = {}
+                self.engine_voice_ids = {}
+                self.last_swap = swapped
             # A refused caps payload must not leave the loaded engine serving
             # requests, so tear the engine down and let the error propagate as a
             # load failure.
@@ -2483,6 +2492,7 @@ class StreamServer:
                 # must mean the behaviour that message was written against.
                 warm = request.get('warm')
                 warm = True if warm is None else bool(warm)
+                self.last_swap = None
                 # No default voice: narrator's was Orpheus's 'leah'. A load
                 # without one is refused by the engine, by name.
                 if self.load_voice(request.get('voice'), request.get('modelDir'),
@@ -2516,6 +2526,7 @@ class StreamServer:
                         'pads': bool(getattr(self.orph, 'pads', True)),
                         'edgeFadeMs': _edge_fade_of(self.orph).as_manifest(),
                         'serverLog': _server_log_of(self.orph),
+                        **({'swap': self.last_swap} if self.last_swap else {}),
                     })
             elif action == 'generate':
                 text = request.get('text', '')

@@ -44,6 +44,7 @@ from typing import Optional
 
 from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, SpeechRequest
+from .lora import SwapFatal, SwapRefused
 from .served import (
     FRAMES_PER_SECOND,
     SAMPLE_RATE,
@@ -63,6 +64,9 @@ FRACTION_ENV = 'DRAMA3_SGL_FRACTION'
 #: A LoRA adapter directory for the server to apply over the base (env patch
 #: sglang-omni-drama3-lora reads this name; the launcher checks the patch is in).
 LORA_ENV = 'DRAMA3_SGL_LORA'
+#: The directory the server watches for hot-swap requests (the same patch's runtime).
+SWAP_DIR_ENV = 'DRAMA3_SGL_SWAP_DIR'
+SWAP_TIMEOUT_SECONDS = 300.0
 SERVER_LOG_ENV = 'DRAMA3_SERVER_LOG'
 #: 'generated' (unset) sends a take's history as the codes it was generated from, which the
 #: drama3-codes-out patch writes; 'reencode' sends its audio for the server to encode.
@@ -219,6 +223,14 @@ class SglServedBackend:
         self._recent_codes: list = []
         self._codes_by_path: dict = {}
         self._codes_lock = __import__('threading').Lock()
+        self.swap_dir = os.path.join(tempfile.gettempdir(),
+                                     f'drama3-swap-{os.getpid()}-{self.port}')
+        #: Requests being answered by the server right now (speak() calls in flight): a
+        #: hot swap is refused, never queued into the server, while any is open.
+        self._open_requests = 0
+        self._swapping = False
+        self._open_lock = __import__('threading').Lock()
+        self._swap_serial = 0
 
     @property
     def spec(self) -> BackendSpec:
@@ -239,8 +251,11 @@ class SglServedBackend:
         # and base voice) it does nothing, and a stray value from the caller's own
         # environment must not turn an adapter on.
         env.pop(LORA_ENV, None)
+        env.pop(SWAP_DIR_ENV, None)
         if self.lora_dir:
             env[LORA_ENV] = self.lora_dir
+            # The runtime watches this directory for hot-swap requests (`swap_adapter`).
+            env[SWAP_DIR_ENV] = self.swap_dir
         return env
 
     def start(self) -> None:
@@ -296,6 +311,63 @@ class SglServedBackend:
             if self._log_handle is not None:
                 self._log_handle.close()
                 self._log_handle = None
+
+    # ---- hot swap -----------------------------------------------------------------
+
+    @property
+    def swappable(self) -> bool:
+        return bool(self.lora_dir) and self._proc is not None and self._proc.poll() is None
+
+    def swap_adapter(self, adapter_dir: str, timeout: float = SWAP_TIMEOUT_SECONDS) -> dict:
+        """Replace the adapter the server runs with `adapter_dir`, in place, between requests:
+        the env patch's runtime (crucible_lora.swap) copies the new LoRA into the same device
+        buffers the CUDA graphs read and re-merges the tower into the same parameters.
+
+        Raises `SwapRefused` (nothing changed: the server keeps the old adapter; rank above
+        what it reserved, another base, other modules) or `SwapFatal` (weights may be half
+        replaced: the caller must stop this server), and Drama3ServerError while a request
+        is open. The server is not asked while any `speak` is in flight."""
+        if not adapter_dir or not os.path.isfile(os.path.join(adapter_dir, 'adapter.json')):
+            raise SwapRefused(f'no LoRA adapter (adapter.json) in {adapter_dir!r}.')
+        if not self.swappable:
+            raise SwapRefused('the server is not running an adapter voice')
+        with self._open_lock:
+            if self._open_requests:
+                raise Drama3ServerError(
+                    'a Drama 3 adapter is only swapped between requests, and '
+                    f'{self._open_requests} are open')
+            self._swap_serial += 1
+            serial = f'{os.getpid()}-{self._swap_serial}'
+            self._swapping = True             # nothing is sent to the server while it swaps
+        try:
+            os.makedirs(self.swap_dir, exist_ok=True)
+            request = os.path.join(self.swap_dir, f'request-{serial}.json')
+            result = os.path.join(self.swap_dir, f'result-{serial}.json')
+            with open(request + '.partial', 'w', encoding='utf-8') as handle:
+                json.dump({'adapter': adapter_dir}, handle)
+            os.replace(request + '.partial', request)
+            deadline = time.time() + float(timeout)
+            while time.time() < deadline:
+                if os.path.isfile(result):
+                    break
+                if self._proc is not None and self._proc.poll() is not None:
+                    raise SwapFatal(f'sgl-omni exited {self._proc.returncode} during the swap')
+                time.sleep(0.05)
+            else:
+                raise SwapFatal(f'the server did not answer a swap within {timeout:.0f}s '
+                                '(is the lora env patch v3 applied?)')
+            with open(result, 'r', encoding='utf-8') as handle:
+                answer = json.load(handle)
+            os.remove(result)
+        finally:
+            with self._open_lock:
+                self._swapping = False
+        if not answer.get('ok'):
+            if answer.get('fatal'):
+                raise SwapFatal(str(answer.get('error')))
+            raise SwapRefused(str(answer.get('error')))
+        self.lora_dir = adapter_dir
+        return {**answer, 'backend': 'sglang'}
 
     def ensure_context(self, needed: int) -> int:
         """The context the server runs with, restarted larger first when `needed` is more:
@@ -391,6 +463,17 @@ class SglServedBackend:
         """One chunk -> (float32 mono, 44100). `text_chunk_size` is the audio.cpp surface's
         and has no meaning here (one request is one generation); `history_anchor` is the
         MLX backend's prefix reuse, which this server can't do."""
+        with self._open_lock:
+            if self._swapping:
+                raise Drama3ServerError('the server is swapping its adapter; try again')
+            self._open_requests += 1
+        try:
+            return self._speak(request, previous_takes=previous_takes, on_codes=on_codes)
+        finally:
+            with self._open_lock:
+                self._open_requests -= 1
+
+    def _speak(self, request: SpeechRequest, *, previous_takes=None, on_codes=None):
         with self._codes_lock:
             known = dict(self._codes_by_path)
         body = build_request_body(request, previous_takes, known)
