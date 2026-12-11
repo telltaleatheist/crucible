@@ -12,7 +12,7 @@ target_chars = 300
 # CRU-56: the PC serves Drama 3 int4 (experts and dense backbone, GPTQ W4A16) on
 # sglang-omni 0.2.0 with the Drama 3 env patches, the vocoder on the card in windows.
 [voices."drama3-zeroshot".backends.cuda-linux]
-hf_repo = "akhaliq/drama-3-int4"
+hf_repo = "fishaudio/drama-3-int4"
 revision = "a6f588691a13b6607cb09f9800556487ab7aa0fe"
 memory_bytes_estimate = 23_500_000_000
 estimate_basis = "declared"

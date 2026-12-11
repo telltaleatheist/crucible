@@ -81,7 +81,7 @@ def test_the_engine_row_pins_one_gguf_on_the_mac_and_a_directory_on_the_pc() -> 
     spec = voice.spec("mlx-darwin")
     assert spec.files == (GGUF,) and spec.clips_from_request
     pc = voice.spec("cuda-linux")
-    assert pc.hf_repo == "akhaliq/drama-3-int4" and pc.files == () and pc.clips_from_request
+    assert pc.hf_repo == "fishaudio/drama-3-int4" and pc.files == () and pc.clips_from_request
     assert pc.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
     assert not_served_here(voice, "cuda-linux") is None
 

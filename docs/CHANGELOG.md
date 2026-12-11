@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **The PC's Drama 3 base pulls from `fishaudio/drama-3-int4`.** The pinned revision a6f58869 exists there and not on `akhaliq/drama-3-int4`, so `crucible voices pull drama3-zeroshot` failed with a 404 and `install-lora` had no base to sit over.
+
 ## 3.11.70 — 2026-12-10
 
 - **Drama 3 adapters on the Mac run over the base they were trained on (Owen, 2026-12-10).** Over the Mac's own 4-bit base an adapter sounded "aggressive": that base's dense weights are about 11.5% away from the int4 ones the LoRA was trained against.
