@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.71 — 2026-12-10
+
 - **The PC's Drama 3 base pulls from `fishaudio/drama-3-int4`.** The pinned revision a6f58869 exists there and not on `akhaliq/drama-3-int4`, so `crucible voices pull drama3-zeroshot` failed with a 404 and `install-lora` had no base to sit over.
 
 ## 3.11.70 — 2026-12-10
