@@ -783,6 +783,14 @@ class NarratorEngine(SubprocessEngine):
                 return
 
 
+    def adopt_voices(self, voices: VoicesDocumentView) -> None:
+        """Take a rewritten voices document (the file narrator re-reads at each load) as this
+        engine's: a hot swap to another adapter voice names that voice in it, and `load`
+        checks the weights directory against what this object holds."""
+        if self._voices is None:
+            raise EngineError(f"{self.name} resolves no voice by name; it has no document")
+        self._voices = voices
+
     def load(
         self,
         *,

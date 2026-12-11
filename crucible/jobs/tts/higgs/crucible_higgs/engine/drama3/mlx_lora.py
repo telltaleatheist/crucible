@@ -98,24 +98,55 @@ def _put(parent, key, value) -> None:
         setattr(parent, key, value)
 
 
-def apply_adapter(model, adapter_dir: str, log: Callable[[str], None] = None) -> dict:
-    """Wrap every module the adapter targets; returns {'modules', 'experts', 'bytes'}.
-    Refuses (by name, before changing anything) a module the model does not have, one of
-    another shape, or one that already carries an adapter."""
+SwapRefused = fmt.SwapRefused     # the adapter cannot replace the loaded one in place
+
+
+def pad_rank(a, b, rank: int, xp):
+    """A [.., r, in] and B [.., out, r] zero-padded to `rank`: the extra rows of A and
+    columns of B are zero, so the low-rank product is exactly the same (the matmul adds
+    nothing for them). `xp` is mlx.core or numpy."""
+    have = a.shape[-2]
+    if have == rank:
+        return a, b
+    if have > rank:
+        raise SwapRefused(f'rank {have} does not fit a rank-{rank} wrapper')
+    a_pad = xp.zeros(tuple(a.shape[:-2]) + (rank - have, a.shape[-1]), dtype=a.dtype)
+    b_pad = xp.zeros(tuple(b.shape[:-1]) + (rank - have,), dtype=b.dtype)
+    return xp.concatenate([a, a_pad], axis=-2), xp.concatenate([b, b_pad], axis=-1)
+
+
+def _factors(tensors, module: str, adapter, rank: int, xp):
+    """(A, scale * B) of one adapter module as bf16, padded to `rank`. The scale is folded
+    in float32 before the cast."""
+    a = tensors[f'{module}.lora_A']
+    b = tensors[f'{module}.lora_B']
+    b = (b.astype(xp.float32) * adapter.scale).astype(xp.bfloat16)
+    a = a.astype(xp.bfloat16)
+    return pad_rank(a, b, rank, xp)
+
+
+def apply_adapter(model, adapter_dir: str, log: Callable[[str], None] = None,
+                  capacity: int = 0) -> dict:
+    """Wrap every module the adapter targets; returns {'modules', 'experts', 'bytes',
+    'rank', 'adapter', 'wrappers'}. Refuses (by name, before changing anything) a module the
+    model does not have, one of another shape, or one that already carries an adapter.
+
+    `capacity` (0: the adapter's own rank) is the rank the wrappers are built at: an adapter
+    of a lower rank is zero-padded up to it, so `swap_adapter` can put another one in place
+    without touching the model. `wrappers` is the registry the swap works from:
+    {module: [(wrapper, row start, row stop)]}."""
     import mlx.core as mx
 
     adapter = fmt.load_adapter(adapter_dir)
     lora_linear, lora_switch = _classes()
     tensors = mx.load(adapter.weights_path)
+    rank = max(int(capacity or 0), adapter.rank)
     plans = []                                   # (parent, key, wrapper) built, then applied
+    registry: dict = {}
     wrapped = experts = 0
     total = 0
     for module, target in sorted(adapter.targets.items()):
-        a = tensors[f'{module}.lora_A']
-        b = tensors[f'{module}.lora_B']
-        # Fold the scale in float32, then keep both factors in bf16.
-        b = (b.astype(mx.float32) * adapter.scale).astype(mx.bfloat16)
-        a = a.astype(mx.bfloat16)
+        a, b = _factors(tensors, module, adapter, rank, mx)
         if target['kind'] == fmt.DENSE:
             dotted = fmt.mlx_module_path(module)
             parent, key, base = _resolve(model, dotted)
@@ -127,10 +158,13 @@ def apply_adapter(model, adapter_dir: str, log: Callable[[str], None] = None) ->
             if (n_in, n_out) != (target['in'], target['out']):
                 raise ValueError(
                     f'adapter {module} is {(target["in"], target["out"])}; {dotted} is {(n_in, n_out)}.')
-            plans.append((parent, key, lora_linear(base, a, b, adapter.scale)))
+            wrapper = lora_linear(base, a, b, adapter.scale)
+            plans.append((parent, key, wrapper))
+            registry[module] = [(wrapper, None, None)]
             wrapped += 1
         else:
             inter = target['out'] // 2 if module.endswith('gate_up_proj') else None
+            registry[module] = []
             for dotted, start, stop in fmt.mlx_expert_paths(module, inter or 0):
                 parent, key, base = _resolve(model, dotted)
                 if isinstance(base, lora_switch):
@@ -143,18 +177,72 @@ def apply_adapter(model, adapter_dir: str, log: Callable[[str], None] = None) ->
                 if rows.shape[1] != base.output_dims:
                     raise ValueError(
                         f'adapter {module} gives {dotted} {rows.shape[1]} rows; it has {base.output_dims}.')
-                plans.append((parent, key, lora_switch(base, a, rows, adapter.scale)))
+                wrapper = lora_switch(base, a, rows, adapter.scale)
+                plans.append((parent, key, wrapper))
+                registry[module].append((wrapper, start, stop))
                 experts += 1
         total += a.size * 2 + b.size * 2
     for parent, key, wrapper in plans:
         _put(parent, key, wrapper)
-    result = {'modules': wrapped, 'experts': experts, 'bytes': int(total)}
+    # `frame` is the adapter whose modules were wrapped: what any later adapter must fit,
+    # however many swaps (and which adapter is loaded now, `adapter`) have happened since.
+    result = {'modules': wrapped, 'experts': experts, 'bytes': int(total), 'rank': rank,
+              'adapter': adapter, 'frame': adapter, 'wrappers': registry}
     if log:
         name = os.path.basename(adapter_dir.rstrip('/' + os.sep))
         extra = f' + {experts} expert linears' if experts else ''
-        log(f'LoRA adapter {name}: {wrapped} linears{extra} wrapped at rank {adapter.rank}, '
+        pad = f' (padded to {rank})' if rank != adapter.rank else ''
+        log(f'LoRA adapter {name}: {wrapped} linears{extra} wrapped at rank {adapter.rank}{pad}, '
             f'scale {adapter.scale:g}, {total / 2 ** 20:.0f} MiB bf16')
     return result
+
+
+def swap_adapter(state: dict, adapter_dir: str, log: Callable[[str], None] = None,
+                 xp=None, load: Callable = None) -> dict:
+    """Put the adapter in `adapter_dir` in place of the loaded one, by replacing each wrapper's
+    A and B arrays (`state` is `apply_adapter`'s result). The base weights, the wrappers and the
+    model are untouched, so nothing reloads. A lower rank is zero-padded to the wrappers' rank;
+    a higher one, another base, or a module no wrapper exists for is refused (`SwapRefused`),
+    and nothing has changed when it is. A wrapper the new adapter does not target is zeroed
+    (it adds nothing). Every new array is built before any is assigned. The caller swaps
+    between requests only (the MLX thread, no row in flight).
+
+    `xp` and `load` are mlx.core and `mlx.core.load` unless given (the tests give numpy's)."""
+    if xp is None:
+        import mlx.core as xp
+    if load is None:
+        load = xp.load
+    new = fmt.load_adapter(adapter_dir)
+    why = fmt.swap_refusal(state['frame'], new, state['rank'])
+    if why:
+        raise SwapRefused(f'{os.path.basename(adapter_dir.rstrip("/" + os.sep))}: {why}')
+    tensors = load(new.weights_path)
+    rank = state['rank']
+    plan = []
+    for module, entries in state['wrappers'].items():
+        a = b = None
+        if module in new.targets:
+            a, b = _factors(tensors, module, new, rank, xp)
+        for wrapper, start, stop in entries:
+            if a is None:
+                na = xp.zeros(tuple(wrapper.lora_a.shape), dtype=wrapper.lora_a.dtype)
+                nb = xp.zeros(tuple(wrapper.lora_b.shape), dtype=wrapper.lora_b.dtype)
+            else:
+                na, nb = a, (b if start is None else b[:, start:stop, :])
+            if tuple(na.shape) != tuple(wrapper.lora_a.shape) \
+                    or tuple(nb.shape) != tuple(wrapper.lora_b.shape):
+                raise SwapRefused(
+                    f'{module}: the new factors are {tuple(na.shape)} / {tuple(nb.shape)}, the '
+                    f'wrapper holds {tuple(wrapper.lora_a.shape)} / {tuple(wrapper.lora_b.shape)}')
+            plan.append((wrapper, na, nb))
+    for wrapper, na, nb in plan:
+        wrapper.lora_a, wrapper.lora_b = na, nb
+        wrapper.scale = new.scale
+    state['adapter'] = new
+    if log:
+        log(f'LoRA adapter swapped in place: {os.path.basename(adapter_dir.rstrip("/" + os.sep))} '
+            f'(rank {new.rank} in rank-{rank} wrappers, {len(plan)} wrappers replaced)')
+    return {'rank': new.rank, 'capacity': rank, 'wrappers': len(plan)}
 
 
 def base_drift(model_dense_weight: Callable[[str], Optional[object]], overlay_path: str,

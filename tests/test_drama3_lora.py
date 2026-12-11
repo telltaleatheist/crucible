@@ -832,7 +832,7 @@ def test_the_lora_patch_applies_to_the_stock_file_beside_the_host_embed_patch(tm
         package = env / DRAMA3_REL
         body = (package / "sglang_model.py").read_text(encoding="utf-8")
         compile(body, "sglang_model.py", "exec")
-        assert body.count(envpatches.DRAMA3_LORA_TAG) == 4
+        assert body.count(envpatches.DRAMA3_LORA_TAG) == 5
         assert body.index("crucible_lora.debug_capture(self, hidden_states, frames, forward_batch)") \
             < body.index("return hidden_states, self.logits_processor(")
         assert body.count(envpatches.DRAMA3_HOST_EMBED_TAG) == 4

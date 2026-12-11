@@ -257,6 +257,24 @@ and `crucible voices export` write them back when present.
   (`<base revision>+lora-<sha12>`); the engine applies the LoRA at run time on MLX and
   sglang-omni. The opt-in alternative to `install-fused`: `crucible voices convert-lora`
   then `install-lora`. Written to the voices document as `loraDir`.
+  An adapter voice is an ordinary voice in `/v1/voices` and the catalog (`install-lora
+  --production` clears the export's `status: test`; `--display` and `--like <fused id>`
+  carry the display, pace, caps and guards across as install-fused's re-install does). On
+  the Mac `install-lora` builds the trained base (`voices/_trained_base/<key>`) when it is
+  missing; on the PC the base is the int4 checkpoint itself.
+  **Hot swap (CRU-72).** Loading an adapter voice while another adapter voice is resident
+  on the same backend, base directory, engine options and base pin, at a rank within what
+  the engine reserved (`max(first rank, 16)`), swaps the adapter in place instead of
+  reloading (`jobs/tts/common.try_swap_voice` -> `Residency.swap_resident` -> the worker's
+  `load` -> `Drama3Engine.set_voice`). MLX replaces each wrapper's A/B arrays on the MLX
+  thread between requests; sglang-omni copies the new A/B into the same device buffers the
+  CUDA graphs read and re-merges the tower into the same parameters from the checkpoint's
+  own weights (the env patch's `crucible_lora.swap`, asked through a mailbox directory).
+  A fused voice, another base or backend, a higher rank, or any engine refusal is the
+  ordinary unload-and-load. The residency refuses a swap while a job (other than the swapping
+  job itself) or a TTS stream holds the engine, so a swap queues behind them in the line.
+  `crucible voices retire-fused` lists the fused builds a verified adapter makes
+  redundant and deletes nothing.
 - `weights_of` makes a voice share its base's download (Owen, 2026-09-24:
   *"lets reduce it to a single copy of everything"*). The base must be served,
   must not itself be an alias, and must pin the same repo and revision.

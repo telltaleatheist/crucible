@@ -382,13 +382,73 @@ class Drama3Engine(HiggsV3Engine):
             raise ValueError(f"Drama3Engine.stop_policy({voice!r}): this engine serves '{self.voice}'.")
         return drama3_stop_policy(self.config)
 
-    def set_voice(self, voice: str, adapter_dir: str = None) -> None:
+    def set_voice(self, voice: str, adapter_dir: str = None):
+        """The same voice is a no-op. Another ADAPTER voice on the same base, backend and
+        engine is swapped in place (`swap_to`: the base stays loaded) and answered with the
+        swap's facts; anything else is refused by name, and the caller reloads.
+
+        The worker's request loop runs one action at a time, so this runs between requests:
+        every generate before it has answered."""
         want = (voice or '').strip()
         if want == self.voice and not adapter_dir:
-            return
-        raise ValueError(
-            f"Drama3Engine cannot switch voice in place: this server was started for "
-            f"'{self.voice}' on {self.config.gguf_path}, and '{want}' needs a new one.")
+            return None
+        return self.swap_to(want)
+
+    def swap_refusal_for(self, new: 'Drama3Config') -> Optional[str]:
+        """Why `new` (another voice's config) cannot take this engine's place without a
+        reload, or None: both are adapter voices on one backend over one base."""
+        old = self.config
+        server = self.server
+        if not old.lora_dir or not new.lora_dir:
+            return 'a fused or base voice is a different set of weights'
+        if not callable(getattr(server, 'swap_adapter', None)) or not getattr(
+                server, 'swappable', False):
+            return f'the {old.backend} backend is not running an adapter it can swap'
+        if new.backend != old.backend:
+            return f'it runs on {new.backend}, this engine on {old.backend}'
+        if new.overlay_dir or old.overlay_dir:
+            return 'a voice with an overlay is a different set of weights'
+        if (new.mlx_dir, new.sgl_model_dir) != (old.mlx_dir, old.sgl_model_dir):
+            return 'it runs over another base directory'
+        return None
+
+    def swap_to(self, want: str) -> dict:
+        """Swap the loaded adapter for voice `want`'s, over the same loaded base (CRU-72)."""
+        import time as _time
+        started = _time.perf_counter()
+        try:
+            new = drama3_config_from_worker_kwargs(voice=want)
+        except Exception as exc:
+            raise ValueError(f"Drama3Engine cannot switch to '{want}': {exc}") from None
+        why = self.swap_refusal_for(new)
+        if why is not None:
+            raise ValueError(
+                f"Drama3Engine cannot switch voice in place: this engine serves "
+                f"'{self.voice}', and '{want}' needs a new one ({why}).")
+        from .lora import SwapFatal, SwapRefused
+        try:
+            facts = self.server.swap_adapter(new.lora_dir)
+        except SwapRefused as exc:
+            raise ValueError(
+                f"Drama3Engine cannot switch voice in place: swap refused for '{want}' "
+                f"(nothing changed): {exc}") from None
+        except SwapFatal as exc:
+            raise served.Drama3ServerError(
+                f"swap_fatal: the adapter swap to '{want}' failed after weights were replaced "
+                f"({exc}); this engine must be restarted") from None
+        # The new voice's own config, with what this engine has grown to.
+        new.context_tokens = max(int(new.context_tokens), int(self.config.context_tokens))
+        previous = self.voice
+        self.config = new
+        self.voice_ref = new.voice
+        self.voice = new.voice.name
+        self._budget = HiggsV3Budget(new)
+        self._pace = None
+        self._history = None
+        seconds = _time.perf_counter() - started
+        log(f"[DRAMA3] voice '{previous}' -> '{want}' by adapter swap in {seconds:.2f} s "
+            f"(server {facts.get('seconds', '?')} s)", flush=True)
+        return {**facts, 'from': previous, 'to': want, 'total_seconds': round(seconds, 3)}
 
     def _apply_voice_caps(self, voice: str, caps: dict) -> None:
         if caps:

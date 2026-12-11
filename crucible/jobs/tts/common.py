@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -666,25 +667,159 @@ def occupy_voice(
             cancelled=cancelled,
             confirm=lambda: confirm_voice_loaded(engine, manifest, weights_dir, say),
         )
-        resident = ResidentVoice(
-            voice_id=manifest.id,
-            backend=spec.backend,
-            narrator_engine=manifest.narrator_engine,
-            revision=spec.weights_identity,
-            fingerprint=manifest.fingerprint(spec.backend),
-            sample_rate=manifest.sample_rate,
-            max_chars=spec.max_chars,
-            memory_bytes_estimate=spec.memory_bytes_estimate,
-            log_path=log_path,
-            loaded_at=utcnow(),
-            reference=None if reference is None else reference.to_report(),
-            levers={
-                **started_levers(manifest, spec),
-                **(drama3_launch(residency.home, launch, spec.backend)
-                   if manifest.narrator_engine == DRAMA3 else {}),
-            },
-        )
+        resident = _resident_record(
+            residency, manifest, spec, weights_dir, reference, log_path, launch)
         return Occupant(resident, engine=engine)
 
+    swapped = try_swap_voice(
+        residency, manifest, spec, weights_dir, say=say, launch=launch, reference=reference)
+    if swapped is not None:
+        return swapped
     return cast(ResidentVoice, residency.occupy(KIND_TTS, manifest.id, start, say=say))
+
+
+def _resident_record(
+    residency: Residency,
+    manifest: VoiceManifest,
+    spec: VoiceBackendSpec,
+    weights_dir: Path,
+    reference: VoiceReference | None,
+    log_path: Path,
+    launch: dict[str, Any] | None,
+) -> ResidentVoice:
+    return ResidentVoice(
+        voice_id=manifest.id,
+        backend=spec.backend,
+        narrator_engine=manifest.narrator_engine,
+        revision=spec.weights_identity,
+        fingerprint=manifest.fingerprint(spec.backend),
+        sample_rate=manifest.sample_rate,
+        max_chars=spec.max_chars,
+        memory_bytes_estimate=spec.memory_bytes_estimate,
+        log_path=log_path,
+        loaded_at=utcnow(),
+        reference=None if reference is None else reference.to_report(),
+        levers={
+            **started_levers(manifest, spec),
+            **(drama3_launch(residency.home, launch, spec.backend)
+               if manifest.narrator_engine == DRAMA3 else {}),
+        },
+        adapter=spec.adapter,
+        base=str(weights_dir) if spec.adapter is not None else None,
+    )
+
+
+# ---- hot swap between adapter voices (CRU-72) ---------------------------------------------
+
+#: The rank a swap always has room for: the adapter wrappers and buffers are built at least
+#: this wide (crucible_higgs.engine.drama3.lora.SWAP_RANK_FLOOR).
+SWAP_RANK_FLOOR = 16
+
+
+def _adapter_facts(directory: str) -> tuple[int, str | None]:
+    """(rank, the base pin it was trained against) from an adapter directory's adapter.json."""
+    import json
+
+    meta = json.loads((Path(directory) / "adapter.json").read_text(encoding="utf-8"))
+    bases = meta.get("bases") or {}
+    pin = bases.get(meta.get("trained_against") or "cuda-linux") or bases.get("cuda-linux")
+    return int(meta["rank"]), pin
+
+
+def swap_refusal(
+    residency: Residency,
+    manifest: VoiceManifest,
+    spec: VoiceBackendSpec,
+    weights_dir: Path,
+    launch: dict[str, Any] | None = None,
+) -> str | None:
+    """Why `manifest` cannot take the resident voice's place by swapping adapters in place,
+    or None when it can: both are Drama 3 adapter voices on one backend, over one base
+    directory, started with the same engine options, a rank that fits, on one base pin. A
+    fused voice, another base or another backend is a full reload."""
+    resident = residency.resident_voice
+    if resident is None or residency.voice_engine is None:
+        return "no voice is resident"
+    if resident.voice_id == manifest.id:
+        return "it is already resident"
+    if manifest.narrator_engine != DRAMA3 or resident.narrator_engine != DRAMA3:
+        return "only Drama 3 adapter voices swap"
+    if spec.adapter is None or resident.adapter is None:
+        return "a fused or base voice is a different set of weights"
+    if resident.backend != spec.backend:
+        return f"the resident voice runs on {resident.backend}, this one on {spec.backend}"
+    if resident.base != str(weights_dir):
+        return "the resident voice runs over another base directory"
+    wanted = drama3_launch(residency.home, launch, spec.backend)
+    levers = resident.levers or {}
+    differs = sorted(k for k, v in wanted.items() if levers.get(k) != v)
+    if differs:
+        return f"the engine was started with other options ({', '.join(differs)})"
+    try:
+        have_rank, have_pin = _adapter_facts(resident.adapter)
+        new_rank, new_pin = _adapter_facts(spec.adapter)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"an adapter.json is unreadable ({exc})"
+    if have_pin != new_pin:
+        return f"it was trained against {new_pin!r}, the resident one against {have_pin!r}"
+    if new_rank > max(have_rank, SWAP_RANK_FLOOR):
+        return f"rank {new_rank} is above the {max(have_rank, SWAP_RANK_FLOOR)} the engine reserved"
+    return None
+
+
+def try_swap_voice(
+    residency: Residency,
+    manifest: VoiceManifest,
+    spec: VoiceBackendSpec,
+    weights_dir: Path,
+    *,
+    say: Callable[[str], None],
+    launch: dict[str, Any] | None = None,
+    reference: VoiceReference | None = None,
+) -> ResidentVoice | None:
+    """Swap the resident Drama 3 adapter voice for `manifest` in place, when it can be
+    (`swap_refusal`), and answer its resident record; None when it cannot or the engine
+    refused, in which case the caller loads it the ordinary way (the resident is unloaded
+    first). The engine takes the swap between requests, and the residency refuses it while
+    a job or a stream holds the engine, so a swap never lands under a render."""
+    why = swap_refusal(residency, manifest, spec, weights_dir, launch)
+    if why is not None:
+        if why != "it is already resident" and why != "no voice is resident":
+            say(f"not swapping to {manifest.id}: {why}; loading it")
+        return None
+    engine = residency.voice_engine
+    assert engine is not None
+    started = time.perf_counter()
+    facts: dict[str, Any] = {}
+
+    def swap(previous: Any) -> ResidentVoice:
+        document = write_document(residency.home, manifest, spec, weights_dir, None)
+        engine.adopt_voices(document)
+        loaded = engine.load(voice=manifest.id, weights_dir=weights_dir, warm=False,
+                             on_progress=say)
+        reported = loaded.get("sampleRate")
+        if reported != manifest.sample_rate:
+            raise EngineError(
+                f"{engine.name} swapped to {manifest.id} and reports {reported!r} Hz; the "
+                f"manifest declares {manifest.sample_rate}")
+        swapped = loaded.get("swap")
+        if not isinstance(swapped, dict):
+            raise EngineError(
+                f"{engine.name} answered the load of {manifest.id} without a swap: it "
+                "reloaded nothing and swapped nothing, so the resident voice is unknown")
+        facts.update(swapped)
+        return _resident_record(
+            residency, manifest, spec, weights_dir, reference, previous.log_path, launch)
+
+    try:
+        resident = cast(ResidentVoice, residency.swap_resident(
+            KIND_TTS, manifest.id, swap, say=say))
+    except EngineError as exc:
+        # The engine kept its old adapter (a refusal) or is unusable (swap_fatal): either
+        # way the ordinary path unloads it and starts the voice fresh.
+        say(f"swap to {manifest.id} did not take ({exc}); loading it the ordinary way")
+        return None
+    say(f"{manifest.id}: adapter swapped in {facts.get('seconds', '?')} s on the engine "
+        f"(rank {facts.get('rank', '?')}), {time.perf_counter() - started:.2f} s end to end")
+    return resident
 
