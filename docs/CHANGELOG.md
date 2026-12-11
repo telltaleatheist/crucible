@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.74 — 2026-12-10
+
 - **Drama 3 adapter voices are ordinary voices, and swap in place (Owen, 2026-12-10).** Owen: "list adapters as regular models on bookforge ... crucible should also be capable of hot swapping the adapters".
   - `install-lora` takes `--production`, `--display` and `--like <voice>` (carries display, pace, caps and guards). On the Mac it builds the trained base itself when it is missing.
   - A job or stream asking for another adapter voice on the same base, backend, options and pin swaps the adapter between requests, without reloading the base. Ranks up to the reserved capacity (max of 16 and the first adapter's) are zero-padded. Anything else is a full reload.
