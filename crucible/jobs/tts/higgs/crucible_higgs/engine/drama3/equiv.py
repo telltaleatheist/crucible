@@ -111,6 +111,10 @@ def run_mlx(model_dir: str, out: str, *, overlay: str = None, adapter: str = Non
         apply_overlay(model, overlay, log=say)
     else:
         from .mlx_lora import apply_adapter
+        from . import trained_base
+        base = trained_base.for_adapter(adapter)
+        if base:
+            trained_base.apply(model, base, log=say)
         apply_adapter(model, adapter, log=say)
     mx.eval(model.parameters())
     codes = mx.array(fixed_codes(frames, seed).astype(np.int32))

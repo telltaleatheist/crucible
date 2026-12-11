@@ -311,7 +311,16 @@ class MlxBatchedBackend:
                           log=lambda m: log(f'[DRAMA3] {m}', flush=True))
         if self.adapter_dir:
             from .mlx_lora import apply_adapter
-            apply_adapter(model, self.adapter_dir, log=lambda m: log(f'[DRAMA3] {m}', flush=True))
+            from . import trained_base
+            say = lambda m: log(f'[DRAMA3] {m}', flush=True)  # noqa: E731
+            base = trained_base.for_adapter(self.adapter_dir)
+            if base:
+                # The base the LoRA was trained against, under it (Owen, 2026-12-10).
+                trained_base.apply(model, base, log=say)
+            else:
+                say("no trained base built for this adapter's pin: it runs over the MLX "
+                    'base, which differs from the one it was trained on (base drift)')
+            apply_adapter(model, self.adapter_dir, log=say)
         codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
         if codec_dtype:
             # CRU-67 sweep: the DAC in half precision (fp32 is mlx-audio's and the default).

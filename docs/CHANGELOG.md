@@ -7,6 +7,13 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 adapters on the Mac run over the base they were trained on (Owen, 2026-12-10).** Over the Mac's own 4-bit base an adapter sounded "aggressive": that base's dense weights are about 11.5% away from the int4 ones the LoRA was trained against.
+  - `python -m crucible_higgs.engine.drama3.trained_base build <voices>/_trained_base/<key>` builds a shared "trained base" once per base pin. It range-reads only the 208 linears from the pinned `fishaudio/drama-3-int4`.
+  - Dense linears are kept in MLX 4-bit, using the checkpoint's own fp16 scales and -8·scale biases. This is exact: GPTQ group 128, symmetric, no act-order.
+  - The tower is kept in bf16, as in the int4 checkpoint.
+  - An adapter whose export names that pin loads it under the LoRA. Without it the adapter runs as before and the log says so.
+  - Fused voices are unchanged.
+
 ## 3.11.69 — 2026-12-10
 
 - **Drama 3 on MLX: send-on-codes no longer fails every lane chunk.** MLX hands over a take's codes as a numpy array, and the lane truth-tested it ("The truth value of an array ... is ambiguous"), so every chunk after the anchor failed with retake:false. It now checks for codes by length. The job's history note also names its lane scope and a resume by gaps.
