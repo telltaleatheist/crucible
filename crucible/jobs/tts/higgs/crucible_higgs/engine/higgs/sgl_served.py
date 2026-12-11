@@ -1023,6 +1023,13 @@ class HiggsSglServedBackend(GuestOwnedServer):
             raise lora.SwapRefused(f'no LoRA adapter (adapter.json) in {adapter_dir!r}.')
         if not self.swappable:
             raise lora.SwapRefused('the server is not running an adapter voice')
+        if not os.path.isdir(self.swap_dir):
+            # The env patch's watcher creates the mailbox when it attaches. No directory means
+            # the server has no watcher (patch not applied, or an older runtime): refuse now so
+            # the caller reloads, instead of waiting out the timeout for an answer nobody gives.
+            raise lora.SwapRefused(
+                f'the server has no swap mailbox ({self.swap_dir}); the higgs-lora env patch '
+                'is not applied or not attached')
         with self._swap_lock:
             if self._open_requests:
                 raise HiggsServerError(

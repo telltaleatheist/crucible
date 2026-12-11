@@ -648,6 +648,10 @@ def test_the_mailbox_serves_a_swap_request_to_the_servers_backend(tmp_path: Path
         with pytest.raises(sgl_served.HiggsServerError, match="between requests"):
             backend.swap_adapter(str(tmp_path / "a"), timeout=30)
         backend._open_requests = 0
+        real_dir, backend.swap_dir = backend.swap_dir, str(tmp_path / "no-mailbox")
+        with pytest.raises(sgl_served.lora.SwapRefused, match="no swap mailbox"):    # patch not applied
+            backend.swap_adapter(str(tmp_path / "a"), timeout=30)
+        backend.swap_dir = real_dir
         backend._proc = None
         with pytest.raises(sgl_served.lora.SwapRefused, match="not running an adapter voice"):
             backend.swap_adapter(str(tmp_path / "a"), timeout=30)
@@ -858,7 +862,7 @@ def np_dims(base):
     return (base.weight.shape[1], base.weight.shape[0])
 
 
-@pytest.mark.parametrize("prefix", [("backbone", "layers"), ("backbone", "model", "layers")])
+@pytest.mark.parametrize("prefix", [("backbone", "layers")])    # mlx-audio's own (read on the Mac)
 def test_the_mlx_wrapper_is_base_plus_the_low_rank_path_and_swaps_in_place(tmp_path: Path, prefix) -> None:
     from crucible_higgs.engine.higgs import mlx_lora
 

@@ -297,12 +297,13 @@ def swap_refusal(loaded: Adapter, new: Adapter, capacity: int) -> Optional[str]:
 
 # ---- names on the MLX model -----------------------------------------------------------
 
-#: mlx-audio's higgs_audio_v3 holds the Qwen3 text backbone as `backbone`, called with the
-#: embeddings (mlx_backend: `model.backbone(...)`). Its layer list sits either directly on it
-#: (an mlx-lm Qwen3Model: `backbone.layers`) or one level down (`backbone.model.layers`); the
-#: first prefix that resolves, with the module of the SHAPE the adapter says, is used, and none
-#: is refused by name (mlx_lora.resolve_module). The live check prints which one it was.
-MLX_BACKBONE_PREFIXES = ('backbone.layers.', 'backbone.model.layers.', 'backbone.body.layers.')
+#: mlx-audio's higgs_audio_v3 holds the Qwen3 text backbone as `backbone` (an mlx-lm
+#: `Qwen3Model`: `self.backbone = Qwen3Model(...)`, model.py:48 of the Mac's tts env,
+#: mlx_audio 'tts/models/higgs_audio_v3'; `sanitize` maps the checkpoint's `body.layers.` to
+#: `backbone.layers.`, model.py:119-120). mlx-lm's Qwen3 keeps q/k/v/o and gate/up/down as
+#: separate `nn.Linear`s (mlx_lm/models/qwen3.py:44-47, 95-97). Read on the Mac 2026-12-11.
+#: A model with no such module is refused by name (mlx_lora.resolve_module).
+MLX_BACKBONE_PREFIXES = ('backbone.layers.',)
 
 
 def mlx_module_paths(module: str) -> list:
