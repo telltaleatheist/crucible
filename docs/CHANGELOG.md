@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.70 — 2026-12-10
+
 - **Drama 3 adapters on the Mac run over the base they were trained on (Owen, 2026-12-10).** Over the Mac's own 4-bit base an adapter sounded "aggressive": that base's dense weights are about 11.5% away from the int4 ones the LoRA was trained against.
   - `python -m crucible_higgs.engine.drama3.trained_base build <voices>/_trained_base/<key>` builds a shared "trained base" once per base pin. It range-reads only the 208 linears from the pinned `fishaudio/drama-3-int4`.
   - Dense linears are kept in MLX 4-bit, using the checkpoint's own fp16 scales and -8·scale biases. This is exact: GPTQ group 128, symmetric, no act-order.
