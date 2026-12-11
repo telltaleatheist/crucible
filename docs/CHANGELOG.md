@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.75 — 2026-12-11
+
 - **Drama 3 re-renders a chunk that stalls (CRU-74; Owen: "re-render at a different setting if theres a pause over 3 seconds").** On by default, on every Drama 3 backend (audio.cpp, MLX, sglang).
   - A chunk whose longest pause inside the speech (lead and tail silence do not count) is over `stall_guard_s`, 3 seconds by default, is rendered again, up to twice: first at a new seed, then at the same sampling with temperature no higher than 0.8. The first take under the threshold wins; if none is, the take with the shortest longest pause. The anchor is guarded too.
   - `[tts.drama3] stall_guard_s` (with a `stall_guard_s_note`) sets the machine default and the job's `stall_guard_s` overrides it; 0 turns it off. `render_options` shows the value and its source. A resident voice started with another value is reloaded.
