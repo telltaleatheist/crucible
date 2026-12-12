@@ -206,6 +206,15 @@ class TtsParams(BaseModel):
         "(a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. "
         "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds.",
     )
+    mlx_weights: Literal["4bit", "8bit"] | None = Field(
+        default=None,
+        description="Drama 3 on mlx: which weights it runs, the 4-bit build (`4bit`, the "
+        "default, 22 GB) or the 8-bit (`8bit`, about 42 GB, pulled with `crucible install "
+        "tts --narrator-engine drama3-mlx --mlx-weights 8bit`). Null uses `[tts.drama3] "
+        "mlx_weights`, else 4bit. A resident voice running the other weights is reloaded "
+        "(a zero-shot voice is refused: load it again with load-voice, which uses the "
+        "machine's setting). Adapter voices run 4bit only.",
+    )
     lane_scope: Literal["book", "chapter"] | None = Field(
         default=None,
         description="Drama 3 with anchor+previous: the lane plan. `book` (the default): one "
@@ -383,7 +392,8 @@ def _require_width(
 def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
                                 "lane_scope",
-                                "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s")
+                                "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s",
+                                "mlx_weights")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -412,7 +422,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
             lane_scope=params.lane_scope,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
-            stall_guard_s=params.stall_guard_s,
+            stall_guard_s=params.stall_guard_s, mlx_weights=params.mlx_weights,
             backend_kind=backend_kind,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
@@ -433,6 +443,12 @@ def _require_renderable(
     manifest, spec, interpreter = require_loadable(
         config, backend, voice_id, drama3_engine=engine_choice)
     options = _drama3_options(config, backend.kind, manifest, spec, params)
+    if options is not None and spec is not None:
+        from .common import adapter_8bit_refusal
+
+        refusal = adapter_8bit_refusal(spec.adapter, options.launch().get("mlx_weights"))
+        if refusal is not None:
+            raise ApiError(400, "option_malformed", refusal, {})
 
     if manifest.kind == "zeroshot" and not resident:
         raise ApiError(
@@ -967,6 +983,16 @@ class TtsJobType:
                 # CRU-68: a zero-shot voice can't come back without load-voice's clip, so it
                 # is never unloaded for a job's options: a width or context floor runs inside
                 # the resident engine; another engine is refused by name.
+                if "mlx_weights" in differs:
+                    raise JobError(
+                        "voice_options_differ",
+                        f"{manifest.id!r} is resident on mlx_weights "
+                        f"{differs['mlx_weights'][0]!r} and this job asks for "
+                        f"{differs['mlx_weights'][1]!r}. A zeroshot voice is not reloaded "
+                        "for a job (that needs load-voice's reference clip): load it again "
+                        "with `[tts.drama3] mlx_weights` set to the weights you want "
+                        "(load-voice takes no render options), or drop the job's mlx_weights",
+                    )
                 if "serving_env" in differs:
                     raise JobError(
                         "voice_options_differ",

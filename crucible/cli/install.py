@@ -251,7 +251,9 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if spec.key == f"tts-{DRAMA3}-{DRAMA3_MLX_SERVING_ENV}":
         # Drama 3 batched on MLX (CRU-60) runs one pinned MLX directory for every voice.
         try:
-            print(f"Drama 3 MLX weights: {drama3mlx.ensure(config, on_line=print)}")
+            weights_choice = getattr(args, "mlx_weights", None) or "4bit"
+            print(f"Drama 3 MLX weights ({weights_choice}): "
+                  f"{drama3mlx.ensure(config, on_line=print, weights=weights_choice)}")
         except CrucibleError as exc:
             return _fail(
                 f"the {spec.key} env is installed, but its weights are not: {exc}. "
@@ -616,6 +618,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
             "names one venv per narrator engine, and refused for 'llm'. An engine "
             "builds the env its [tts.<engine>] serving_env picks; <engine>-<env> "
             "(higgs-v3-sgl020) builds that env whatever the setting says"
+        ),
+    )
+    install.add_argument(
+        "--mlx-weights",
+        default="4bit",
+        choices=sorted(drama3mlx.WEIGHTS),
+        help=(
+            "with --narrator-engine drama3-mlx: which Drama 3 MLX weights to pull, 4bit "
+            "(the default, 22 GB) or 8bit (about 42 GB; for a job's or the machine's "
+            "mlx_weights = 8bit)"
         ),
     )
     install.add_argument(

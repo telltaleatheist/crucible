@@ -23,7 +23,8 @@ def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling(
     assert options.sampling == VOICE
     assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
                                 "overlay_bits": None, "overlay_scope": None,
-                                "history_codes": None, "stall_guard_s": 3.0}
+                                "history_codes": None, "stall_guard_s": 3.0,
+                                "mlx_weights": None}
     shown = options.to_dict()
     assert shown["engine"] == {"value": "audiocpp", "source": "default"}
     assert shown["context_length"]["source"] == "setting"
@@ -46,7 +47,8 @@ def test_the_machine_setting_then_the_job_win() -> None:
     assert options.sampling == {"temperature": 1.0, "top_p": 0.9, "top_k": 4097}
     assert options.launch() == {"serving_env": "mlx", "max_num_seqs": 4, "context_length": 8192,
                                 "overlay_bits": 8, "overlay_scope": "backbone",
-                                "history_codes": "generated", "stall_guard_s": 3.0}
+                                "history_codes": "generated", "stall_guard_s": 3.0,
+                                "mlx_weights": "4bit"}
     job = resolve(footprint, VOICE, engine="audiocpp", history="anchor+previous",
                   sampling={"top_k": 30}, context_length=12288, width=2)
     assert job.engine == "audiocpp" and job.launch()["max_num_seqs"] == 1
@@ -173,3 +175,25 @@ def test_history_codes_default_generated_and_reencode_is_a_switch() -> None:
     assert resolve(setting, VOICE).to_dict()["history_codes"]["source"] == "setting"
     with pytest.raises(ConfigError, match="history_codes"):
         tts_engine_record(DRAMA3, _block(history_codes="audio", history_codes_note="n"))
+
+
+def test_mlx_weights_job_over_machine_over_default_and_only_on_mlx() -> None:
+    mlx = dict(serving_env="mlx", serving_env_note="n")
+    footprint = tts_engine_record(DRAMA3, _block(**mlx))
+    assert resolve(footprint, VOICE).to_dict()["mlx_weights"] == {
+        "value": "4bit", "source": "default"}
+    setting = tts_engine_record(DRAMA3, _block(**mlx, mlx_weights="8bit", mlx_weights_note="n"))
+    assert resolve(setting, VOICE).to_dict()["mlx_weights"] == {
+        "value": "8bit", "source": "setting"}
+    assert resolve(setting, VOICE).launch()["mlx_weights"] == "8bit"
+    job = resolve(setting, VOICE, mlx_weights="4bit")
+    assert job.to_dict()["mlx_weights"] == {"value": "4bit", "source": "job"}
+    assert job.launch()["mlx_weights"] == "4bit"
+    # off MLX there are no MLX weights to report
+    audiocpp = resolve(setting, VOICE, engine="audiocpp", mlx_weights="8bit")
+    assert audiocpp.launch()["mlx_weights"] is None
+    assert audiocpp.to_dict()["mlx_weights"]["value"] is None
+    with pytest.raises(ValueError, match="mlx_weights"):
+        resolve(footprint, VOICE, mlx_weights="16bit")
+    with pytest.raises(ConfigError, match="mlx_weights"):
+        tts_engine_record(DRAMA3, _block(mlx_weights="6bit", mlx_weights_note="n"))

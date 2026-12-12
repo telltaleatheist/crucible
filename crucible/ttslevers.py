@@ -51,6 +51,8 @@ LEVER_KEYS: tuple[str, ...] = (
     "history_codes_note",
     "stall_guard_s",
     "stall_guard_s_note",
+    "mlx_weights",
+    "mlx_weights_note",
 )
 
 UNSET = "engine_footprint_unset"

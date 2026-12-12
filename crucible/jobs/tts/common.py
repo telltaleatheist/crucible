@@ -492,7 +492,8 @@ def _build_narrator(
     serving = manifest.serving
     launch = (drama3_launch(home, launch, spec.backend)
               if manifest.narrator_engine == DRAMA3 else None)
-    drama3_mlx = _drama3_mlx(home, launch) if launch is not None else None
+    drama3_mlx = (_drama3_mlx(home, launch, spec.adapter)
+                  if launch is not None else None)
     drama3_sgl = (_drama3_sgl(home, launch, weights_dir, python, spec.adapter)
                   if launch is not None else None)
     return engines.build_voice_engine(
@@ -568,21 +569,37 @@ def _drama3_codec_dir(home: Path, weights_dir: Path) -> Path:
     return Path(found.path)
 
 
-def _drama3_mlx(home: Path, launch: dict[str, Any]) -> "engines.Drama3Mlx | None":
+def adapter_8bit_refusal(adapter: str | None, weights: str | None) -> str | None:
+    """Why mlx_weights 8bit cannot run `adapter`, or None: a LoRA adapter is trained on the
+    int4 base (and runs over its exact MLX copy), so on another base it drifts."""
+    if adapter is not None and weights == "8bit":
+        return ("mlx_weights 8bit does not run an adapter voice: its LoRA adapter was trained "
+                "on the int4 base and drifts on another base. Leave mlx_weights at 4bit for "
+                "this voice")
+    return None
+
+
+def _drama3_mlx(home: Path, launch: dict[str, Any],
+                adapter: str | None = None) -> "engines.Drama3Mlx | None":
     """Drama 3's MLX backend when the launch says so (a job's `engine`, else `[tts.drama3]
-    serving_env = "mlx"`; CRU-60/63): its pulled weights, and the launch's width. None is
-    audio.cpp."""
+    serving_env = "mlx"`; CRU-60/63): its pulled weights (the launch's `mlx_weights`, 4bit
+    unless it says 8bit), and the launch's width. None is audio.cpp."""
     from ... import drama3mlx
     from ...config import load_config
 
     if launch.get("serving_env") != DRAMA3_MLX_SERVING_ENV:
         return None
-    directory = drama3mlx.installed_dir(load_config(home))
+    weights = launch.get("mlx_weights") or drama3mlx.DEFAULT_WEIGHTS
+    refusal = adapter_8bit_refusal(adapter, weights)
+    if refusal is not None:
+        raise EngineError(refusal)
+    directory = drama3mlx.installed_dir(load_config(home), weights)
     if directory is None:
+        repo = drama3mlx.WEIGHTS[weights][1].hf_repo
         raise EngineError(
-            f'[tts.drama3] serving_env = "{DRAMA3_MLX_SERVING_ENV}" runs Drama 3 on MLX, '
-            f"but its weights ({drama3mlx.HF_REPO}) are not pulled here. Run "
-            f"`{drama3mlx.INSTALL_COMMAND}`"
+            f'[tts.drama3] serving_env = "{DRAMA3_MLX_SERVING_ENV}" runs Drama 3 on MLX '
+            f"({weights}), but its weights ({repo}) are not pulled here. Run "
+            f"`{drama3mlx.install_command(weights)}`"
         )
     return engines.Drama3Mlx(model_dir=directory, width=int(launch["max_num_seqs"]),
                              overlay_bits=launch.get("overlay_bits"),
@@ -656,6 +673,8 @@ def occupy_voice(
         say(
             f"starting narrator ({manifest.narrator_engine}) for {manifest.id} "
             f"on {spec.backend}; log {log_path}"
+            + (f"; MLX weights {engine._drama3_mlx.model_dir}"
+               if getattr(engine, "_drama3_mlx", None) is not None else "")
         )
         start_engine(
             engine,

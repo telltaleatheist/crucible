@@ -64,6 +64,9 @@ DEFAULT_HISTORY_CODES = "generated"
 HISTORY_CODES = ("generated", "reencode")
 #: CRU-74: a chunk with an interior pause longer than this many seconds is re-rendered.
 DEFAULT_STALL_GUARD_S = 3.0
+#: Which MLX weights Drama 3 runs: the 4-bit build (the default) or the 8-bit (A/B listening).
+DEFAULT_MLX_WEIGHTS = "4bit"
+MLX_WEIGHTS = ("4bit", "8bit")
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,7 @@ class Drama3Options:
     overlay_scope: str = DEFAULT_OVERLAY_SCOPE
     history_codes: str = DEFAULT_HISTORY_CODES
     stall_guard_s: float = DEFAULT_STALL_GUARD_S
+    mlx_weights: str = DEFAULT_MLX_WEIGHTS
 
     @property
     def serving_env(self) -> str | None:
@@ -94,7 +98,8 @@ class Drama3Options:
                 "overlay_bits": self.overlay_bits if self.engine == MLX else None,
                 "overlay_scope": self.overlay_scope if self.engine == MLX else None,
                 "history_codes": self.history_codes if self.engine in BATCHED else None,
-                "stall_guard_s": self.stall_guard_s}
+                "stall_guard_s": self.stall_guard_s,
+                "mlx_weights": self.mlx_weights if self.engine == MLX else None}
 
     def to_dict(self) -> dict[str, Any]:
         """The `done` event's `render_options`: each value and where it came from."""
@@ -118,6 +123,8 @@ class Drama3Options:
                               "source": self.sources["history_codes"]},
             "stall_guard_s": {"value": self.stall_guard_s,
                               "source": self.sources["stall_guard_s"]},
+            "mlx_weights": {"value": self.mlx_weights if self.engine == MLX else None,
+                            "source": self.sources["mlx_weights"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key],
                                **({"note": AUDIOCPP_HEADS_NOTE}
                                   if key == "top_k" and self.engine == AUDIOCPP
@@ -137,6 +144,7 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             overlay_scope: str | None = None,
             history_codes: str | None = None,
             stall_guard_s: float | None = None,
+            mlx_weights: str | None = None,
             backend_kind: str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's).
@@ -228,7 +236,12 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                         DEFAULT_STALL_GUARD_S)
     if isinstance(chosen_stall, bool) or not isinstance(chosen_stall, (int, float))             or chosen_stall < 0:
         raise ValueError(f"stall_guard_s {chosen_stall!r} is a number of seconds, 0 for off")
-    return Drama3Options(engine=chosen_engine, width=chosen_width,
+    chosen_weights = pick("mlx_weights", mlx_weights,
+                          None if footprint is None else getattr(footprint, "mlx_weights", None),
+                          DEFAULT_MLX_WEIGHTS)
+    if chosen_weights not in MLX_WEIGHTS:
+        raise ValueError(f"mlx_weights {chosen_weights!r} is 4bit or 8bit")
+    return Drama3Options(engine=chosen_engine, mlx_weights=chosen_weights, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
                          lane_scope=chosen_scope_lanes,

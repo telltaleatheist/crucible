@@ -228,7 +228,8 @@ JOB_DOCS: dict[str, JobDoc] = {
         "were generated from (`history_codes` `generated`, the default; `reencode` sends "
         "their audio for the server to encode). The stall guard (`stall_guard_s`, 3 seconds "
         "by default, 0 is off) re-renders a chunk with a pause longer than that inside its "
-        "speech, up to twice, and keeps the best take.",
+        "speech, up to twice, and keeps the best take. On a Mac, `mlx_weights` (`4bit`, the "
+        "default, or `8bit`) picks the MLX weights Drama 3 runs.",
         example={
             "type": "tts",
             "model": "deathstalker",

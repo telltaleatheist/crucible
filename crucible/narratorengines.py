@@ -133,6 +133,9 @@ class EngineFootprint:
     # CRU-74: seconds of interior pause that make Drama 3 re-render a chunk (0 is off).
     stall_guard_s: float | None = None
     stall_guard_s_note: str | None = None
+    # Drama 3 on MLX: the weights it runs, 4bit (unset) or 8bit.
+    mlx_weights: str | None = None
+    mlx_weights_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -155,6 +158,7 @@ class EngineFootprint:
             "overlay_scope", "overlay_scope_note",
             "history_codes", "history_codes_note",
             "stall_guard_s", "stall_guard_s_note",
+            "mlx_weights", "mlx_weights_note",
         ):
             value = getattr(self, key)
             if value is not None:

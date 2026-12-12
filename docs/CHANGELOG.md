@@ -7,6 +7,12 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on MLX can run 8-bit weights, to hear them against the 4-bit (Owen).** A per-job switch with a machine default, off by default.
+  - `mlx_weights` (`4bit`, the default, or `8bit`) on a tts job, or `[tts.drama3] mlx_weights` (with `mlx_weights_note`) for the machine; the job wins. `render_options.mlx_weights` shows the value and its source (null off MLX). A resident voice running the other weights is reloaded; a zero-shot voice is refused by name, since only `load-voice` carries its clip.
+  - `load-voice` takes no render options, so it loads with the machine's `[tts.drama3] mlx_weights`; to A/B a zero-shot voice, change the setting and load it again.
+  - The 8-bit build is `mlx-community/fish-audio-drama-3-8bit` (about 42 GB), pulled to `~/.crucible/voices/drama3-mlx-8bit/mlx-darwin/` by `crucible install tts --narrator-engine drama3-mlx --mlx-weights 8bit`. Asking for it unpulled says so and names that command. The 4-bit pull is unchanged.
+  - Adapter voices (LoRA over the trained int4 base) refuse 8bit by name: an adapter trained on int4 drifts on another base. Fused-overlay voices run on 8-bit.
+
 ## 3.11.75 — 2026-12-11
 
 - **Drama 3 re-renders a chunk that stalls (CRU-74; Owen: "re-render at a different setting if theres a pause over 3 seconds").** On by default, on every Drama 3 backend (audio.cpp, MLX, sglang).

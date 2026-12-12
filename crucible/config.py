@@ -978,6 +978,8 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "history_codes_note": str,
     "stall_guard_s": (int, float),
     "stall_guard_s_note": str,
+    "mlx_weights": str,
+    "mlx_weights_note": str,
 }
 
 
@@ -1103,6 +1105,12 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 f"{where}: history_codes is how Drama 3 on MLX feeds earlier takes back: "
                 "generated (the default; the codes each take was generated from) or reencode "
                 "(its audio re-encoded, as audio.cpp does)")
+        mlx_weights = _tts_engine_lever(where, block, "mlx_weights")
+        if mlx_weights is not None and (engine != DRAMA3 or mlx_weights not in ("4bit", "8bit")):
+            raise ConfigError(
+                f"{where}: mlx_weights is which weights Drama 3 on MLX runs: 4bit (the "
+                "default) or 8bit (about 42 GB; pull them with `crucible install tts "
+                "--narrator-engine drama3-mlx --mlx-weights 8bit`)")
         stall_guard_s = _tts_engine_lever(where, block, "stall_guard_s")
         if stall_guard_s is not None and (
                 engine != DRAMA3 or isinstance(stall_guard_s, bool) or stall_guard_s < 0):
@@ -1165,6 +1173,8 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 overlay_scope_note=block.get("overlay_scope_note"),
                 history_codes=history_codes,
                 history_codes_note=block.get("history_codes_note"),
+                mlx_weights=mlx_weights,
+                mlx_weights_note=block.get("mlx_weights_note"),
                 stall_guard_s=stall_guard_s,
                 stall_guard_s_note=block.get("stall_guard_s_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),

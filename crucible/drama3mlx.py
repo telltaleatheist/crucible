@@ -54,18 +54,43 @@ class _Source:
 SUBJECT = _Subject()
 SOURCE = _Source()
 
+#: The 8-bit build (experts 8-bit too), about 42 GB: for A/B listening against the 4-bit.
+HF_REPO_8BIT = "mlx-community/fish-audio-drama-3-8bit"
+REVISION_8BIT = "fedc7cc92bab5a180709cbaae6208d10b390bb97"
+SUBJECT_ID_8BIT = "drama3-mlx-8bit"
+SUBJECT_8BIT = _Subject(id=SUBJECT_ID_8BIT, path=Path(f"{SUBJECT_ID_8BIT}.pin"))
+SOURCE_8BIT = _Source(hf_repo=HF_REPO_8BIT, revision=REVISION_8BIT)
 
-def weights_dir(config: Config) -> Path:
+#: mlx_weights lever values -> (subject, source, hf_repo, revision).
+WEIGHTS = {"4bit": (SUBJECT, SOURCE), "8bit": (SUBJECT_8BIT, SOURCE_8BIT)}
+DEFAULT_WEIGHTS = "4bit"
+
+
+def install_command(weights: str = DEFAULT_WEIGHTS) -> str:
+    """The command that pulls `weights`."""
+    return INSTALL_COMMAND if weights == DEFAULT_WEIGHTS else (
+        f"{INSTALL_COMMAND} --mlx-weights {weights}")
+
+
+def _pick(weights: str) -> tuple[_Subject, _Source]:
+    try:
+        return WEIGHTS[weights]
+    except KeyError:
+        raise ValueError(f"mlx_weights {weights!r} is 4bit or 8bit") from None
+
+
+def weights_dir(config: Config, weights: str = DEFAULT_WEIGHTS) -> Path:
     from .weights import subject_dir
 
-    return subject_dir(config, SUBJECT, MLX_DARWIN)
+    return subject_dir(config, _pick(weights)[0], MLX_DARWIN)
 
 
-def installed_dir(config: Config) -> Path | None:
+def installed_dir(config: Config, weights: str = DEFAULT_WEIGHTS) -> Path | None:
     """The pulled directory when it is complete at this pin, else None."""
     from .weights import installed
 
-    found = installed(config, SUBJECT, SOURCE)
+    subject, source = _pick(weights)
+    found = installed(config, subject, source)
     if found is None:
         return None
     if any(not (found.path / name).is_file() for name in REQUIRED):
@@ -73,19 +98,21 @@ def installed_dir(config: Config) -> Path | None:
     return found.path
 
 
-def ensure(config: Config, on_line: Callable[[str], None] | None = None) -> Path:
+def ensure(config: Config, on_line: Callable[[str], None] | None = None,
+           weights: str = DEFAULT_WEIGHTS) -> Path:
     """Pull the pinned MLX weights once; a complete pull is left alone."""
     from .weights import WeightsError, pull
 
-    present = installed_dir(config)
+    present = installed_dir(config, weights)
     if present is not None:
         return present
-    result = pull(config, SUBJECT, SOURCE, on_line=on_line)
+    subject, source = _pick(weights)
+    result = pull(config, subject, source, on_line=on_line)
     absent = [name for name in REQUIRED if not (result.path / name).is_file()]
     if absent:
         raise WeightsError(
-            f"{HF_REPO}@{REVISION[:12]} was pulled to {result.path} but has no "
+            f"{source.hf_repo}@{source.revision[:12]} was pulled to {result.path} but has no "
             f"{', '.join(absent)}; Drama 3 on MLX cannot load it. Run "
-            f"`{INSTALL_COMMAND}` again"
+            f"`{install_command(weights)}` again"
         )
     return result.path
