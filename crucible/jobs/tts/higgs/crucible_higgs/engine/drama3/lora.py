@@ -245,6 +245,17 @@ def load_adapter(directory: str, *, check_sha: bool = False) -> Adapter:
 SWAP_RANK_FLOOR = 16
 
 
+#: `trained_against` for an adapter trained on the Mac over the MLX 4-bit build itself
+#: (mlx-community/fish-audio-drama-3-4bit), not the PC's int4 checkpoint (finetuning FT-18,
+#: 2026-12-12). It runs over that build as loaded, with no trained base under it, and only
+#: on the Mac.
+MLX_BUILD = 'mlx-4bit'
+
+
+def trained_on_mlx_build(meta: dict) -> bool:
+    return meta.get('trained_against') == MLX_BUILD
+
+
 def base_pin(meta: dict) -> Optional[str]:
     """The base an adapter's export was trained against (`adapter.json`'s `bases`, by its
     `trained_against` machine, else the cuda-linux pin): two adapters on one pin share one

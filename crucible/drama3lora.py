@@ -205,7 +205,11 @@ def ensure_trained_base(
     if backend_kind != MLX_DARWIN:
         return None
     fmt = _format_module()
-    pin = fmt.base_pin(fmt.load_adapter(str(adapter_dir)).meta)
+    meta = fmt.load_adapter(str(adapter_dir)).meta
+    if fmt.trained_on_mlx_build(meta):
+        say("trained on the MLX 4-bit build itself: it runs over that build, no trained base")
+        return None
+    pin = fmt.base_pin(meta)
     if not pin:
         raise AdapterInstallError(
             f"{adapter_dir}/adapter.json names no base it was trained against (bases), so no "
@@ -263,6 +267,11 @@ def install(
         adapter = fmt.load_adapter(str(adapter_dir), check_sha=True)
     except fmt.AdapterError as exc:
         raise AdapterInstallError(str(exc)) from None
+    if fmt.trained_on_mlx_build(adapter.meta) and backend_kind != MLX_DARWIN:
+        raise AdapterInstallError(
+            f"{adapter_dir} was trained on the Mac over the MLX 4-bit build; the PC's int4 base "
+            "is a different base, so it would drift there. Install it on the Mac, or train "
+            "over the trained base (the PC's int4 layers) so one adapter runs on both")
     if adapter.has_experts and backend_kind == CUDA_LINUX:
         raise AdapterInstallError(
             f"{adapter_dir} adapts expert modules, and sglang-omni's Marlin MoE has no LoRA "

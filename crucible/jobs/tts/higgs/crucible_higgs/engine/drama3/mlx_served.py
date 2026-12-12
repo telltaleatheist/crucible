@@ -422,9 +422,13 @@ class MlxBatchedBackend:
             from . import trained_base
             say = lambda m: log(f'[DRAMA3] {m}', flush=True)  # noqa: E731
             base = trained_base.for_adapter(self.adapter_dir)
+            from .lora import load_adapter, trained_on_mlx_build
             if base:
                 # The base the LoRA was trained against, under it (Owen, 2026-12-10).
                 trained_base.apply(model, base, log=say)
+            elif trained_on_mlx_build(load_adapter(self.adapter_dir).meta):
+                say('adapter trained on the MLX 4-bit build itself: it runs over that build '
+                    'as loaded, no trained base')
             else:
                 say("no trained base built for this adapter's pin: it runs over the MLX "
                     'base, which differs from the one it was trained on (base drift)')

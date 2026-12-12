@@ -66,6 +66,8 @@ def for_adapter(adapter_dir: str) -> Optional[str]:
         meta = json.load(open(os.path.join(adapter_dir, 'adapter.json'), encoding='utf-8'))
     except (OSError, ValueError):
         return None
+    if meta.get('trained_against') == 'mlx-4bit':
+        return None          # trained over the MLX build itself: no trained base under it
     bases = meta.get('bases') or {}
     pin = bases.get(meta.get('trained_against') or 'cuda-linux') or bases.get('cuda-linux')
     if not pin:

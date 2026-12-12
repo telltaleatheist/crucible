@@ -80,3 +80,9 @@ def test_an_installed_adapter_finds_the_base_built_for_its_pin(tb, tmp_path) -> 
     assert tb.for_adapter(str(adapter)) == str(built)
     (adapter / "adapter.json").write_text(json.dumps({"bases": {"cuda-linux": "other@1"}}))
     assert tb.for_adapter(str(adapter)) is None
+    # trained on the Mac over the MLX build itself: never a trained base under it, even
+    # when one is built for the cuda-linux pin it also names
+    (adapter / "adapter.json").write_text(json.dumps(
+        {"bases": {"cuda-linux": pin, "mlx-4bit": "mlx-community/x@1"},
+         "trained_against": "mlx-4bit"}))
+    assert tb.for_adapter(str(adapter)) is None
