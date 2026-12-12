@@ -300,9 +300,16 @@ class VoiceInfo(_Open):
         default_factory=lambda: ["none"],
         description="The render histories a tts job may ask this voice for (`params.history`): "
         "`none` renders every chunk alone; `previous` generates each chunk with its chapter's "
-        "previous accepted take (text and audio); `anchor+previous` adds the chapter's first. "
-        "Drama 3 voices take all three; a job that states none renders with `[tts.drama3] "
+        "previous accepted take (text and audio); `anchor+previous` adds the chapter's first; "
+        "`anchor` generates every chunk with a real recording as its only earlier take. "
+        "Drama 3 voices take all four; a job that states none renders with `[tts.drama3] "
         "history`, default none.",
+    )
+    anchor: dict[str, Any] | None = Field(
+        default=None,
+        description="The voice's stored anchor clip (`crucible voices set-anchor`), the "
+        "recording `history: anchor` feeds every chunk: `seconds`, `sha256`, "
+        "`transcript_preview`. Null: none stored.",
     )
     target_chars: int | None = Field(
         default=None,

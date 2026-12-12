@@ -7,6 +7,11 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 history `anchor`: every chunk rendered from a real recording of the narrator (CRU-75, Owen).** `anchor+previous` fed the model its own earlier takes, which carried mistakes forward and forced lanes. `anchor` feeds every chunk one real clip as its only earlier take: no previous take, no lanes, nothing generated is ever accepted into history, and the chunks render as wide as `width` allows, like `none`.
+  - Set it per job (`history: anchor`) or as `[tts.drama3] history`. The clip is the job's `previous` seed with role `anchor`, else the voice's stored anchor clip, else the job is refused `anchor_missing` (the message says how to set one).
+  - A voice keeps an anchor in its own folder: `crucible voices set-anchor <voice> <wav> --text "<exact transcript>"` copies a wav (30 s at most) to `<voices dir>/<voice>/anchor.wav` and records its transcript, seconds and sha256 under `[voice.anchor]`; `crucible voices clear-anchor <voice>` removes it. Allowed on checkpoint, adapter and zero-shot voices (`clips` stays refused on the first two). `GET /v1/voices` shows it as `anchor` (`seconds`, `sha256`, `transcript_preview`) and lists `anchor` in `history_modes`. CLI only; there is no upload endpoint.
+  - A curated zero-shot voice is a zeroshot manifest with stored `clips`; `anchor` works on it too.
+
 ## 3.11.77 — 2026-12-11
 
 - **Drama 3 on MLX: `mlx_weights int4` runs every voice on the PC's exact int4 layers (Owen).** Zero-shot on the community 4-bit build grew angrier chunk by chunk, as the deathstalker adapter did over it before the trained base. `int4` lays the trained base (the int4 checkpoint's GPTQ dense linears, held exactly, and its bf16 tower) over the 4-bit build for every voice, not only adapter voices; the experts stay the build's 4-bit. Needs the trained base built (`_trained_base/<key>`, already there wherever an adapter voice is installed).

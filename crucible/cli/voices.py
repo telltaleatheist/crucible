@@ -666,6 +666,21 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "carries them across a re-install")
     voices_lora.set_defaults(func=cmd_voices_install_lora)
 
+    voices_set_anchor = voice_commands.add_parser(
+        "set-anchor",
+        help="keep a real recording with a voice as its anchor clip (for `history: anchor`)",
+    )
+    voices_set_anchor.add_argument("voice", help="an installed voice id")
+    voices_set_anchor.add_argument("wav", help="the clip: a PCM wav of at most 30 seconds")
+    voices_set_anchor.add_argument(
+        "--text", required=True, help="the exact transcript of what is said in the clip")
+    voices_set_anchor.set_defaults(func=cmd_voices_set_anchor)
+
+    voices_clear_anchor = voice_commands.add_parser(
+        "clear-anchor", help="remove a voice's stored anchor clip")
+    voices_clear_anchor.add_argument("voice", help="an installed voice id")
+    voices_clear_anchor.set_defaults(func=cmd_voices_clear_anchor)
+
     voices_retire = voice_commands.add_parser(
         "retire-fused",
         help="list the fused Drama 3 builds an installed, verified adapter makes redundant "
@@ -743,6 +758,30 @@ def cmd_voices_install_lora(args: argparse.Namespace) -> int:
         return _fail(str(exc))
     print(f"{done.voice_id}: {done.identity} ({'placed' if done.copied else 'cached'} "
           f"{done.directory})")
+    return EXIT_OK
+
+
+def cmd_voices_set_anchor(args: argparse.Namespace) -> int:
+    from .. import voiceanchor
+
+    try:
+        manifest = voiceanchor.set_anchor(args.voice, caller_path(args.wav), args.text)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    anchor = manifest.anchor
+    print(f"{manifest.id}: anchor {anchor.seconds:.1f} s, sha256 {anchor.sha256[:12]}, "
+          f"kept at {manifest.anchor_path()}")
+    return EXIT_OK
+
+
+def cmd_voices_clear_anchor(args: argparse.Namespace) -> int:
+    from .. import voiceanchor
+
+    try:
+        cleared = voiceanchor.clear_anchor(args.voice)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    print(f"{args.voice}: " + ("anchor removed" if cleared else "had no stored anchor"))
     return EXIT_OK
 
 

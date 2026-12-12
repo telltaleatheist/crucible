@@ -25,7 +25,10 @@ from typing import Dict, List, Optional, Tuple
 NONE = 'none'
 PREVIOUS = 'previous'
 ANCHOR_PREVIOUS = 'anchor+previous'
-MODES = (NONE, PREVIOUS, ANCHOR_PREVIOUS)
+#: CRU-75: every chunk is generated with the anchor (a real recording, never a take of this
+#: model) as its ONLY earlier take: no previous take, no lanes, nothing accepted into history.
+ANCHOR = 'anchor'
+MODES = (NONE, PREVIOUS, ANCHOR_PREVIOUS, ANCHOR)
 ROLES = ('anchor', 'previous')
 
 
@@ -81,6 +84,11 @@ class ChapterHistory:
         if not os.path.isfile(path):
             raise ValueError(f'history seed for chapter {chapter!r}: no audio at {path}.')
         take = _Take(text, path, seconds)
+        if self.mode == ANCHOR:
+            if role != 'anchor' or before is not None:
+                raise ValueError('history anchor takes only an anchor seed, not a previous take.')
+            self._anchor[None] = take
+            return
         if before is not None:
             if role != 'previous':
                 raise ValueError('the anchor seed is book-wide and names no `before`.')
@@ -106,6 +114,10 @@ class ChapterHistory:
     def _takes(self, chapter, lane=None) -> List[_Take]:
         if self.mode == NONE:
             return []
+        if self.mode == ANCHOR:
+            # The seeded anchor alone, book-wide (seeds are keyed on chapter None).
+            anchor = self._anchor.get(None)
+            return [] if anchor is None else [anchor]
         previous = self._previous.get((chapter, lane))
         anchor = self._anchor.get(chapter)
         if self.mode == PREVIOUS:
@@ -134,6 +146,8 @@ class ChapterHistory:
         """Keep a take as the run's previous from its CODES, before its audio exists (send-on-
         codes, Owen 2026-12-10): the prompt carries the codes, and `write_audio` lays the
         file at the returned path when the audio comes. Never a chapter's anchor."""
+        if self.mode == ANCHOR:
+            raise ValueError('history anchor never accepts a generated take.')
         os.makedirs(self.directory, exist_ok=True)
         path = os.path.join(self.directory, f'take-{int(index)}.wav')
         self._previous[(chapter, lane)] = _Take(text, path, frames / float(frames_per_second))
@@ -146,6 +160,8 @@ class ChapterHistory:
 
     def accept(self, chapter, index: int, text: str, audio, lane=None) -> str:
         """Keep a chunk's accepted take as the chapter's history; returns its wav path."""
+        if self.mode == ANCHOR:
+            raise ValueError('history anchor never accepts a generated take.')
         import soundfile as sf
         os.makedirs(self.directory, exist_ok=True)
         path = os.path.join(self.directory, f'take-{int(index)}.wav')

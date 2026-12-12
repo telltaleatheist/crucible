@@ -34,6 +34,7 @@ from ..log import log
 from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRequest, StopPolicy
 from . import served
 from .history import (
+    ANCHOR,
     ANCHOR_PREVIOUS,
     LANE_SCOPES,
     plan_book_lanes,
@@ -495,7 +496,7 @@ class Drama3Engine(HiggsV3Engine):
             sampling=self._sampling_for(sampling))
         hook = getattr(self, '_codes_hooks', {}).get(int(index))
         history_kwargs = ({'previous_takes': takes,
-                           'history_anchor': history.mode == 'anchor+previous'}
+                           'history_anchor': history.mode in ('anchor+previous', ANCHOR)}
                           if takes else {})
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
                                          **history_kwargs,
@@ -606,6 +607,9 @@ class Drama3Engine(HiggsV3Engine):
             seconds = sf.info(seed['path']).duration
             history.seed(seed.get('chapter'), seed['text'], seed['path'], seconds,
                          seed.get('role', 'previous'), before=seed.get('before'))
+        if history.mode == ANCHOR and not history.has_anchor(None):
+            raise ValueError('history anchor needs an anchor seed (a real recording and its '
+                             'text); none was sent.')
         self._history = history if history.active else None
         if self._history is not None:
             # The book's own chapters (book scope keys history on one run, so counting
@@ -655,6 +659,14 @@ class Drama3Engine(HiggsV3Engine):
                 tracker=tracker, width=width)
             return
         parent = super()
+        if history.mode == ANCHOR:
+            # CRU-75: every chunk alone, the real anchor its only earlier take
+            # (render_audio_measured reads it from `history`); nothing is accepted, there
+            # are no lanes, and the rows run as wide as `width` allows, as with none.
+            yield from parent.render_many(
+                rows, in_flight, sampling_by_index, take_by_index,
+                tracker=tracker, width=width)
+            return
         texts = {int(index): text for index, text in rows}
 
         anchors: list = []

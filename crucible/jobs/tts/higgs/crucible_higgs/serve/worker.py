@@ -807,7 +807,7 @@ def parse_width(value, engine):
 
 
 #: CRU-62: what `history` may say on a generate_batch (drama3/history.py MODES).
-HISTORY_MODES = ('none', 'previous', 'anchor+previous')
+HISTORY_MODES = ('none', 'previous', 'anchor+previous', 'anchor')
 
 
 def parse_history(value, previous, streaming, engine):

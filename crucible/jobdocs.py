@@ -262,6 +262,17 @@ JOB_DOCS: dict[str, JobDoc] = {
             "a gap's first chunk `history_seed_not_a_gap_start`, and a seed whose input is "
             "missing `history_seed_input_missing`. Without an anchor seed the job's first "
             "chunk is the anchor, and `done.lanes[].anchor_note` says so.",
+            "`history` `anchor` generates EVERY chunk with one real recording of the narrator "
+            "as its only earlier take: never a generated take, no previous take, no lanes, "
+            "all chunks independent and as wide as `width` allows. The recording is the "
+            "job's `previous` seed with role `anchor` (text plus an input file; no other "
+            "seed is allowed), else the voice's stored anchor clip (GET /v1/voices `anchor`: "
+            "`seconds`, `sha256`, `transcript_preview`; set with `crucible voices "
+            "set-anchor <voice> <wav> --text \"<exact transcript>\"`, removed with "
+            "`clear-anchor`; a wav of at most 30 s kept in the voice's own folder, allowed "
+            "on checkpoint, adapter and zeroshot voices), else the job is refused "
+            "`anchor_missing`. A curated zero-shot voice is a zeroshot manifest with stored "
+            "`clips`; `anchor` works on it too.",
             "Drama 3 render options, each a machine default in `[tts.drama3]` (PUT "
             "/v1/settings/tts/drama3, with a note) that a job may override: `engine` "
             "(`mlx` | `audiocpp`; setting `serving_env`, unset is audiocpp), `width` (the "

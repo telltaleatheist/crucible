@@ -17,7 +17,8 @@ from ...jobtypes import TTS_JOB
 from ...narratorvoices import take_sampling
 from ...residency import Residency, describe_resident
 from ...narratorengines import DRAMA3
-from ...voices import HISTORY_ENGINES, VoiceManifest
+from ... import voiceanchor
+from ...voices import HISTORY_ENGINES, VoiceError, VoiceManifest
 from ..base import Job, JobContext, JobTypeStatus, ModelDescriptor
 from ..template import as_job_error, card_guard, parse_params, require_model, run_model
 from .common import (
@@ -152,11 +153,14 @@ class TtsParams(BaseModel):
         "engine renders at the width it was started at; on cuda-linux a width above "
         "the voice's serving width is refused `width_over_serving`.",
     )
-    history: Literal["none", "previous", "anchor+previous"] | None = Field(
+    history: Literal["none", "previous", "anchor+previous", "anchor"] | None = Field(
         default=None,
         description="Render history (Drama 3): `previous` generates each chunk with its "
         "chapter's previous accepted take, text and audio; `anchor+previous` adds the "
-        "chapter's first; `none` renders each chunk alone. Null uses `[tts.drama3] "
+        "chapter's first; `anchor` generates every chunk with a REAL recording of the "
+        "narrator as its only earlier take (a `previous` seed with role `anchor`, else the "
+        "voice's stored anchor clip; neither is refused `anchor_missing`), no previous take, "
+        "no lanes; `none` renders each chunk alone. Null uses `[tts.drama3] "
         "history` (default none). A voice of another engine refuses anything but none "
         "(`history_unsupported`).",
     )
@@ -500,7 +504,55 @@ def _require_history(
             {"history": history},
         )
     _require_gap_seeds(params)
+    if history == "anchor":
+        _require_anchor(manifest, params)
     return history
+
+
+def _require_anchor(manifest: VoiceManifest, params: TtsParams) -> None:
+    """CRU-75: history `anchor` needs a REAL recording: the job's anchor seed, else the voice's
+    stored anchor clip, else the job is refused `anchor_missing`. No previous take is allowed."""
+    for at, seed in enumerate(params.previous or ()):
+        if seed.role != "anchor" or seed.before is not None:
+            raise ApiError(
+                400, "history_malformed",
+                f"previous[{at}] is a {seed.role!r} seed; history `anchor` renders every chunk "
+                "with one real recording and no earlier take, so `previous` may carry only "
+                "role `anchor` (and no `before`)",
+                {"seed": at})
+    if any(seed.role == "anchor" for seed in params.previous or ()):
+        return
+    if manifest.anchor is None:
+        raise ApiError(
+            400, "anchor_missing",
+            f"history `anchor` on {manifest.id!r}: the job carries no `previous` seed with "
+            "role `anchor` and the voice has no stored anchor clip. Send the recording as a "
+            "seed ({role: 'anchor', text, input}), or store one on the voice: `crucible "
+            f"voices set-anchor {manifest.id} <clip.wav> --text \"<exact transcript>\"`",
+            {"voice": manifest.id})
+    try:
+        voiceanchor.verify(manifest)
+    except VoiceError as exc:
+        raise ApiError(400, "anchor_missing", str(exc), {"voice": manifest.id}) from exc
+
+
+def _stored_anchor_seed(ffmpeg: str, manifest: VoiceManifest, scratch: Path) -> dict[str, Any]:
+    """The voice's stored anchor as a history seed (44.1 kHz mono wav), as a job's own seed is."""
+    source = voiceanchor.verify(manifest)
+    target = scratch / "history" / "stored-anchor.wav"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(source),
+         "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", "-y", str(target)],
+        capture_output=True, timeout=ENCODE_TIMEOUT_SECONDS,
+    )
+    if done.returncode != 0 or not target.is_file():
+        raise JobError(
+            "anchor_missing",
+            f"the stored anchor of {manifest.id!r} does not decode: "
+            + done.stderr.decode("utf-8", "replace").strip())
+    return {"chapter": None, "text": manifest.anchor.transcript, "path": str(target),
+            "role": "anchor"}
 
 
 def _require_gap_seeds(params: TtsParams) -> None:
@@ -1074,6 +1126,8 @@ class TtsJobType:
             _history_seeds(ffmpeg, params, ctx.inputs(), ctx.scratch)
             if history != "none" and params.previous else []
         )
+        if history == "anchor" and not seeds:
+            seeds = [_stored_anchor_seed(ffmpeg, manifest, ctx.scratch)]
         by_index = {chunk.index: chunk for chunk in params.chunks}
         lanes = None
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
@@ -1082,7 +1136,12 @@ class TtsJobType:
             None if options is None else options.min_lane_chunks,
             None if options is None else options.lane_scope,
         )
-        if history != "none":
+        if history == "anchor":
+            ctx.note("history anchor: every chunk is generated with the anchor recording as its "
+                     "only earlier take (no previous take, no lanes)"
+                     + (f"; the anchor is the job's own seed" if params.previous
+                        else f"; the anchor is {manifest.id!r}'s stored clip"))
+        elif history != "none":
             scope = None if options is None else options.lane_scope
             gaps = sum(1 for seed in seeds if seed.get("before") is not None)
             ctx.note(

@@ -1186,7 +1186,7 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
     return tuple(found)
 
 
-DRAMA3_HISTORY_MODES = ("none", "previous", "anchor+previous")
+DRAMA3_HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
 
 
 def _drama3_render_levers(

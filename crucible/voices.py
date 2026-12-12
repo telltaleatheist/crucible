@@ -65,7 +65,7 @@ TEST_KEY = "test"
 # accepted take back as text and audio; anchor+previous adds the chapter's first. Only
 # Drama 3 renders with history.
 HISTORY_KEY = "history"
-HISTORY_MODES = ("none", "previous", "anchor+previous")
+HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
 HISTORY_ENGINES = frozenset({DRAMA3})
 
 # `[voice] pace_guard` (CRU-62, Owen 2026-12-08: "these are totally different engines").
@@ -82,6 +82,14 @@ PACE_GUARD_MODES = ("retake", "log")
 # voice states the longest interior pause it may keep, in seconds (Higgs's is 1.5).
 # Drama 3 only: Higgs keeps NARRATOR_MAX_INTERIOR_PAUSE_S.
 PAUSE_CAP_KEY = "pause_cap_s"
+#: CRU-75: `[voice.anchor]`, a real recording kept in the voice's own folder
+#: (`<voices dir>/<id>/anchor.wav`) that `history = "anchor"` feeds every chunk.
+ANCHOR_KEY = "anchor"
+ANCHOR_FILE = "anchor.wav"
+#: Drama 3's reference ceiling (drama3/engine.py MAX_REFERENCE_SECONDS).
+ANCHOR_MAX_SECONDS = 30.0
+_ANCHOR_REQUIRED: dict[str, type] = {"file": str, "transcript": str, "seconds": object,
+                                      "sha256": str}
 
 PINS_FILE = "pins.toml"
 RESERVED_VOICE_IDS = frozenset({"pins"})
@@ -178,6 +186,23 @@ class ReferenceClip:
             "transcript": self.transcript,
             "seconds": self.seconds,
         }
+
+
+@dataclass(frozen=True)
+class StoredAnchor:
+    """A voice's stored anchor clip (CRU-75): a wav in its folder plus the exact text spoken."""
+    file: str
+    transcript: str
+    seconds: float
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"file": self.file, "transcript": self.transcript,
+                "seconds": self.seconds, "sha256": self.sha256}
+
+    def preview(self, limit: int = 80) -> str:
+        text = " ".join(self.transcript.split())
+        return text if len(text) <= limit else text[: limit - 1] + "..."
 
 
 @dataclass(frozen=True)
@@ -403,6 +428,8 @@ class VoiceManifest:
     pace_guard: str | None = None
     #: `[voice] pause_cap_s` (CRU-63); None is no interior-pause cap (Drama 3).
     pause_cap_s: float | None = None
+    #: `[voice.anchor]` (CRU-75); None: no stored anchor clip.
+    anchor: StoredAnchor | None = None
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -413,6 +440,12 @@ class VoiceManifest:
     @property
     def pull_command(self) -> str:
         return f"{VOICES_PULL_COMMAND} {self.id}"
+
+    def anchor_path(self) -> Path | None:
+        """Where the stored anchor wav lives: the voice's own folder beside its manifest."""
+        if self.anchor is None:
+            return None
+        return self.path.parent / self.id / self.anchor.file
 
     def aliases(self) -> "tuple[VoiceManifest, ...]":
         return self.weights_aliases
@@ -469,6 +502,7 @@ class VoiceManifest:
             "history": self.history,
             "pace_guard": self.pace_guard,
             "pause_cap_s": self.pause_cap_s,
+            "anchor": None if self.anchor is None else self.anchor.to_dict(),
         }
 
 
@@ -1056,6 +1090,7 @@ def parse_document(
         pace_guard=voice.get(PACE_GUARD_KEY),
         pause_cap_s=(None if voice.get(PAUSE_CAP_KEY) is None
                      else float(voice[PAUSE_CAP_KEY])),
+        anchor=_check_anchor(path, voice),
     )
 
 
@@ -1094,16 +1129,41 @@ def _check_weights_of(path: Path, voice: dict[str, Any]) -> str | None:
     return weights_of
 
 
+def _check_anchor(path: Path, voice: dict[str, Any]) -> StoredAnchor | None:
+    declared = voice.get(ANCHOR_KEY)
+    if declared is None:
+        return None
+    at = f"{path.name} [voice.anchor]"
+    if not isinstance(declared, dict):
+        raise VoiceError(f"{at}: must be a table of {sorted(_ANCHOR_REQUIRED)}")
+    check_table(at, declared, _ANCHOR_REQUIRED, {}, error=VoiceError)
+    seconds = _number(at, "seconds", declared["seconds"])
+    if not 0 < seconds <= ANCHOR_MAX_SECONDS:
+        raise VoiceError(
+            f"{at}: seconds {seconds} is outside 0-{ANCHOR_MAX_SECONDS:.0f}; Drama 3 takes a "
+            f"reference of at most {ANCHOR_MAX_SECONDS:.0f} s")
+    if declared["transcript"].strip() == "":
+        raise VoiceError(f"{at}: has no transcript; an anchor is only usable with the exact "
+                         "text spoken in it")
+    name = declared["file"]
+    if name == "" or name != PurePosixPath(name).name or name != PureWindowsPath(name).name:
+        raise VoiceError(f"{at}: file {name!r} must be a bare file name in the voice's own folder")
+    return StoredAnchor(file=name, transcript=declared["transcript"], seconds=seconds,
+                        sha256=declared["sha256"])
+
+
 def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
     scalars = {
         key: value for key, value in voice.items()
-        if key not in ("pace", "serving", "backends", "takes", "weights_of", CHUNK_GAP)
+        if key not in ("pace", "serving", "backends", "takes", "weights_of", CHUNK_GAP,
+                       ANCHOR_KEY)
     }
     check_table(
         f"{path.name} [voice]", scalars, _VOICE_REQUIRED,
         {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str, PAUSE_CAP_KEY: object},
         error=VoiceError
     )
+    _check_anchor(path, voice)
     cap = voice.get(PAUSE_CAP_KEY)
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
@@ -1417,6 +1477,8 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
         voice[PACE_GUARD_KEY] = manifest.pace_guard
     if manifest.pause_cap_s is not None:
         voice[PAUSE_CAP_KEY] = manifest.pause_cap_s
+    if manifest.anchor is not None:
+        voice[ANCHOR_KEY] = manifest.anchor.to_dict()
 
     pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:

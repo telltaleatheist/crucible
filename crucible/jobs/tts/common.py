@@ -160,7 +160,7 @@ VOICE_ROW_FIELDS: dict[str, Any] = {
     "update_checked_at": None, "update_error": None,
     "sampling": None, "edge_fade_ms": None, "edges": None, "chunk_gap": None,
     "reference_seconds_cap": None, "allowed_controls": None,
-    "history_modes": ["none"], "target_chars": None,
+    "history_modes": ["none"], "target_chars": None, "anchor": None,
 }
 
 
@@ -288,9 +288,12 @@ def _served_voice_row(
         pace=manifest.pace.to_dict(),
         chunk_gap=None if manifest.chunk_gap is None else manifest.chunk_gap.to_dict(),
         history_modes=(
-            ["none", "previous", "anchor+previous"]
+            ["none", "previous", "anchor+previous", "anchor"]
             if manifest.narrator_engine == DRAMA3 else ["none"]
         ),
+        anchor=(None if manifest.anchor is None else {
+            "seconds": manifest.anchor.seconds, "sha256": manifest.anchor.sha256,
+            "transcript_preview": manifest.anchor.preview()}),
         target_chars=manifest.pace.target_chars,
         **ref_state(config.home, manifest),
         **on_backend,
