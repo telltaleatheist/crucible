@@ -62,7 +62,9 @@ SUBJECT_8BIT = _Subject(id=SUBJECT_ID_8BIT, path=Path(f"{SUBJECT_ID_8BIT}.pin"))
 SOURCE_8BIT = _Source(hf_repo=HF_REPO_8BIT, revision=REVISION_8BIT)
 
 #: mlx_weights lever values -> (subject, source, hf_repo, revision).
-WEIGHTS = {"4bit": (SUBJECT, SOURCE), "8bit": (SUBJECT_8BIT, SOURCE_8BIT)}
+#: int4 is the 4-bit build with the trained base (the PC's int4 dense + tower) laid over it.
+WEIGHTS = {"4bit": (SUBJECT, SOURCE), "8bit": (SUBJECT_8BIT, SOURCE_8BIT),
+           "int4": (SUBJECT, SOURCE)}
 DEFAULT_WEIGHTS = "4bit"
 
 
@@ -76,7 +78,7 @@ def _pick(weights: str) -> tuple[_Subject, _Source]:
     try:
         return WEIGHTS[weights]
     except KeyError:
-        raise ValueError(f"mlx_weights {weights!r} is 4bit or 8bit") from None
+        raise ValueError(f"mlx_weights {weights!r} is 4bit, 8bit or int4") from None
 
 
 def weights_dir(config: Config, weights: str = DEFAULT_WEIGHTS) -> Path:

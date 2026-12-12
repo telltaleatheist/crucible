@@ -604,7 +604,8 @@ def _drama3_mlx(home: Path, launch: dict[str, Any],
     return engines.Drama3Mlx(model_dir=directory, width=int(launch["max_num_seqs"]),
                              overlay_bits=launch.get("overlay_bits"),
                              overlay_scope=launch.get("overlay_scope"),
-                             history_codes=launch.get("history_codes"))
+                             history_codes=launch.get("history_codes"),
+                             trained_base=weights == "int4")
 
 
 def confirm_voice_loaded(

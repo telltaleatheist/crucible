@@ -38,8 +38,21 @@ def test_installed_dir_follows_the_weights(tmp_path, monkeypatch) -> None:
     assert drama3mlx.installed_dir(config) == tmp_path / "drama3-mlx-4bit"
     # the 4-bit stamp does not satisfy the 8-bit pin (other repo and revision)
     assert drama3mlx.installed_dir(config, "8bit") is None
-    with pytest.raises(ValueError, match="4bit or 8bit"):
+    # int4 is the same 4-bit build (the trained base is laid over it at load)
+    assert drama3mlx.installed_dir(config, "int4") == tmp_path / "drama3-mlx-4bit"
+    with pytest.raises(ValueError, match="4bit, 8bit or int4"):
         drama3mlx.installed_dir(config, "16bit")
+
+
+def test_int4_asks_the_worker_for_the_trained_base(tmp_path, monkeypatch) -> None:
+    from crucible.jobs.tts import common
+
+    _pulled(tmp_path, monkeypatch, drama3mlx.SUBJECT, drama3mlx.SOURCE)
+    monkeypatch.setattr("crucible.config.load_config", lambda home: SimpleNamespace())
+    launch = {"serving_env": "mlx", "max_num_seqs": 8}
+    assert common._drama3_mlx(tmp_path, {**launch, "mlx_weights": "int4"}).trained_base
+    assert not common._drama3_mlx(tmp_path, {**launch, "mlx_weights": "4bit"}).trained_base
+    assert common._drama3_mlx(tmp_path, {**launch, "mlx_weights": "int4"}, "/a").trained_base
 
 
 def test_the_8bit_stamp_is_found_for_8bit_only(tmp_path, monkeypatch) -> None:

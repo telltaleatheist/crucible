@@ -64,6 +64,9 @@ class Drama3Mlx:
     overlay_scope: str | None = None
     #: CRU-67: history as generated codes or re-encoded audio (DRAMA3_MLX_HISTORY_CODES).
     history_codes: str | None = None
+    #: mlx_weights int4: the trained base (the PC's int4 dense + tower) under every voice
+    #: (DRAMA3_MLX_TRAINED_BASE).
+    trained_base: bool = False
 
 @dataclass(frozen=True)
 class Drama3Sgl:
@@ -577,6 +580,8 @@ class NarratorEngine(SubprocessEngine):
                 environment["DRAMA3_MLX_OVERLAY_SCOPE"] = self._drama3_mlx.overlay_scope
             if self._drama3_mlx.history_codes:
                 environment["DRAMA3_MLX_HISTORY_CODES"] = self._drama3_mlx.history_codes
+            if self._drama3_mlx.trained_base:
+                environment["DRAMA3_MLX_TRAINED_BASE"] = "1"
         if self._drama3_sgl is not None:
             environment[DRAMA3_BACKEND_VARIABLE] = "sglang"
             environment[DRAMA3_SGL_ENV_VARIABLE] = str(self._drama3_sgl.env_prefix)

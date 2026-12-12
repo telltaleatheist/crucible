@@ -206,11 +206,13 @@ class TtsParams(BaseModel):
         "(a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. "
         "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds.",
     )
-    mlx_weights: Literal["4bit", "8bit"] | None = Field(
+    mlx_weights: Literal["4bit", "8bit", "int4"] | None = Field(
         default=None,
         description="Drama 3 on mlx: which weights it runs, the 4-bit build (`4bit`, the "
-        "default, 22 GB) or the 8-bit (`8bit`, about 42 GB, pulled with `crucible install "
-        "tts --narrator-engine drama3-mlx --mlx-weights 8bit`). Null uses `[tts.drama3] "
+        "default, 22 GB), the 8-bit (`8bit`, about 42 GB, pulled with `crucible install "
+        "tts --narrator-engine drama3-mlx --mlx-weights 8bit`), or the 4-bit build with the "
+        "PC's exact int4 dense and tower layers over it (`int4`, the trained base adapter "
+        "voices already run on). Null uses `[tts.drama3] "
         "mlx_weights`, else 4bit. A resident voice running the other weights is reloaded "
         "(a zero-shot voice is refused: load it again with load-voice, which uses the "
         "machine's setting). Adapter voices run 4bit only.",

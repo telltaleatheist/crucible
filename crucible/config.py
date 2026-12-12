@@ -1106,11 +1106,12 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 "generated (the default; the codes each take was generated from) or reencode "
                 "(its audio re-encoded, as audio.cpp does)")
         mlx_weights = _tts_engine_lever(where, block, "mlx_weights")
-        if mlx_weights is not None and (engine != DRAMA3 or mlx_weights not in ("4bit", "8bit")):
+        if mlx_weights is not None and (engine != DRAMA3 or mlx_weights not in ("4bit", "8bit", "int4")):
             raise ConfigError(
                 f"{where}: mlx_weights is which weights Drama 3 on MLX runs: 4bit (the "
-                "default) or 8bit (about 42 GB; pull them with `crucible install tts "
-                "--narrator-engine drama3-mlx --mlx-weights 8bit`)")
+                "default), 8bit (about 42 GB; pull them with `crucible install tts "
+                "--narrator-engine drama3-mlx --mlx-weights 8bit`) or int4 (the 4-bit build "
+                "with the PC's exact int4 dense and tower layers over it)")
         stall_guard_s = _tts_engine_lever(where, block, "stall_guard_s")
         if stall_guard_s is not None and (
                 engine != DRAMA3 or isinstance(stall_guard_s, bool) or stall_guard_s < 0):

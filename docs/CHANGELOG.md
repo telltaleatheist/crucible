@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on MLX: `mlx_weights int4` runs every voice on the PC's exact int4 layers (Owen).** Zero-shot on the community 4-bit build grew angrier chunk by chunk, as the deathstalker adapter did over it before the trained base. `int4` lays the trained base (the int4 checkpoint's GPTQ dense linears, held exactly, and its bf16 tower) over the 4-bit build for every voice, not only adapter voices; the experts stay the build's 4-bit. Needs the trained base built (`_trained_base/<key>`, already there wherever an adapter voice is installed).
+
 ## 3.11.76 — 2026-12-11
 
 - **Drama 3 on MLX can run 8-bit weights, to hear them against the 4-bit (Owen).** A per-job switch with a machine default, off by default.

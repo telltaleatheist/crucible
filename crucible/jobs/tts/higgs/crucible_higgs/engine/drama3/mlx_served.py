@@ -60,6 +60,8 @@ OVERLAY_BITS_ENV = 'DRAMA3_MLX_OVERLAY_BITS'
 OVERLAY_SCOPE_ENV = 'DRAMA3_MLX_OVERLAY_SCOPE'
 #: CRU-67 sweep only: run the DAC codec in float16 or bfloat16 (unset is fp32).
 CODEC_DTYPE_ENV = 'DRAMA3_MLX_CODEC_DTYPE'
+#: mlx_weights int4: lay the trained base (the PC's int4 dense + tower) under every voice.
+TRAINED_BASE_ENV = 'DRAMA3_MLX_TRAINED_BASE'
 
 
 #: CRU-67: 'generated' (unset; Owen 2026-12-09 "F sounds fine to me") prompts history with
@@ -428,6 +430,19 @@ class MlxBatchedBackend:
                     'base, which differs from the one it was trained on (base drift)')
             self._adapter_state = apply_adapter(model, self.adapter_dir, log=say,
                                                 capacity=swap_capacity())
+        elif (os.environ.get(TRAINED_BASE_ENV) or '').strip() == '1':
+            # mlx_weights int4 (Owen, 2026-12-11): every voice on the PC's exact int4 dense
+            # and tower values, not only adapter voices. Zero-shot on the community 4-bit
+            # build sounded angry, as the adapter did over it before the trained base.
+            from . import trained_base
+            base = os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(self.model_dir.rstrip('/')))), trained_base.ROOT_NAME,
+                trained_base.key(trained_base.DEFAULT_PIN))
+            if not os.path.isfile(os.path.join(base, trained_base.META_FILE)):
+                raise RuntimeError(
+                    f'mlx_weights int4 needs the trained base at {base}; build it with '
+                    '`python -m crucible_higgs.engine.drama3.trained_base build ' + base + '`')
+            trained_base.apply(model, base, log=lambda m: log(f'[DRAMA3] {m}', flush=True))
         codec_dtype = (os.environ.get(CODEC_DTYPE_ENV) or '').strip()
         if codec_dtype:
             # CRU-67 sweep: the DAC in half precision (fp32 is mlx-audio's and the default).

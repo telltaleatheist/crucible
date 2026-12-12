@@ -66,7 +66,7 @@ HISTORY_CODES = ("generated", "reencode")
 DEFAULT_STALL_GUARD_S = 3.0
 #: Which MLX weights Drama 3 runs: the 4-bit build (the default) or the 8-bit (A/B listening).
 DEFAULT_MLX_WEIGHTS = "4bit"
-MLX_WEIGHTS = ("4bit", "8bit")
+MLX_WEIGHTS = ("4bit", "8bit", "int4")
 
 
 @dataclass(frozen=True)
@@ -240,7 +240,7 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                           None if footprint is None else getattr(footprint, "mlx_weights", None),
                           DEFAULT_MLX_WEIGHTS)
     if chosen_weights not in MLX_WEIGHTS:
-        raise ValueError(f"mlx_weights {chosen_weights!r} is 4bit or 8bit")
+        raise ValueError(f"mlx_weights {chosen_weights!r} is 4bit, 8bit or int4")
     return Drama3Options(engine=chosen_engine, mlx_weights=chosen_weights, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
