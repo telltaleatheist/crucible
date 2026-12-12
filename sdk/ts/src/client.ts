@@ -223,6 +223,7 @@ import {
   type VoiceEdges,
   type VoiceInfo,
   type VoicePace,
+  type VoiceAnchor,
   type VoiceSampling,
   type VoiceServing,
   type WrittenArtifact,
@@ -1900,6 +1901,8 @@ export class CrucibleClient {
           ...(given.overlayBits === undefined ? {} : { overlay_bits: given.overlayBits }),
           ...(given.overlayScope === undefined ? {} : { overlay_scope: given.overlayScope }),
           ...(given.historyCodes === undefined ? {} : { history_codes: given.historyCodes }),
+          ...(given.stallGuardS === undefined ? {} : { stall_guard_s: given.stallGuardS }),
+          ...(given.mlxWeights === undefined ? {} : { mlx_weights: given.mlxWeights }),
         },
         inputs: given.inputs ?? {},
         ...(given.hold === undefined ? {} : { hold: requireBool(given.hold, 'hold') }),
@@ -4621,7 +4624,19 @@ function readVoiceInfo(entry: Json, where: string): VoiceInfo {
     referenceSecondsCap: optNum(entry, 'reference_seconds_cap', where),
     allowedControls: optStrArray(entry, 'allowed_controls', where),
     historyModes: optStrArray(entry, 'history_modes', where) ?? ['none'],
+    anchor: readVoiceAnchor(entry, where),
     targetChars: optNum(entry, 'target_chars', where),
+  };
+}
+
+function readVoiceAnchor(entry: Json, where: string): VoiceAnchor | null {
+  const block = optObject(entry, 'anchor', where);
+  if (block === null) return null;
+  const at = `${where}.anchor`;
+  return {
+    seconds: num(block, 'seconds', at),
+    sha256: str(block, 'sha256', at),
+    transcriptPreview: str(block, 'transcript_preview', at),
   };
 }
 

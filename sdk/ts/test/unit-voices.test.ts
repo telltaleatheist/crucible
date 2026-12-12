@@ -256,6 +256,9 @@ test('voices() reads every field /v1/voices promises, on the authed route', asyn
       chunkGap: CHUNK_GAP,
       referenceSecondsCap: 30,
       allowedControls: [],
+      historyModes: ['none'],
+      anchor: null,
+      targetChars: null,
     },
     {
       id: 'mac-only-voice',
@@ -309,6 +312,9 @@ test('voices() reads every field /v1/voices promises, on the authed route', asyn
       chunkGap: CHUNK_GAP,
       referenceSecondsCap: null,
       allowedControls: null,
+      historyModes: ['none'],
+      anchor: null,
+      targetChars: null,
     },
   ]);
 });
@@ -328,6 +334,19 @@ test('a row from a server older than the voice facts reads them as unstated', as
   assert.equal(voice!.sampling, null);
   assert.equal(voice!.chunkGap, null);
   assert.equal(voice!.allowedControls, null);
+});
+
+test("a voice's stored anchor clip reads, and a voice without one reads null (CRU-75)", async () => {
+  answers(200, [
+    { ...VOICE_ROW, history_modes: ['none', 'previous', 'anchor+previous', 'anchor'],
+      anchor: { seconds: 21.371, sha256: '37c9e32394f5', transcript_preview: 'Not a promising' } },
+    { ...VOICE_ROW, id: 'plain' },
+  ]);
+  const [anchored, plain] = await client().voices();
+  assert.deepEqual(anchored!.anchor, {
+    seconds: 21.371, sha256: '37c9e32394f5', transcriptPreview: 'Not a promising' });
+  assert.ok(anchored!.historyModes.includes('anchor'));
+  assert.equal(plain!.anchor, null);
 });
 
 test('an update the server says is waiting reads as one', async () => {

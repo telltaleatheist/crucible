@@ -7,6 +7,7 @@ notes.
 
 ## Unreleased
 
+- **TypeScript SDK: the Drama 3 levers and voice anchors.** `voices()` reads a voice's stored `anchor` (`seconds`, `sha256`, `transcriptPreview`; null without one), so a client can choose `history: 'anchor'` from the row. Render options gain `history: 'anchor'`, `stallGuardS` and `mlxWeights`. The voices unit test now expects `historyModes` and `targetChars` too; it had failed since they were added.
 ## 3.11.79 — 2026-12-11
 
 - **Drama 3's default history is now `none` (Owen).** A job or `[tts.drama3] history` that says nothing renders every chunk alone; it was `anchor+previous`. Owen, 2026-12-11: "i wont be using history or anchor. theyre slower and make it worse in my opinion".

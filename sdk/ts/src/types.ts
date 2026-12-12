@@ -1983,10 +1983,20 @@ export interface VoiceInfo {
   /** The inline control tokens this arm allows (`[]` allows none), or null when unstated. */
   readonly allowedControls: readonly string[] | null;
   /** The render histories a tts job may ask this voice for (`params.history`): Drama 3
-   * voices take `none`, `previous` and `anchor+previous`; others only `none`. */
+   * voices take `none`, `previous`, `anchor+previous` and `anchor`; others only `none`. */
   readonly historyModes: readonly string[];
+  /** The voice's stored anchor clip (`crucible voices set-anchor`), the real recording
+   * `history: 'anchor'` feeds every chunk; null when the voice has none. */
+  readonly anchor: VoiceAnchor | null;
   /** The chunk length this voice packs toward, in characters, or null. */
   readonly targetChars: number | null;
+}
+
+/** A voice's stored anchor clip (CRU-75). */
+export interface VoiceAnchor {
+  readonly seconds: number;
+  readonly sha256: string;
+  readonly transcriptPreview: string;
 }
 
 /** The sampling a voice's arm renders take 0 with. */
@@ -2113,9 +2123,17 @@ export interface RenderOptions {
    * started at.
    */
   readonly width?: number;
-  /** Drama 3 render history: `none`, `previous` or `anchor+previous`; absent uses the machine's
-   * `[tts.drama3] history` (default none). */
-  readonly history?: 'none' | 'previous' | 'anchor+previous';
+  /** Drama 3 render history: `none`, `previous`, `anchor+previous`, or `anchor` (every chunk
+   * with the voice's stored real clip, or an `anchor` seed in `previous`, as its only earlier
+   * take); absent uses the machine's `[tts.drama3] history` (default none). */
+  readonly history?: 'none' | 'previous' | 'anchor+previous' | 'anchor';
+  /** Drama 3: re-render a take whose longest interior pause is over this many seconds (a new
+   * seed, then a cooler temperature); 0 is off; absent uses `[tts.drama3] stall_guard_s`
+   * (default 3). */
+  readonly stallGuardS?: number;
+  /** Drama 3 on mlx: `4bit` (default), `8bit`, or `int4` (the 4-bit build with the PC's exact
+   * int4 dense and tower layers); absent uses `[tts.drama3] mlx_weights`. */
+  readonly mlxWeights?: '4bit' | '8bit' | 'int4';
   /** Resuming a chapter part-way: its last accepted take (and anchor) as text plus a file named
    * among `inputs`. */
   readonly previous?: ReadonlyArray<{

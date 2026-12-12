@@ -368,6 +368,7 @@ export type {
   VoiceInfo,
   VoiceKind,
   VoicePace,
+  VoiceAnchor,
   VoiceSampling,
   VoiceServing,
   VoiceReference,
