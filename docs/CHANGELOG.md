@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.82 — 2026-12-12
+
 - **Drama 3: an adapter trained on the Mac over the MLX 4-bit build runs over that build (finetuning FT-18).** An adapter whose `trained_against` is `mlx-4bit` gets no trained base under it on the Mac: install-lora skips building one, and the worker loads none and says why. install-lora refuses it on the PC, whose int4 base it never saw. Adapters trained against the PC's int4 checkpoint are unchanged.
 
 ## 3.11.80 — 2026-12-12
