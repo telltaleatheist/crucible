@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.76 — 2026-12-11
+
 - **Drama 3 on MLX can run 8-bit weights, to hear them against the 4-bit (Owen).** A per-job switch with a machine default, off by default.
   - `mlx_weights` (`4bit`, the default, or `8bit`) on a tts job, or `[tts.drama3] mlx_weights` (with `mlx_weights_note`) for the machine; the job wins. `render_options.mlx_weights` shows the value and its source (null off MLX). A resident voice running the other weights is reloaded; a zero-shot voice is refused by name, since only `load-voice` carries its clip.
   - `load-voice` takes no render options, so it loads with the machine's `[tts.drama3] mlx_weights`; to A/B a zero-shot voice, change the setting and load it again.
