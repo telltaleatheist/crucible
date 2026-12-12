@@ -7,6 +7,7 @@ notes.
 
 ## Unreleased
 
+- **Drama 3's default history is now `none` (Owen).** A job or `[tts.drama3] history` that says nothing renders every chunk alone; it was `anchor+previous`. Owen, 2026-12-11: "i wont be using history or anchor. theyre slower and make it worse in my opinion".
 - **Drama 3 history `anchor`: every chunk rendered from a real recording of the narrator (CRU-75, Owen).** `anchor+previous` fed the model its own earlier takes, which carried mistakes forward and forced lanes. `anchor` feeds every chunk one real clip as its only earlier take: no previous take, no lanes, nothing generated is ever accepted into history, and the chunks render as wide as `width` allows, like `none`.
   - Set it per job (`history: anchor`) or as `[tts.drama3] history`. The clip is the job's `previous` seed with role `anchor`, else the voice's stored anchor clip, else the job is refused `anchor_missing` (the message says how to set one).
   - A voice keeps an anchor in its own folder: `crucible voices set-anchor <voice> <wav> --text "<exact transcript>"` copies a wav (30 s at most) to `<voices dir>/<voice>/anchor.wav` and records its transcript, seconds and sha256 under `[voice.anchor]`; `crucible voices clear-anchor <voice>` removes it. Allowed on checkpoint, adapter and zero-shot voices (`clips` stays refused on the first two). `GET /v1/voices` shows it as `anchor` (`seconds`, `sha256`, `transcript_preview`) and lists `anchor` in `history_modes`. CLI only; there is no upload endpoint.

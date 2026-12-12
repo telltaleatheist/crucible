@@ -16,10 +16,10 @@ def _block(**extra):
     return block
 
 
-def test_defaults_render_on_audiocpp_with_anchor_history_at_the_voices_sampling() -> None:
+def test_defaults_render_on_audiocpp_without_history_at_the_voices_sampling() -> None:
     options = resolve(tts_engine_record(DRAMA3, _block()), VOICE)
     assert (options.engine, options.history, options.context_length) == (
-        "audiocpp", "anchor+previous", 4096)
+        "audiocpp", "none", 4096)
     assert options.sampling == VOICE
     assert options.launch() == {"serving_env": None, "max_num_seqs": 1, "context_length": 4096,
                                 "overlay_bits": None, "overlay_scope": None,

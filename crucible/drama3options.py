@@ -46,8 +46,10 @@ AUDIOCPP_HEADS_NOTE = ("audio.cpp applies one top_k to the main token and the co
 SGLANG_NO_SEED = "sglang-omni refuses a seed, so a PC take can't be reproduced"
 
 HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
-#: Drama 3's history when neither the job nor the machine says (Owen, 2026-12-09).
-DEFAULT_HISTORY = "anchor+previous"
+#: Drama 3's history when neither the job nor the machine says. Owen, 2026-12-11, after A/B
+#: renders: "i wont be using history or anchor. theyre slower and make it worse in my
+#: opinion" (was anchor+previous since 2026-12-09).
+DEFAULT_HISTORY = "none"
 #: The shortest lane an anchor+previous chapter splits into (CRU-66; Owen: "3-4 chunks").
 DEFAULT_MIN_LANE_CHUNKS = 3
 SAMPLING_KEYS = ("temperature", "top_p", "top_k")
