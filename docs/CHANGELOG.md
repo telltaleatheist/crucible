@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3: an adapter trained on the Mac over the MLX 4-bit build runs over that build (finetuning FT-18).** An adapter whose `trained_against` is `mlx-4bit` gets no trained base under it on the Mac: install-lora skips building one, and the worker loads none and says why. install-lora refuses it on the PC, whose int4 base it never saw. Adapters trained against the PC's int4 checkpoint are unchanged.
+
 ## 3.11.80 — 2026-12-12
 
 - **TypeScript SDK: the Drama 3 levers and voice anchors.** `voices()` reads a voice's stored `anchor` (`seconds`, `sha256`, `transcriptPreview`; null without one), so a client can choose `history: 'anchor'` from the row. Render options gain `history: 'anchor'`, `stallGuardS` and `mlxWeights`. The voices unit test now expects `historyModes` and `targetChars` too; it had failed since they were added.
