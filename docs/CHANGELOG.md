@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.79 — 2026-12-11
+
 - **Drama 3's default history is now `none` (Owen).** A job or `[tts.drama3] history` that says nothing renders every chunk alone; it was `anchor+previous`. Owen, 2026-12-11: "i wont be using history or anchor. theyre slower and make it worse in my opinion".
 - **Drama 3 history `anchor`: every chunk rendered from a real recording of the narrator (CRU-75, Owen).** `anchor+previous` fed the model its own earlier takes, which carried mistakes forward and forced lanes. `anchor` feeds every chunk one real clip as its only earlier take: no previous take, no lanes, nothing generated is ever accepted into history, and the chunks render as wide as `width` allows, like `none`.
   - Set it per job (`history: anchor`) or as `[tts.drama3] history`. The clip is the job's `previous` seed with role `anchor`, else the voice's stored anchor clip, else the job is refused `anchor_missing` (the message says how to set one).
