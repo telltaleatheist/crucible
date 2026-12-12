@@ -1,6 +1,6 @@
 {
   "name": "b-sides",
-  "version": "3.11.79+1e1458912f77",
+  "version": "3.11.80+1e1458912f77",
   "job_types": [
     {
       "type": "rvc",
