@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on the PC loads beside the desktop again.** A mistborn-drama3 render was refused needing 22.2 GiB with 22.2 GiB free (Owen, 2026-12-13). sglang sizes its KV cache to whatever card is free when it loads, so the measured peak Crucible weighed was only what happened to be free the last time. Drama 3 on sglang is now weighed by its floor (`ttsplan.DRAMA3_SGL_FLOOR_BYTES`, 22.4 GB: weights, vocoder, decode graphs, one full 8192-row context of KV, plus margin), and its measured card peak is not used; host memory is still weighed. A load whose KV cache cannot hold one full context stops at once as `insufficient_memory` with the figure (`sgl_served._refuse_short_kv`), instead of failing mid-book. Output is unchanged: only the KV cache's size moves.
+
 ## 3.11.85 — 2026-12-13
 
 - **`resemble-denoise`: Resemble Enhance's denoiser as a model of the `denoise` job (CRU-79).** One mono FLAC of the speech with the noise taken out, on both backends (CUDA on the PC, MPS on the Mac) and on the CPU. Only the denoiser stage runs (`resemble_enhance.enhancer.inference.denoise`); its generative `enhance` stage is never imported or called, because it distorted the owner's voice. The separators are unchanged.
