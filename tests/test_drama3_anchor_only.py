@@ -173,6 +173,43 @@ def test_a_reinstall_keeps_the_stored_anchor(tmp_path, monkeypatch) -> None:
     assert write_home_voice("ft", tomllib.loads(_voice_text())).anchor is None
 
 
+def test_a_zero_shot_speaker_is_a_voice_with_a_stored_reference(tmp_path, monkeypatch) -> None:
+    """Owen, 2026-12-13: a zero-shot speaker is a voice entry on the base model's weights with
+    its reference clip stored; a request's own reference overrides it; it can be removed."""
+    import base64
+
+    from crucible.jobs.tts.common import require_reference
+    from crucible.voicecatalog import load_voice
+    from crucible.voices import remove_home_voice
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.delenv("CRUCIBLE_VOICES_DIR", raising=False)
+    (home / "voices").mkdir(parents=True)
+    clip = _wav(tmp_path / "in" / "tc-3.wav", 5.0)
+    voice = voiceanchor.add_zeroshot("thirdreich-zs", "drama3-zeroshot", clip, "The Reich.",
+                                     display="Third Reich (zero-shot)")
+    assert voice.kind == "zeroshot" and voice.weights_of == "drama3-zeroshot"
+    assert voice.display == "Third Reich (zero-shot)" and voice.anchor.seconds == 5.0
+    loaded = load_voice("thirdreich-zs")
+    stored = require_reference(loaded, None)
+    assert stored is not None and stored.transcript == "The Reich." and stored.seconds == 5.0
+    other = _wav(tmp_path / "in" / "mine.wav", 3.0).read_bytes()
+
+    class Ref:
+        def model_dump(self):
+            return {"data": base64.b64encode(other).decode(), "transcript": "Mine."}
+
+    assert require_reference(loaded, Ref()).transcript == "Mine."      # the caller's wins
+    with pytest.raises(VoiceError, match="already exists"):
+        voiceanchor.add_zeroshot("thirdreich-zs", "drama3-zeroshot", clip, "Again.")
+    with pytest.raises(VoiceError, match="zeroshot base"):
+        voiceanchor.add_zeroshot("x-zs", "higgs-default", clip, "No.")
+    assert remove_home_voice("thirdreich-zs") is True
+    assert not (home / "voices" / "thirdreich-zs").exists()
+    assert remove_home_voice("thirdreich-zs") is False
+
+
 def test_the_anchor_route_sets_and_clears(tmp_path, monkeypatch) -> None:
     import base64
 

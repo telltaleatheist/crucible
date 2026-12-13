@@ -26,6 +26,7 @@ from .common import (
     known_voice,
     occupy_voice,
     require_loadable,
+    stored_reference,
     voice_load_plan,
     voice_provenance,
     voice_rows,
@@ -456,7 +457,7 @@ def _require_renderable(
         if refusal is not None:
             raise ApiError(400, "option_malformed", refusal, {})
 
-    if manifest.kind == "zeroshot" and not resident:
+    if manifest.kind == "zeroshot" and not resident and manifest.anchor is None:
         raise ApiError(
             400,
             "voice_kind_unsupported",
@@ -1086,6 +1087,8 @@ class TtsJobType:
                 spec,
                 weights_dir,
                 python,
+                # A zero-shot voice with a stored clip loads on it (None for other kinds).
+                reference=as_job_error(stored_reference, manifest),
                 on_progress=ctx.warming,
                 cancelled=lambda: ctx.cancelled,
                 serving_width=plan.width,

@@ -121,6 +121,34 @@ def set_anchor(voice_id: str, wav: Path, transcript: str) -> VoiceManifest:
     return _write(voice_id, document, path)
 
 
+def add_zeroshot(voice_id: str, base_id: str, wav: Path, transcript: str,
+                 display: str | None = None) -> VoiceManifest:
+    """A zero-shot speaker as its own voice (Owen, 2026-12-13): the base voice's weights (a
+    `zeroshot` voice such as drama3-zeroshot) with `wav` stored as its reference clip, so it
+    renders with no clip from the request; a request's own reference still overrides it."""
+    from .voices import voice_document, write_home_voice
+
+    base = load_voice(base_id)
+    if base.kind != "zeroshot":
+        raise VoiceError(
+            f"{base_id!r} is a {base.kind} voice; a zero-shot speaker is built on a zeroshot "
+            "base (e.g. drama3-zeroshot), whose weights take a reference clip")
+    if home_voice_path(voice_id).is_file():
+        raise VoiceError(
+            f"voice {voice_id!r} already exists on this machine; remove it first "
+            f"(`crucible voices remove {voice_id}`) or pick another id")
+    _check_clip(Path(wav), transcript)
+    document, _ = voice_document(base)
+    voice = dict(document["voice"])
+    voice.pop(ANCHOR_KEY, None)
+    voice["id"] = voice_id
+    voice["display"] = display or voice_id
+    # The base's own weight store: no second copy of the base model is pulled.
+    voice["weights_of"] = base.weights_of or base.id
+    write_home_voice(voice_id, {"voice": voice})
+    return set_anchor(voice_id, Path(wav), transcript)
+
+
 def clear_anchor(voice_id: str) -> bool:
     """Drop the anchor and its wav; False when the voice had none."""
     document, path = _home_document(voice_id)

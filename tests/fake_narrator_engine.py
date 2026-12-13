@@ -47,6 +47,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> list[FakeNarratorEngine]:
         drama3_cache_dir: Path | None = None,
         drama3_mlx: object = None,
         drama3_sgl: object = None,
+        drama3_stall_guard_s: float | None = None,
     ) -> FakeNarratorEngine:
         engine = FakeNarratorEngine(
             narrator_engine=narrator_engine,

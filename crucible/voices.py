@@ -1686,11 +1686,18 @@ def write_home_voice(voice_id: str, document: dict[str, Any]) -> VoiceManifest:
 
 
 def remove_home_voice(voice_id: str) -> bool:
+    """Remove a voice this machine added: its home manifest and its own folder (the stored
+    anchor / reference clip). Never weights or adapters, which other voices may share."""
+    import shutil
+
     path = home_voice_path(voice_id)
     if not path.is_file():
         return False
     try:
         path.unlink()
+        folder = path.parent / voice_id
+        if folder.is_dir():
+            shutil.rmtree(folder)
     except OSError as exc:
         raise VoiceError(f"could not remove {path}: {exc}") from exc
     return True

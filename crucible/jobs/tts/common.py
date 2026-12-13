@@ -45,10 +45,34 @@ __all__ = [
 ]
 
 
+def stored_reference(manifest: VoiceManifest) -> VoiceReference | None:
+    """A zero-shot voice's own reference: its stored clip (`[voice.anchor]`, Owen 2026-12-13:
+    "ref clips for zero shot can be added to crucible as model entries, just like a normal
+    model, but the have the model set to the base model instead of a fine tune"). None
+    when the voice stores none."""
+    import hashlib
+
+    from ...voiceanchor import verify
+
+    if manifest.kind != "zeroshot" or manifest.anchor is None:
+        return None
+    try:
+        audio = verify(manifest).read_bytes()
+    except (VoiceError, OSError) as exc:
+        raise ApiError(400, "reference_required", str(exc), {"voice": manifest.id}) from None
+    return VoiceReference(
+        audio=audio, transcript=manifest.anchor.transcript, name=f"{manifest.id} (stored)",
+        seconds=manifest.anchor.seconds, sha256=hashlib.sha256(audio).hexdigest())
+
+
 def require_reference(
     manifest: VoiceManifest, reference: Any
 ) -> VoiceReference | None:
+    """A zero-shot load's reference: the request's own clip when it carries one (it overrides
+    the voice's stored clip), else the stored clip, else `reference_required`."""
     if manifest.kind == "zeroshot":
+        if reference is None and manifest.anchor is not None:
+            return stored_reference(manifest)
         if reference is None:
             raise ApiError(
                 400,
@@ -298,7 +322,9 @@ def _served_voice_row(
         manifest=manifest.manifest_source,
         sample_rate=manifest.sample_rate,
         takes=len(manifest.takes),
-        needs_reference=manifest.kind == "zeroshot",
+        # A zero-shot voice with its own stored clip renders without one; a caller may still
+        # send its own (kind `zeroshot` accepts a reference either way).
+        needs_reference=manifest.kind == "zeroshot" and manifest.anchor is None,
         pace=manifest.pace.to_dict(),
         chunk_gap=None if manifest.chunk_gap is None else manifest.chunk_gap.to_dict(),
         history_modes=(

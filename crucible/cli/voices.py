@@ -676,6 +676,28 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "--text", required=True, help="the exact transcript of what is said in the clip")
     voices_set_anchor.set_defaults(func=cmd_voices_set_anchor)
 
+    voices_zs = voice_commands.add_parser(
+        "add-zeroshot",
+        help="add a zero-shot speaker as its own voice: a zeroshot base's weights with this "
+        "clip stored as its reference (a job's own reference still overrides it)",
+    )
+    voices_zs.add_argument("id", help="the new voice id, e.g. thirdreich-zs")
+    voices_zs.add_argument("wav", help="the reference clip: a PCM wav of at most 30 seconds")
+    voices_zs.add_argument(
+        "--text", required=True, help="the exact transcript of what is said in the clip")
+    voices_zs.add_argument(
+        "--base", default="drama3-zeroshot", help="the zeroshot voice whose weights it uses")
+    voices_zs.add_argument("--display", default=None, help="the name apps show")
+    voices_zs.set_defaults(func=cmd_voices_add_zeroshot)
+
+    voices_remove = voice_commands.add_parser(
+        "remove",
+        help="remove a voice this machine added (its manifest and stored clip); never "
+        "weights or adapters, and never a voice the install ships",
+    )
+    voices_remove.add_argument("voice", help="the voice id")
+    voices_remove.set_defaults(func=cmd_voices_remove)
+
     voices_clear_anchor = voice_commands.add_parser(
         "clear-anchor", help="remove a voice's stored anchor clip")
     voices_clear_anchor.add_argument("voice", help="an installed voice id")
@@ -771,6 +793,32 @@ def cmd_voices_set_anchor(args: argparse.Namespace) -> int:
     anchor = manifest.anchor
     print(f"{manifest.id}: anchor {anchor.seconds:.1f} s, sha256 {anchor.sha256[:12]}, "
           f"kept at {manifest.anchor_path()}")
+    return EXIT_OK
+
+
+def cmd_voices_add_zeroshot(args: argparse.Namespace) -> int:
+    from .. import voiceanchor
+
+    try:
+        manifest = voiceanchor.add_zeroshot(
+            args.id, args.base, caller_path(args.wav), args.text, display=args.display)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    print(f"{manifest.id}: zero-shot on {args.base}'s weights, reference "
+          f"{manifest.anchor.seconds:.1f} s, sha256 {manifest.anchor.sha256[:12]}")
+    return EXIT_OK
+
+
+def cmd_voices_remove(args: argparse.Namespace) -> int:
+    from ..voices import remove_home_voice
+
+    try:
+        removed = remove_home_voice(args.voice)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    if not removed:
+        return _fail(f"{args.voice!r} is not a voice this machine added; nothing removed")
+    print(f"{args.voice}: removed (manifest and stored clip; weights and adapters kept)")
     return EXIT_OK
 
 
