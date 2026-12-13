@@ -25,9 +25,16 @@ DENOISE_MODELS_DIRNAME = "denoise-models"
 
 PULL_COMMAND = "crucible denoise pull"
 
-DENOISE_BACKEND_ENGINES: dict[str, str] = {
-    CUDA_LINUX: "audio-separator",
-    MLX_DARWIN: "audio-separator",
+ENGINE_SEPARATOR = "audio-separator"
+
+# Resemble Enhance's denoiser stage (CRU-79): one mono stream in, one denoised mono stream
+# out, run by its own worker. It takes none of the separators' knobs (stems, format, hop_s)
+# and is the one denoise engine that may run on the CPU.
+ENGINE_RESEMBLE = "resemble-enhance"
+
+DENOISE_BACKEND_ENGINES: dict[str, tuple[str, ...]] = {
+    CUDA_LINUX: (ENGINE_SEPARATOR, ENGINE_RESEMBLE),
+    MLX_DARWIN: (ENGINE_SEPARATOR, ENGINE_RESEMBLE),
 }
 
 _MODEL_REQUIRED: dict[str, type] = {
@@ -132,6 +139,11 @@ class DenoiseManifest:
 
     def aliases(self) -> "tuple[DenoiseManifest, ...]":
         return ()
+
+    def engine_on(self, backend_kind: str) -> str | None:
+        """The engine this model runs on for a backend; None when it has no block there."""
+        found = self.backends.get(backend_kind)
+        return None if found is None else found.engine
 
     def supports(self, backend_kind: str) -> bool:
         return backend_kind in self.backends
@@ -263,10 +275,10 @@ def _parse(document: dict[str, Any], path: Path, expected_id: str) -> DenoiseMan
         if not isinstance(block, dict):
             raise DenoiseManifestError(f"{where}: must be a table")
         check_table(where, block, _BACKEND_REQUIRED, error=DenoiseManifestError)
-        if block["engine"] != DENOISE_BACKEND_ENGINES[kind]:
+        if block["engine"] not in DENOISE_BACKEND_ENGINES[kind]:
             raise DenoiseManifestError(
                 f"{where}: engine {block['engine']!r} does not denoise on {kind}; "
-                f"that backend's engine is {DENOISE_BACKEND_ENGINES[kind]!r}"
+                f"that backend's engines are {list(DENOISE_BACKEND_ENGINES[kind])}"
             )
         if not HF_REPO_PATTERN.match(block["hf_repo"]):
             raise DenoiseManifestError(
@@ -461,6 +473,8 @@ __all__ = [
     "DENOISE_BACKEND_ENGINES",
     "DENOISE_DIR_ENV",
     "DENOISE_MODELS_DIRNAME",
+    "ENGINE_RESEMBLE",
+    "ENGINE_SEPARATOR",
     "PULL_COMMAND",
     "DenoiseBackendSpec",
     "DenoiseFile",

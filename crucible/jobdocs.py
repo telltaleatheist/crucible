@@ -490,10 +490,13 @@ JOB_DOCS: dict[str, JobDoc] = {
         "`instrumental-roformer-becruily` and `instrumental-roformer-unwa-v1e` split the "
         "instrumental from the vocals (the instrumental is their target), "
         "`bleed-suppressor-roformer` cleans the voice left in an instrumental, and "
-        "`denoise-roformer` splits dry speech from noise.",
+        "`denoise-roformer` splits dry speech from noise. `resemble-denoise` is not a "
+        "separator: it is Resemble Enhance's denoiser stage, one mono FLAC of the "
+        "speech with the noise taken out, on the GPU or the CPU.",
         model="A separator id: `vocals-roformer`, `instrumental-roformer-becruily`, "
-        "`instrumental-roformer-unwa-v1e`, `bleed-suppressor-roformer` or "
-        "`denoise-roformer` (GET /v1/catalog lists them and whether each is installed).",
+        "`instrumental-roformer-unwa-v1e`, `bleed-suppressor-roformer`, "
+        "`denoise-roformer` or `resemble-denoise` (GET /v1/catalog lists them and whether "
+        "each is installed).",
         params=DenoiseParams,
         inputs="Exactly one audio file in any format ffmpeg decodes (WAV, FLAC, mp3, m4a, "
         "a video's sound...) at any rate. A WAV or FLAC at the separator's own rate "
@@ -517,7 +520,17 @@ JOB_DOCS: dict[str, JobDoc] = {
         "channels), `separated` (the rate and frames the separator worked at, whether the "
         "input was decoded and resampled, and that said in a sentence; `hop_s` the run "
         "used, `hop_s_default`, the model's `window_s`, and `windows_said`), "
-        "`separate_seconds` and `load_seconds`.",
+        "`separate_seconds` and `load_seconds`. `resemble-denoise` returns one stem, "
+        "`…_(denoised)_resemble-denoise.flac`: mono, 24-bit FLAC, at the input's own "
+        "rate with exactly its frame count when `rate` is `\"input\"` (the default; a "
+        "stereo input is averaged to mono, and the job fails `denoise_length_changed` "
+        "rather than return another length), or at 44100 Hz with the model's own frame "
+        "count when `rate` is `44100`. Its `done` event has the same `primary_stem`, "
+        "`stems`, `sample_rate`, `frames`, `channels`, `format` (always `flac`), "
+        "`input` and `load_seconds`, with `denoised` (`device` it ran on, `device_asked`, "
+        "`rate`, the `model_rate` and `model_frames` before the rate was restored, "
+        "whether it was `decoded` and `downmixed`, the answer's `peak` before clipping, "
+        "and `said` in a sentence) and `separate_seconds` for the time in the model.",
         example={
             "type": "denoise",
             "model": "vocals-roformer",
@@ -556,6 +569,26 @@ JOB_DOCS: dict[str, JobDoc] = {
             "manifest's `licence` says exactly that.",
             "The separator stays loaded between jobs; send a file whole rather than "
             "in chunks. See Throughput.",
+            "`resemble-denoise` (Resemble Enhance's denoiser stage; its generative "
+            "`enhance` stage is never run, it distorts a voice) takes `device` and `rate` "
+            "and refuses `stems`, `hop_s` and any `format` but `flac` by name "
+            "(`denoise_param_unsupported`); the separators refuse `rate` and `device: "
+            "\"cpu\"` the same way. It works in mono at 44.1 kHz, takes any rate ffmpeg "
+            "decodes, and resamples inside the job: `rate: \"input\"` (the default) "
+            "answers at the input's rate and exactly its frame count, `rate: 44100` at "
+            "the model's.",
+            "`device: \"gpu\"` (the default) is CUDA on cuda-linux and MPS on mlx-darwin. "
+            "There is no `auto` and no fallback: with the card busy the job waits in the "
+            "queue like any GPU job, and never runs on the CPU. `device: \"cpu\"` runs in "
+            "a worker of its own that cannot see the GPU, makes nothing resident, counts "
+            "against no card budget and does not clear the card after it, so it runs "
+            "beside a GPU job (the side lane, with no memory or utilization weighing) and "
+            "while the GPU must stay idle. Beside a job the side lane does not take "
+            "(an LLM, a voice) it still waits for the lane; only one job runs beside the "
+            "lane's at a time.",
+            "`resemble-denoise` shares the `rvc` env (`crucible install rvc`; an env built "
+            "before CRU-79 needs it run again) and its weights are pulled with `crucible "
+            "denoise pull resemble-denoise` (713 MB, MIT).",
         ),
     ),
     "unload-denoiser": _unload(

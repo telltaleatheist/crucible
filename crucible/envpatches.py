@@ -815,6 +815,27 @@ TTS_PATCHES: tuple[EnvPatch, ...] = (
     SGLANG_OMNI_DRAMA3_CODES_KEY_RESULT,
 )
 
+RVC_SCRIPTS_DIR = Path(__file__).resolve().parent / "envs" / "rvc" / "patches"
+
+RESEMBLE_DEEPSPEED_STUB = EnvPatch(
+    id="resemble-deepspeed-stub",
+    distribution="resemble-enhance",
+    rel_path="deepspeed/__init__.py",
+    marker="CRUCIBLE_DEEPSPEED_STUB = 1",
+    absent_marker=None,
+    stale_marker=None,
+    script="patch_resemble_deepspeed_stub.py",
+    why=(
+        "resemble-enhance imports deepspeed (training only; its metadata pins "
+        "deepspeed==0.12.4, which is installed nowhere here) at the top of the modules "
+        "the denoiser loads, so `denoise` with `resemble-denoise` cannot import without "
+        "the five names the stub supplies (CRU-79)"
+    ),
+    creates=True,
+)
+
+RVC_PATCHES: tuple[EnvPatch, ...] = (RESEMBLE_DEEPSPEED_STUB,)
+
 
 CUDA_TOOLKIT_REL = "nvidia/cu13"
 
@@ -924,6 +945,7 @@ class PatchSet:
 REGISTRY: dict[str, PatchSet] = {
     "llm": PatchSet(LLM_PATCHES, LLM_SCRIPTS_DIR),
     "tts": PatchSet(TTS_PATCHES, TTS_SCRIPTS_DIR),
+    "rvc": PatchSet(RVC_PATCHES, RVC_SCRIPTS_DIR),
 }
 
 
@@ -1034,6 +1056,9 @@ __all__ = [
     "EnvPatch",
     "LLM_PATCHES",
     "LLM_SCRIPTS_DIR",
+    "RESEMBLE_DEEPSPEED_STUB",
+    "RVC_PATCHES",
+    "RVC_SCRIPTS_DIR",
     "MLX_LM_CACHE_COUNTERS",
     "MLX_LM_DECIDE_ITEMS",
     "MLX_LM_DECIDE_ITEMS_HELPER",

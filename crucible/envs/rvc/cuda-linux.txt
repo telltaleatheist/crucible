@@ -1,20 +1,24 @@
 # archive-bytes: 3300000000  docs/internals/config-envs-weights.md "Archive sizes", measured 2026-09-18
-
 --extra-index-url https://download.pytorch.org/whl/cu128
 --find-links https://github.com/telltaleatheist/crucible/releases/expanded_assets/wheels
+# crucible: no-deps resemble-enhance
 
 absl-py==2.5.0
 annotated-types==0.8.0
+antlr4-python3-runtime==4.9.3
 audio-separator==0.31.1
 audioread==3.1.0
 backports.tarfile==1.2.0
 beartype==0.18.5
+celluloid==0.2.0
 certifi==2026.7.22
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
 cloudpickle==3.1.2
+contourpy==1.3.3
 cryptography==50.0.1
+cycler==0.12.1
 Cython==3.3.0
 decorator==5.3.1
 diffq==0.2.4
@@ -23,6 +27,7 @@ einops==0.8.1
 faiss-cpu==1.10.0
 filelock==3.32.6
 flatbuffers==25.12.19
+fonttools==4.69.1
 fsspec==2026.7.0
 hf-xet==1.6.0
 huggingface_hub==0.36.2
@@ -38,12 +43,14 @@ Jinja2==3.1.6
 joblib==1.6.0
 julius==0.2.8
 keyring==25.7.0
+kiwisolver==1.5.1
 lazy_loader==0.4
 librosa==0.10.2
 llvmlite==0.49.0
 local-attention==1.11.1
 markdown-it-py==4.2.0
 MarkupSafe==3.0.3
+matplotlib==3.9.4
 mdurl==0.1.2
 ml_collections==1.1.0
 ml_dtypes==0.6.0
@@ -69,10 +76,12 @@ nvidia-cusparselt-cu12==0.6.3
 nvidia-nccl-cu12==2.26.2
 nvidia-nvjitlink-cu12==12.8.61
 nvidia-nvtx-cu12==12.8.55
+omegaconf==2.3.0
 onnx-weekly==1.24.0.dev20260914
 onnx2torch-py313==1.6.0
 onnxruntime-gpu==1.26.0
 packaging==26.3
+pandas==2.2.3
 pedalboard==0.9.16
 pillow==12.3.0
 platformdirs==4.11.8
@@ -84,12 +93,16 @@ pydantic==2.11.3
 pydantic_core==2.33.1
 pydub==0.25.1
 Pygments==2.21.0
+pyparsing==3.3.3
+python-dateutil==4.0.0
+pytz==2026.6
 PyYAML==6.0.3
 readme_renderer==46.0
 regex==2026.9.10
 requests==2.32.4
 requests-toolbelt==1.0.0
 resampy==0.4.3
+resemble-enhance==0.0.1
 rfc3986==2.0.0
 rich==15.0.0
 rotary-embedding-torch==0.6.5
@@ -105,6 +118,7 @@ sox==1.5.0
 soxr==0.5.0.post1
 static-sox==1.0.2
 sympy==1.14.0
+tabulate==0.9.0
 threadpoolctl==3.6.0
 tokenizers==0.21.4
 torch==2.7.0+cu128
@@ -118,8 +132,9 @@ triton==3.3.0
 twine==7.0.0
 typed-ffmpeg==2.6.2
 typer==0.15.2
-typing-inspection==0.4.4
 typing_extensions==4.16.0
+typing-inspection==0.4.4
+tzdata==2026.6
 ultimate-rvc @ git+https://github.com/telltaleatheist/ultimate-rvc@05cc3f1ba921f070e16eaf3e1f188073c31c0101
 urllib3==2.7.0
 wget==3.2

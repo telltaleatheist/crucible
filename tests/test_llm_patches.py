@@ -193,8 +193,9 @@ def test_the_script_and_the_table_name_the_same_strings() -> None:
     assert namespace["OLD"].strip() == PATCH.absent_marker
 
 
-def test_only_the_llm_and_tts_envs_carry_patches() -> None:
-    assert envpatches.patched_job_types() == ("llm", "tts")
+def test_only_the_llm_rvc_and_tts_envs_carry_patches() -> None:
+    # rvc carries the deepspeed stub resemble-enhance imports (CRU-79).
+    assert envpatches.patched_job_types() == ("llm", "rvc", "tts")
     assert envpatches.patches_for("asr") is None
     assert envpatches.check("asr", Path("nowhere"), {}) == []
 

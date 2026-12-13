@@ -178,6 +178,7 @@ def test_info_advertises_denoise(
         MODEL,
         "instrumental-roformer-becruily",
         "instrumental-roformer-unwa-v1e",
+        "resemble-denoise",
         VOCALS_MODEL,
     ]
     for model_id, row in rows.items():

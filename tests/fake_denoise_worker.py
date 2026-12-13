@@ -41,6 +41,13 @@ def _record(line: str) -> None:
 
 
 def do_load(results, request: dict) -> int:
+    if "device" in request:
+        # The resemble worker's load: its own keys, a record of what it was told.
+        for key in ("config_filename", "device"):
+            if not isinstance(request.get(key), str):
+                send(results, "failed", message=f"the load request has no {key!r}")
+                return 1
+        _resemble_log(op="load", device=request["device"], cap=request.get("memory_cap_bytes"))
     if os.environ.get("CRUCIBLE_FAKE_DENOISE_LOAD_FAIL") == "1":
         send(
             results,
@@ -146,7 +153,71 @@ def do_separate(results, request: dict) -> int:
     return 0
 
 
-OPS = {"load": do_load, "separate": do_separate}
+def _resemble_log(**fields: object) -> None:
+    path = os.environ.get("CRUCIBLE_FAKE_RESEMBLE_LOG")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps({**fields, "CUDA_VISIBLE_DEVICES": os.environ.get("CUDA_VISIBLE_DEVICES")})
+            + "\n"
+        )
+
+
+def do_denoise(results, request: dict) -> int:
+    """resemble-denoise: one mono FLAC at the rate the job asked for."""
+    source = {**DEFAULT_INPUT, **_env_json("CRUCIBLE_FAKE_DENOISE_INPUT", {})}
+    rate = request["rate"]
+    _resemble_log(op="denoise", rate=rate)
+    send(
+        results,
+        "ready",
+        sample_rate=source["sample_rate"],
+        frames=source["frames"],
+        seconds=round(source["frames"] / source["sample_rate"], 3),
+        channels=source["channels"],
+        codec=source["codec"],
+        container=source["container"],
+        decoded=source["container"] not in ("wav", "flac"),
+    )
+    send(results, "progress", stage="denoising", processed=0, total=1)
+    base = os.path.splitext(os.path.basename(request["input"]))[0]
+    name = f"{base}{request['name_suffix']}.flac"
+    out_rate = source["sample_rate"] if rate == "input" else rate
+    model_frames = round(source["frames"] * 44100 / source["sample_rate"])
+    frames = source["frames"] if rate == "input" else model_frames
+    stem = {
+        "name": name,
+        "sample_rate": out_rate,
+        "frames": frames,
+        "channels": 1,
+        "model_rate": 44100,
+        "model_frames": model_frames,
+        **_env_json("CRUCIBLE_FAKE_RESEMBLE_STEM", {}),
+    }
+    os.makedirs(request["output_dir"], exist_ok=True)
+    produced = os.path.join(request["output_dir"], name)
+    with open(produced, "wb") as handle:
+        handle.write(MARKER + name.encode("utf-8"))
+    stem["bytes"] = os.path.getsize(produced)
+    send(
+        results,
+        "result",
+        stems=[stem],
+        denoise_seconds=1.25,
+        peak=0.5,
+        downmixed=source["channels"] > 1,
+        device="cpu" if os.environ.get("CUDA_VISIBLE_DEVICES") == "" else "cuda",
+    )
+    send(results, "done")
+    return 0
+
+
+OPS = {
+    "load": do_load,
+    "separate": do_separate,
+    "denoise": do_denoise,
+}
 
 
 def main() -> int:

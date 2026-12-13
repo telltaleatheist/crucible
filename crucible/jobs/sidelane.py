@@ -65,15 +65,22 @@ def weigh(
     *, enabled: bool, side_busy: bool, job_type: str, model: str | None,
     peak_bytes: int | None, allowance_bytes: int | None, on_lane: OnTheLane | None,
     free_bytes: Callable[[], int | None], utilization: Callable[[], list[float | None]],
-    pinned_pct: float,
+    pinned_pct: float, card_free: bool = False,
 ) -> Weighed:
-    """Whether `job_type` on `model` may run beside the job on the lane now, and why not."""
+    """Whether `job_type` on `model` may run beside the job on the lane now, and why not.
+
+    `card_free` is a job that takes nothing from the card (resemble-denoise on the CPU,
+    CRU-79): it has no memory to fit and no GPU to find busy, so only the lane's own rules
+    apply (the side lane is on and free, and the lane is busy)."""
     if not enabled:
         return Weighed(False, "the side lane is off ([jobs] side_lane = false)")
     if side_busy:
         return Weighed(False, "the side lane already runs a job")
     if on_lane is None:
         return Weighed(False, "the lane is free; the job takes the lane")
+    if card_free:
+        return Weighed(True, f"{job_type} {model} runs on the CPU and takes nothing from the "
+                             f"card, so it runs beside {on_lane.type} {on_lane.model}")
     if job_type not in SIDE_TYPES:
         return Weighed(False, f"a {job_type} job uses the card's resident model; it takes "
                               "the lane")
@@ -127,6 +134,15 @@ def _served_here(home: Any, model: str) -> bool:
         return False
 
 
+def _card_free_job(store: Any, job: Any) -> bool:
+    plugin = getattr(store, "registry", {}).get(job.type)
+    check = getattr(plugin, "card_free", None)
+    try:
+        return bool(check is not None and check(job.model, job.params))
+    except Exception:
+        return False
+
+
 def on_the_lane(store: Any, residency: Any, home: Any, backend: str) -> OnTheLane | None:
     """The lane's running job as the side lane weighs it; None when none runs."""
     from ..jobtypes import CARD_EFFECTS
@@ -136,6 +152,9 @@ def on_the_lane(store: Any, residency: Any, home: Any, backend: str) -> OnTheLan
         return None
     if job.type in SIDE_TYPES:
         growth = _measured_peak(home, backend, job.type, job.model)
+    elif _card_free_job(store, job):
+        # A job on the CPU (resemble-denoise, CRU-79) takes nothing from the card.
+        growth = 0
     else:
         effect = CARD_EFFECTS.get(job.type)
         kind = None if effect is None else effect.makes_resident
@@ -188,7 +207,7 @@ def _utilization(backend: str, reads: int = UTILIZATION_READS,
 
 
 def weigh_here(store: Any, residency: Any, config: Any, backend: str, job_type: str,
-               model: str | None) -> Weighed:
+               model: str | None, *, card_free: bool = False) -> Weighed:
     """`weigh` with this machine's figures. It reads the card, so it runs off the loop."""
     from .. import measurejobs
     from ..gpubusy import PINNED_PCT
@@ -201,7 +220,7 @@ def weigh_here(store: Any, residency: Any, config: Any, backend: str, job_type: 
         allowance_bytes=measurejobs.read_allowance(config.home, backend),
         on_lane=on_the_lane(store, residency, config.home, backend),
         free_bytes=_free_bytes(backend), utilization=_utilization(backend),
-        pinned_pct=PINNED_PCT,
+        pinned_pct=PINNED_PCT, card_free=card_free,
     )
 
 

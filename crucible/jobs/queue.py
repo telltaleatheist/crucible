@@ -1215,8 +1215,17 @@ class JobStore:
             },
         )
 
+    def _takes_nothing_from_the_card(self, job: Job) -> bool:
+        """A job on the CPU (resemble-denoise, CRU-79) changed nothing on the card, so what
+        is resident stays resident, as it does after a side job."""
+        check = getattr(self._registry.get(job.type), "card_free", None)
+        try:
+            return bool(check is not None and check(job.model, job.params))
+        except Exception:
+            return False
+
     async def _settle(self, job: Job, outcome: str) -> None:
-        if self._settlement is None:
+        if self._settlement is None or self._takes_nothing_from_the_card(job):
             return
         try:
             settled = await asyncio.to_thread(

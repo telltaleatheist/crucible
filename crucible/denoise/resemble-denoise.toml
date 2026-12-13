@@ -1,0 +1,48 @@
+[model]
+id = "resemble-denoise"
+display = "Resemble Enhance denoiser (Resemble AI, stage-2 checkpoint)"
+# The one checkpoint Resemble Enhance ships holds both its stages; Crucible runs only the
+# denoiser's, `resemble_enhance.enhancer.inference.denoise`. `enhance()`, the generative
+# stage that follows it, is never run: it distorted the owner's voice (CRU-79).
+# The files keep their upstream layout under `enhancer_stage2/` in the HF repo; here they are
+# flat, and the worker lays the library's run directory over them at load.
+model_filename = "resemble-enhance-stage2-mp_rank_00_model_states.pt"
+config_filename = "resemble-enhance-stage2-hparams.yaml"
+primary_stem = "denoised"
+primary_is = "the denoised speech: one mono stream, the voice with the noise taken out"
+secondary_is = "none: this model returns one stream and no stem of what it removed"
+# The model works at 44.1 kHz and takes any input rate (it resamples inside).
+sample_rate = 44100
+# The library runs 30 s chunks overlapped by 1 s, so a chunk starts every 29 s. A job may
+# not change it (`hop_s` is refused for this model); it is said here for the record.
+hop_s = 29
+licence = "MIT (Resemble AI: the resemble-enhance repository's LICENSE, and the weights repo's model card, license: mit)"
+
+[backends.cuda-linux]
+engine = "resemble-enhance"
+hf_repo = "ResembleAI/resemble-enhance"
+revision = "4e3510ce4a8391159f665903544c5150bee7b2cb"
+model_path = "enhancer_stage2/ds/G/default/mp_rank_00_model_states.pt"
+model_sha256 = "f9d035f318de3e6d919bc70cf7ad7d32b4fe92ec5cbe0b30029a27f5db07d9d6"
+model_bytes = 713176232
+config_path = "enhancer_stage2/hparams.yaml"
+config_sha256 = "80c3f15bc5a5b2cacf2c698699a0f6599d62911c0d53e1d6dee895c0d7cbaeac"
+config_bytes = 717
+# memory_basis: declared. The checkpoint plus 3 GiB for the 30 s chunk the denoiser runs
+# (twice the 1.5 GiB every separator is given, docs/internals/jobs-runtime.md); never
+# measured on a card. A `device: "cpu"` job does
+# not use it: it takes no card and counts against no budget.
+memory_bytes_estimate = 3934401704
+
+[backends.mlx-darwin]
+engine = "resemble-enhance"
+hf_repo = "ResembleAI/resemble-enhance"
+revision = "4e3510ce4a8391159f665903544c5150bee7b2cb"
+model_path = "enhancer_stage2/ds/G/default/mp_rank_00_model_states.pt"
+model_sha256 = "f9d035f318de3e6d919bc70cf7ad7d32b4fe92ec5cbe0b30029a27f5db07d9d6"
+model_bytes = 713176232
+config_path = "enhancer_stage2/hparams.yaml"
+config_sha256 = "80c3f15bc5a5b2cacf2c698699a0f6599d62911c0d53e1d6dee895c0d7cbaeac"
+config_bytes = 717
+# memory_basis: declared, as on cuda-linux (on the Mac the memory is unified).
+memory_bytes_estimate = 3934401704

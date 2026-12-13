@@ -157,6 +157,35 @@ def prepare(ffmpeg: str, ffprobe: str, source: str, work_dir: str, separator_rat
     }
 
 
+def read_input(ffmpeg: str, ffprobe: str, source: str, work_dir: str) -> dict:
+    """The input as float samples at its own rate and channels, for a model that takes any
+    rate itself (resemble-denoise): a WAV or FLAC is read as sent, anything else ffmpeg
+    decodes first. Nothing is resampled here."""
+    import soundfile
+
+    stream = probe(ffprobe, source)
+    native = _native(source)
+    decoded = native is None or native.format not in NATIVE_CONTAINERS
+    if decoded:
+        base = os.path.splitext(os.path.basename(source))[0]
+        target = os.path.join(work_dir, base + ".decoded.wav")
+        decode(ffmpeg, source, target)
+        samples, rate = soundfile.read(target, dtype="float32", always_2d=True)
+        os.remove(target)
+    else:
+        samples, rate = soundfile.read(source, dtype="float32", always_2d=True)
+    if samples.shape[0] == 0:
+        raise RuntimeError(f"{os.path.basename(source)} decoded to no audio")
+    return {
+        **stream,
+        "samples": samples,
+        "sample_rate": int(rate),
+        "frames": int(samples.shape[0]),
+        "channels": int(samples.shape[1]),
+        "decoded": decoded,
+    }
+
+
 class NearSilentWatch(logging.Handler):
     """Which stems audio-separator chose not to write because they were silent.
 

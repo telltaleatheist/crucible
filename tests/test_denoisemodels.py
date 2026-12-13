@@ -88,6 +88,7 @@ def test_every_shipped_manifest_loads() -> None:
         "denoise-roformer",
         "instrumental-roformer-becruily",
         "instrumental-roformer-unwa-v1e",
+        "resemble-denoise",
         "vocals-roformer",
     ]
     for manifest in manifests.values():
@@ -477,6 +478,7 @@ def test_denoise_list_says_what_is_here_and_what_is_not(
         "denoise-roformer",
         "instrumental-roformer-becruily",
         "instrumental-roformer-unwa-v1e",
+        "resemble-denoise",
         "vocals-roformer",
     ]
     for row in rows:
@@ -650,3 +652,44 @@ def test_the_refusal_names_the_command_that_fetches_them(config) -> None:
     assert error.details["command"] == f"{denoisemodels.PULL_COMMAND} {manifest.id}"
     assert error.details["command"] in error.message
     assert error.details["hf_repo"] == "Politrees/UVR_resources"
+
+
+# ---- resemble-denoise (CRU-79) ---------------------------------------------------------
+
+RESEMBLE_REVISION = "4e3510ce4a8391159f665903544c5150bee7b2cb"
+
+
+def test_resemble_denoise_is_pinned_to_the_weights_repo_on_both_backends() -> None:
+    manifest = load_denoise_manifest("resemble-denoise")
+    assert manifest.sample_rate == 44100
+    assert manifest.primary_stem == "denoised"
+    assert manifest.licence.startswith("MIT")
+    for kind in ("cuda-linux", "mlx-darwin"):
+        spec = manifest.spec(kind)
+        assert spec.engine == denoisemodels.ENGINE_RESEMBLE == "resemble-enhance"
+        assert manifest.engine_on(kind) == "resemble-enhance"
+        assert spec.hf_repo == "ResembleAI/resemble-enhance"
+        assert spec.revision == RESEMBLE_REVISION
+        assert spec.model_path == "enhancer_stage2/ds/G/default/mp_rank_00_model_states.pt"
+        assert spec.model_sha256 == (
+            "f9d035f318de3e6d919bc70cf7ad7d32b4fe92ec5cbe0b30029a27f5db07d9d6"
+        )
+        assert spec.model_bytes == 713176232
+        assert spec.config_path == "enhancer_stage2/hparams.yaml"
+        assert spec.config_sha256 == (
+            "80c3f15bc5a5b2cacf2c698699a0f6599d62911c0d53e1d6dee895c0d7cbaeac"
+        )
+        assert spec.memory_bytes_estimate > spec.model_bytes
+
+
+def test_a_manifest_names_either_engine_a_backend_takes_and_no_other() -> None:
+    resemble = GOOD.replace('engine = "audio-separator"', 'engine = "resemble-enhance"')
+    assert parse(resemble).spec("cuda-linux").engine == "resemble-enhance"
+    assert parse(GOOD).spec("cuda-linux").engine == "audio-separator"
+    with pytest.raises(DenoiseManifestError, match="does not denoise on cuda-linux"):
+        parse(GOOD.replace('engine = "audio-separator"', 'engine = "something-else"'))
+
+
+def test_a_model_has_no_engine_on_a_backend_it_has_no_block_for() -> None:
+    manifest = parse(GOOD)
+    assert manifest.engine_on("mlx-darwin") is None

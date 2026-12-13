@@ -220,7 +220,7 @@ def _refuse_if_busy(request: JobRequest, ctx: AdmissionContext, model: str | Non
         raise _JoinTheLine(busy) from busy
     if request.queue is not None and chats_hold_the_card(
         request.type, ctx.chats_in_flight()
-    ):
+    ) and not _card_free(request, ctx):
         raise _JoinTheLine()
 
 
@@ -297,11 +297,23 @@ SIDE_RECHECK_S = 10.0
 and the GPU's utilization a few times (seconds under WSL2), so it is paced."""
 
 
+def _card_free(request: JobRequest, ctx: AdmissionContext) -> bool:
+    """Whether this job takes nothing from the card (a job type's `card_free(model,
+    params)`: resemble-denoise on the CPU, CRU-79). It runs beside a GPU job with no card
+    weighing, and a chat in flight does not make it wait."""
+    try:
+        found = resolve(ctx.store.registry, request.type, ctx.config)
+    except ApiError:
+        return False
+    check = getattr(found, "card_free", None)
+    return bool(check is not None and check(request.model, request.params))
+
+
 def _may_try_beside(request: JobRequest, ctx: AdmissionContext) -> bool:
     """The cheap part of the side lane's checks, before the card is read."""
     return (
         bool(getattr(ctx.config, "side_lane", False))
-        and request.type in SIDE_TYPES
+        and (request.type in SIDE_TYPES or _card_free(request, ctx))
         and request.session is None
         # An open queue session's client has the server to itself; nothing slips in beside.
         and ctx.sessions.current() is None
@@ -320,7 +332,7 @@ async def _fits_beside(request: JobRequest, ctx: AdmissionContext, model: str | 
         return False  # jobs already waiting go first
     weighed = await asyncio.to_thread(
         weigh_here, ctx.store, ctx.residency, ctx.config, ctx.config.backend_kind,
-        request.type, model,
+        request.type, model, card_free=_card_free(request, ctx),
     )
     return weighed.fits
 
