@@ -164,6 +164,8 @@ Every route this server answers and every job type it runs, one line each. The s
 | `POST /v1/voices/updates` | Look up, on the Hub, the tag every voice here follows, and say which ones a pull would move. |
 | `PUT /v1/voices/{voice_id}` | Pin a voice to a repo revision (`{"pin": ...}`) or write a local manifest override (`{"voice": ...}`), and return its `/v1/voices` row. |
 | `DELETE /v1/voices/{voice_id}` | Remove this machine's pin or override for a voice; a shipped voice reverts to its packaged manifest. |
+| `PUT /v1/voices/{voice_id}/anchor` | Store (or replace) the voice's anchor clip, what `history: anchor` feeds every chunk when the job sends no anchor seed of its own: `{"text": "<exact transcript>", "wav_base64": "<a WAV file>"}`, as `crucible voices set-anchor` does. |
+| `DELETE /v1/voices/{voice_id}/anchor` | Drop the voice's stored anchor clip; a voice without one answers 204 too. |
 | `GET /v1/voices/{voice_id}/manifest` | One voice's settings as a whole local manifest document, ready to edit and send back with `PUT`. |
 
 Job types are submitted with `POST /v1/jobs` (`{"type", "model", "params", "inputs"}`); each is in full under **Job types** below.
@@ -967,12 +969,14 @@ Every voice this build has a manifest for, and where it stands here.
 | `sampling` | object of integer or number or null | no | — | `{temperature, top_p, top_k}` this backend's arm renders take 0 with: the sampling Crucible writes into narrator's voice document. |
 | `edge_fade_ms` | object of integer or number or null | no | — | `{in, out}`: raised-cosine fades, in milliseconds, at each chunk edge on this arm. |
 | `edges` | object or null | no | — | How this voice's chunks join, what an assembler reads: `pads` (true: the engine bakes the silence into each chunk and the assembler concatenates; false: it emits bare speech, and the assembler fades each edge and inserts the gaps), and `fade_in_ms`, `fade_out_ms`: the engine's numbers, or the `edge_fade_ms` the voice states instead. Null where this backend has no arm of the voice. |
-| `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. |
-| `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. |
-| `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. |
+| `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. Null: not measured (keep the app's default join), never a zero gap. |
+| `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. Null: the manifest states none and the engine's own cap applies (30 s on Higgs v3 and Drama 3). |
+| `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. Null: the manifest states none and the engine's own list applies. |
 | `history_modes` | array of string | no | — | The render histories a tts job may ask this voice for (`params.history`): `none` renders every chunk alone; `previous` generates each chunk with its chapter's previous accepted take (text and audio); `anchor+previous` adds the chapter's first; `anchor` generates every chunk with a real recording as its only earlier take. Drama 3 voices take all four; a job that states none renders with `[tts.drama3] history`, default none. |
 | `anchor` | object or null | no | — | The voice's stored anchor clip (`crucible voices set-anchor`), the recording `history: anchor` feeds every chunk: `seconds`, `sha256`, `transcript_preview`. Null: none stored. |
 | `target_chars` | integer or null | no | — | The chunk length this voice packs toward, in characters (`[voice.pace] target_chars`); null states none. |
+| `adapter` | string or null | no | — | The Drama 3 LoRA adapter this voice runs, as its sha256's first 12 hex digits (the `lora-` part of `fingerprint`); null for a voice with none. The same voice on two machines has the same id and adapter. |
+| `base_revision` | string or null | no | — | The weights this voice runs over: the base's revision under an adapter (it differs per machine by design: the PC's GPTQ int4, the Mac's pin), else the voice's own `revision`. |
 
 ### `POST /v1/voices/updates`
 
@@ -997,6 +1001,30 @@ Pin a voice to a repo revision (`{"pin": ...}`) or write a local manifest overri
 ### `DELETE /v1/voices/{voice_id}`
 
 Remove this machine's pin or override for a voice; a shipped voice reverts to its packaged manifest. Never deletes weights; an unknown id answers 204.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `voice_id` | path | yes | string |  |
+
+*Answers:* `204`, `422` HTTPValidationError
+
+### `PUT /v1/voices/{voice_id}/anchor`
+
+Store (or replace) the voice's anchor clip, what `history: anchor` feeds every chunk when the job sends no anchor seed of its own: `{"text": "<exact transcript>", "wav_base64": "<a WAV file>"}`, as `crucible voices set-anchor` does. Returns the voice's `/v1/voices` row. A caller keeping several servers identical sets the same clip on each (Owen, 2026-12-13: "anchor clips will never differ between machines").
+
+*Door:* token + `X-Crucible-Api: 1`
+
+| parameter | in | required | type | what it is |
+| --- | --- | --- | --- | --- |
+| `voice_id` | path | yes | string |  |
+
+*Answers:* `200`, `422` HTTPValidationError
+
+### `DELETE /v1/voices/{voice_id}/anchor`
+
+Drop the voice's stored anchor clip; a voice without one answers 204 too.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -3901,12 +3929,14 @@ One row of `GET /v1/voices`: a voice and where it stands on this server.
 | `sampling` | object of integer or number or null | no | — | `{temperature, top_p, top_k}` this backend's arm renders take 0 with: the sampling Crucible writes into narrator's voice document. |
 | `edge_fade_ms` | object of integer or number or null | no | — | `{in, out}`: raised-cosine fades, in milliseconds, at each chunk edge on this arm. |
 | `edges` | object or null | no | — | How this voice's chunks join, what an assembler reads: `pads` (true: the engine bakes the silence into each chunk and the assembler concatenates; false: it emits bare speech, and the assembler fades each edge and inserts the gaps), and `fade_in_ms`, `fade_out_ms`: the engine's numbers, or the `edge_fade_ms` the voice states instead. Null where this backend has no arm of the voice. |
-| `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. |
-| `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. |
-| `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. |
+| `chunk_gap` | object or null | no | — | The silence to add after each chunk: `inject_s` (net of the model's own tail), `target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and `model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. Null: not measured (keep the app's default join), never a zero gap. |
+| `reference_seconds_cap` | integer or number or null | no | — | The most reference-clip audio this arm takes, in seconds. Null: the manifest states none and the engine's own cap applies (30 s on Higgs v3 and Drama 3). |
+| `allowed_controls` | array of string or null | no | — | The inline control tokens (`<\|group:name\|>`) this arm allows; `[]` allows none. Null: the manifest states none and the engine's own list applies. |
 | `history_modes` | array of string | no | — | The render histories a tts job may ask this voice for (`params.history`): `none` renders every chunk alone; `previous` generates each chunk with its chapter's previous accepted take (text and audio); `anchor+previous` adds the chapter's first; `anchor` generates every chunk with a real recording as its only earlier take. Drama 3 voices take all four; a job that states none renders with `[tts.drama3] history`, default none. |
 | `anchor` | object or null | no | — | The voice's stored anchor clip (`crucible voices set-anchor`), the recording `history: anchor` feeds every chunk: `seconds`, `sha256`, `transcript_preview`. Null: none stored. |
 | `target_chars` | integer or null | no | — | The chunk length this voice packs toward, in characters (`[voice.pace] target_chars`); null states none. |
+| `adapter` | string or null | no | — | The Drama 3 LoRA adapter this voice runs, as its sha256's first 12 hex digits (the `lora-` part of `fingerprint`); null for a voice with none. The same voice on two machines has the same id and adapter. |
+| `base_revision` | string or null | no | — | The weights this voice runs over: the base's revision under an adapter (it differs per machine by design: the PC's GPTQ int4, the Mac's pin), else the voice's own `revision`. |
 
 ### `VoiceSourceLabel`
 

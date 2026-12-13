@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.84 — 2026-12-13
+
 - **A reinstalled voice keeps its anchor (CRU-77).** install-lora and install-fused over an existing voice id used to drop its stored anchor, so History Automatic quietly rendered with history off (deathstalker-drama3 on 2026-12-12 and 12-13). Writing a voice's manifest now keeps the anchor the earlier manifest recorded, as long as its clip is still in the voice's folder with the same sha256, and install-lora says so.
 - **Anchors through the API (BF-16).** `PUT /v1/voices/{id}/anchor` with `{text, wav_base64}` stores or replaces a voice's anchor clip, as `crucible voices set-anchor` does, and `DELETE` drops it. Owen, 2026-12-13: anchors never differ between machines, so an app sets the same clip on each server. TS SDK: `setVoiceAnchor()` and `clearVoiceAnchor()`.
 - **Zero-shot speakers are voices (Owen, 2026-12-13).** A zero-shot speaker is now a voice entry on the base model's weights with its reference clip stored on it, as he put it: "ref clips for zero shot can be added to crucible as model entries, just like a normal model, but the have the model set to the base model instead of a fine tune". `crucible voices add-zeroshot <id> <clip.wav> --text "..." [--base drama3-zeroshot] [--display ...]` creates one. It uses the base's own weight store (`weights_of`), so nothing is pulled twice. It loads and renders with no clip from the request, so `needs_reference` is false. A load's own `params.reference` still overrides the stored clip, so any zero-shot voice still takes a caller's clip. `crucible voices remove <id>` removes a voice this machine added (manifest and stored clip, never weights or adapters), and `DELETE /v1/voices/{id}` now removes the stored clip too.
