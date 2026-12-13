@@ -7,6 +7,10 @@ notes.
 
 ## Unreleased
 
+- **A reinstalled voice keeps its anchor (CRU-77).** install-lora and install-fused over an existing voice id used to drop its stored anchor, so History Automatic quietly rendered with history off (deathstalker-drama3 on 2026-12-12 and 12-13). Writing a voice's manifest now keeps the anchor the earlier manifest recorded, as long as its clip is still in the voice's folder with the same sha256, and install-lora says so.
+- **Anchors through the API (BF-16).** `PUT /v1/voices/{id}/anchor` with `{text, wav_base64}` stores or replaces a voice's anchor clip, as `crucible voices set-anchor` does, and `DELETE` drops it. Owen, 2026-12-13: anchors never differ between machines, so an app sets the same clip on each server. TS SDK: `setVoiceAnchor()` and `clearVoiceAnchor()`.
+- **Voice identity as fields (BF-16).** `/v1/voices` rows add `adapter` (the Drama 3 LoRA's sha12, or null) and `base_revision`. The same voice on two machines has the same id and adapter, and the base differs per machine by design. TS SDK: `adapter` and `baseRevision`. The docs now spell out what null means: a null `chunk_gap` means not measured, and a null `reference_seconds_cap` or `allowed_controls` means the engine's own value applies.
+
 ## 3.11.82 — 2026-12-12
 
 - **Drama 3: an adapter trained on the Mac over the MLX 4-bit build runs over that build (finetuning FT-18).** An adapter whose `trained_against` is `mlx-4bit` gets no trained base under it on the Mac: install-lora skips building one, and the worker loads none and says why. install-lora refuses it on the PC, whose int4 base it never saw. Adapters trained against the PC's int4 checkpoint are unchanged.

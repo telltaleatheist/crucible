@@ -153,6 +153,73 @@ def test_set_and_clear_anchor_keep_the_clip_with_the_voice(tmp_path, monkeypatch
     assert voiceanchor.clear_anchor("ft") is False
 
 
+def test_a_reinstall_keeps_the_stored_anchor(tmp_path, monkeypatch) -> None:
+    """CRU-77: writing the voice's manifest again (install-lora / install-fused over the same
+    id) keeps its anchor while the clip is still there; a changed clip is not carried."""
+    import tomllib
+
+    from crucible.voices import write_home_voice
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.delenv("CRUCIBLE_VOICES_DIR", raising=False)
+    (home / "voices").mkdir(parents=True)
+    (home / "voices" / "ft.toml").write_text(_voice_text(), encoding="utf-8")
+    voiceanchor.set_anchor("ft", _wav(tmp_path / "in" / "mine.wav", 4.0), "Kept.")
+    fresh = tomllib.loads(_voice_text())
+    again = write_home_voice("ft", fresh)
+    assert again.anchor is not None and again.anchor.transcript == "Kept."
+    _wav(home / "voices" / "ft" / "anchor.wav", 3.0)          # the clip changed underneath
+    assert write_home_voice("ft", tomllib.loads(_voice_text())).anchor is None
+
+
+def test_the_anchor_route_sets_and_clears(tmp_path, monkeypatch) -> None:
+    import base64
+
+    from crucible.api.routes import voices as routes
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.delenv("CRUCIBLE_VOICES_DIR", raising=False)
+    (home / "voices").mkdir(parents=True)
+    (home / "voices" / "ft.toml").write_text(_voice_text(), encoding="utf-8")
+    captured = {}
+
+    class Router:
+        def __getattr__(self, verb):
+            return lambda path, **kw: (lambda fn: captured.setdefault((verb, path), fn))
+
+    class Ctx:
+        config = backend = store = None
+
+        class residency:
+            resident_kind = resident_id = None
+
+    monkeypatch.setattr(routes, "tts_enabled", lambda config: None)
+    monkeypatch.setattr(routes, "voice_rows", lambda *a, **k: [{"id": "ft"}])
+    routes.register(type("R", (), {"private": Router()})(), Ctx())
+    put = captured[("put", "/voices/{voice_id}/anchor")]
+    delete = captured[("delete", "/voices/{voice_id}/anchor")]
+    clip = _wav(tmp_path / "in" / "mine.wav", 4.0).read_bytes()
+
+    class Req:
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    import asyncio
+    out = asyncio.run(put(Req({"text": "Said.", "wav_base64": base64.b64encode(clip).decode()}),
+                          "ft"))
+    assert out["voice"] == {"id": "ft"} and (home / "voices" / "ft" / "anchor.wav").is_file()
+    with pytest.raises(ApiError) as bad:
+        asyncio.run(put(Req({"text": "Said."}), "ft"))
+    assert bad.value.code == "anchor_invalid"
+    assert asyncio.run(delete("ft")).status_code == 204
+    assert not (home / "voices" / "ft" / "anchor.wav").exists()
+
+
 # ---- the engine ------------------------------------------------------------------------
 
 @pytest.fixture()

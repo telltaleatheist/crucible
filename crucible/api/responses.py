@@ -286,15 +286,18 @@ class VoiceInfo(_Open):
         default=None,
         description="The silence to add after each chunk: `inject_s` (net of the model's own tail), "
         "`target_join_s`, `model_self_tail_s`, optional `reader_sentence_gap_s` and "
-        "`model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`.",
+        "`model_internal_gap_s`, and `rule`, `method`, `source`, `measured_on`. Null: not "
+        "measured (keep the app's default join), never a zero gap.",
     )
     reference_seconds_cap: Number | None = Field(
         default=None,
-        description="The most reference-clip audio this arm takes, in seconds.",
+        description="The most reference-clip audio this arm takes, in seconds. Null: the "
+        "manifest states none and the engine's own cap applies (30 s on Higgs v3 and Drama 3).",
     )
     allowed_controls: list[str] | None = Field(
         default=None,
-        description="The inline control tokens (`<|group:name|>`) this arm allows; `[]` allows none.",
+        description="The inline control tokens (`<|group:name|>`) this arm allows; `[]` allows "
+        "none. Null: the manifest states none and the engine's own list applies.",
     )
     history_modes: list[str] = Field(
         default_factory=lambda: ["none"],
@@ -315,6 +318,18 @@ class VoiceInfo(_Open):
         default=None,
         description="The chunk length this voice packs toward, in characters "
         "(`[voice.pace] target_chars`); null states none.",
+    )
+    adapter: str | None = Field(
+        default=None,
+        description="The Drama 3 LoRA adapter this voice runs, as its sha256's first 12 hex "
+        "digits (the `lora-` part of `fingerprint`); null for a voice with none. The same "
+        "voice on two machines has the same id and adapter.",
+    )
+    base_revision: str | None = Field(
+        default=None,
+        description="The weights this voice runs over: the base's revision under an adapter "
+        "(it differs per machine by design: the PC's GPTQ int4, the Mac's pin), else the "
+        "voice's own `revision`.",
     )
 
 

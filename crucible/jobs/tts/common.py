@@ -160,7 +160,8 @@ VOICE_ROW_FIELDS: dict[str, Any] = {
     "update_checked_at": None, "update_error": None,
     "sampling": None, "edge_fade_ms": None, "edges": None, "chunk_gap": None,
     "reference_seconds_cap": None, "allowed_controls": None,
-    "history_modes": ["none"], "target_chars": None, "anchor": None,
+    "history_modes": ["none"], "anchor": None, "target_chars": None,
+    "adapter": None, "base_revision": None,
 }
 
 
@@ -230,6 +231,7 @@ def _backend_fields(
         "reason": reason,
         "revision": spec.weights_identity,
         "fingerprint": manifest.fingerprint(backend.kind),
+        **voice_identity(spec),
         "source": spec.source,
         "identity_basis": spec.identity_basis,
         "memory_bytes_estimate": spec.memory_bytes_estimate,
@@ -239,6 +241,18 @@ def _backend_fields(
         **_arm_facts(spec),
         "edges": voice_edges(manifest, spec),
     }
+
+
+def voice_identity(spec: VoiceBackendSpec) -> dict[str, str | None]:
+    """The fingerprint's parts as fields (BF-16): `adapter`, the Drama 3 LoRA's sha12 or null,
+    and `base_revision`, the weights it runs over. The same voice on two machines has the same
+    id and adapter; the base differs per machine by design (the PC's GPTQ int4, the Mac's pin),
+    so a voice without an adapter compares by `revision`."""
+    identity = spec.weights_identity
+    if spec.adapter is None or identity is None or "+lora-" not in identity:
+        return {"adapter": None, "base_revision": identity}
+    base, _, adapter = identity.partition("+lora-")
+    return {"adapter": adapter, "base_revision": base}
 
 
 def voice_edges(manifest: VoiceManifest, spec: VoiceBackendSpec) -> dict[str, bool | float] | None:

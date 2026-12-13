@@ -1990,6 +1990,12 @@ export interface VoiceInfo {
   readonly anchor: VoiceAnchor | null;
   /** The chunk length this voice packs toward, in characters, or null. */
   readonly targetChars: number | null;
+  /** The Drama 3 LoRA adapter this voice runs (sha256's first 12 hex digits), or null. The
+   * same voice on two machines has the same id and adapter (BF-16). */
+  readonly adapter: string | null;
+  /** The weights it runs over: the base's revision under an adapter (differs per machine by
+   * design), else the voice's own revision. */
+  readonly baseRevision: string | null;
 }
 
 /** A voice's stored anchor clip (CRU-75). */

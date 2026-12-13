@@ -1627,8 +1627,36 @@ def home_voice_path(voice_id: str) -> Path:
     return home_voices_dir() / f"{voice_id}.toml"
 
 
+def _carried_anchor(voice_id: str, path: Path) -> dict[str, Any] | None:
+    """The `[voice.anchor]` an earlier manifest of this id recorded, when its wav is still in
+    the voice's folder with the recorded sha256 (CRU-77): a reinstall keeps the anchor."""
+    import hashlib
+
+    try:
+        earlier = tomllib.loads(path.read_text(encoding="utf-8")).get("voice") or {}
+    except (OSError, ValueError):
+        return None
+    anchor = earlier.get(ANCHOR_KEY)
+    if not isinstance(anchor, dict):
+        return None
+    wav = path.parent / voice_id / str(anchor.get("file") or ANCHOR_FILE)
+    try:
+        digest = hashlib.sha256(wav.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return dict(anchor) if digest == anchor.get("sha256") else None
+
+
 def write_home_voice(voice_id: str, document: dict[str, Any]) -> VoiceManifest:
+    """Write a home manifest. A document that states no anchor keeps the one this id's
+    earlier manifest recorded (CRU-77, Owen 2026-12-13: "anchor clips will never differ
+    between machines"): reinstalling a voice used to drop it. `clear_anchor` removes one."""
     path = home_voice_path(voice_id)
+    voice = document.get("voice")
+    if isinstance(voice, dict) and ANCHOR_KEY not in voice:
+        carried = _carried_anchor(voice_id, path)
+        if carried is not None:
+            document = {**document, "voice": {**voice, ANCHOR_KEY: carried}}
     manifest = parse_document(document, path, voice_id)
 
     try:

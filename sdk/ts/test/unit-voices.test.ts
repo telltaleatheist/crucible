@@ -259,6 +259,8 @@ test('voices() reads every field /v1/voices promises, on the authed route', asyn
       historyModes: ['none'],
       anchor: null,
       targetChars: null,
+      adapter: null,
+      baseRevision: null,
     },
     {
       id: 'mac-only-voice',
@@ -315,6 +317,8 @@ test('voices() reads every field /v1/voices promises, on the authed route', asyn
       historyModes: ['none'],
       anchor: null,
       targetChars: null,
+      adapter: null,
+      baseRevision: null,
     },
   ]);
 });

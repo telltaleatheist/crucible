@@ -319,8 +319,11 @@ def install(
         voice[TEST_KEY] = True
     apply_pacing(voice, backend_kind, document, voice_id, say=say, target_chars=target_chars,
                  max_chars=max_chars, max_chars_basis=max_chars_basis, carry_from=like)
-    write_home_voice(voice_id, {"voice": voice})
+    written = write_home_voice(voice_id, {"voice": voice})
     say(f"installed {voice_id} as an adapter over {base_path}"
         f"{' (test: loadable by name, never offered)' if test else ''}")
+    if written.anchor is not None:
+        say(f"kept its anchor ({written.anchor.seconds:.1f} s, sha256 "
+            f"{written.anchor.sha256[:12]})")
     return Installed(voice_id=voice_id, directory=placed, copied=copied, base_path=base_path,
                      identity=identity, flags=flags)

@@ -144,6 +144,56 @@ def register(routers: Routers, ctx: AppContext) -> None:
             raise ApiError(400, "voice_invalid", str(exc)) from exc
         return written(manifest.id, manifest.path)
 
+    @private.put("/voices/{voice_id}/anchor", dependencies=tts_on)
+    async def voice_anchor_set(request: Request, voice_id: str) -> dict[str, Any]:
+        """Store (or replace) the voice's anchor clip, what `history: anchor` feeds every
+        chunk when the job sends no anchor seed of its own: `{"text": "<exact transcript>",
+        "wav_base64": "<a WAV file>"}`, as `crucible voices set-anchor` does. Returns the
+        voice's `/v1/voices` row. A caller keeping several servers identical sets the same
+        clip on each (Owen, 2026-12-13: "anchor clips will never differ between machines")."""
+        import base64
+        import binascii
+        import tempfile
+        from pathlib import Path
+
+        from ...voiceanchor import set_anchor
+
+        body = await _manifest_document(request)
+        text, data = body.get("text"), body.get("wav_base64")
+        if not isinstance(text, str) or not text.strip() or not isinstance(data, str):
+            raise ApiError(
+                400, "anchor_invalid",
+                "the body must be {\"text\": \"<exact transcript>\", \"wav_base64\": \"...\"}")
+        try:
+            audio = base64.b64decode(data, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ApiError(400, "anchor_invalid", f"wav_base64 is not base64: {exc}") from exc
+        refuse_if_resident(
+            voice_id, f"voice {voice_id!r} is loaded on this server right now; unload it "
+            "before changing its anchor")
+        with tempfile.TemporaryDirectory() as scratch:
+            wav = Path(scratch) / "anchor.wav"
+            wav.write_bytes(audio)
+            try:
+                manifest = await asyncio.to_thread(set_anchor, voice_id, wav, text)
+            except VoiceError as exc:
+                raise ApiError(400, "anchor_invalid", str(exc)) from exc
+        return written(manifest.id, manifest.path)
+
+    @private.delete("/voices/{voice_id}/anchor", status_code=204, dependencies=tts_on)
+    async def voice_anchor_clear(voice_id: str) -> Response:
+        """Drop the voice's stored anchor clip; a voice without one answers 204 too."""
+        from ...voiceanchor import clear_anchor
+
+        refuse_if_resident(
+            voice_id, f"voice {voice_id!r} is loaded on this server right now; unload it "
+            "before changing its anchor")
+        try:
+            await asyncio.to_thread(clear_anchor, voice_id)
+        except VoiceError as exc:
+            raise ApiError(400, "anchor_invalid", str(exc)) from exc
+        return Response(status_code=204)
+
     @private.delete("/voices/{voice_id}", status_code=204, dependencies=tts_on)
     async def voice_remove(voice_id: str) -> Response:
         """Remove this machine's pin or override for a voice; a shipped voice reverts to

@@ -1842,6 +1842,31 @@ export class CrucibleClient {
     );
   }
 
+  /** `PUT /v1/voices/{id}/anchor` — store or replace the voice's anchor clip (a WAV and its
+   * exact transcript), what `history: 'anchor'` feeds every chunk when a job sends no anchor
+   * seed. Set the same clip on every server to keep them identical. Returns the voice's row. */
+  async setVoiceAnchor(voiceId: string, wav: Uint8Array, text: string): Promise<VoiceInfo | null> {
+    const id = requireText(voiceId, 'voiceId');
+    const body = await this.#json(
+      `/v1/voices/${encodeURIComponent(id)}/anchor`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: requireText(text, 'text'), wav_base64: encodeBase64(wav) }),
+      },
+      'setVoiceAnchor',
+    );
+    const row = body['voice'];
+    return row == null ? null : readVoiceInfo(asObject(row, 'setVoiceAnchor.voice'), 'setVoiceAnchor.voice');
+  }
+
+  /** `DELETE /v1/voices/{id}/anchor` — drop the voice's stored anchor clip. */
+  async clearVoiceAnchor(voiceId: string): Promise<void> {
+    const id = requireText(voiceId, 'voiceId');
+    const response = await this.#fetch(`/v1/voices/${encodeURIComponent(id)}/anchor`, { method: 'DELETE' }, true);
+    if (!response.ok) throw await this.#failure(response);
+  }
+
   /** Queue a `load-voice` job and return its id. */
   async loadVoice(voice: string, options?: LoadVoiceOptions): Promise<string> {
     const reference = options?.reference;
@@ -4626,6 +4651,8 @@ function readVoiceInfo(entry: Json, where: string): VoiceInfo {
     historyModes: optStrArray(entry, 'history_modes', where) ?? ['none'],
     anchor: readVoiceAnchor(entry, where),
     targetChars: optNum(entry, 'target_chars', where),
+    adapter: optStr(entry, 'adapter', where),
+    baseRevision: optStr(entry, 'base_revision', where),
   };
 }
 
