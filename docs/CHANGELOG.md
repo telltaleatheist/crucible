@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.85 — 2026-12-13
+
 - **`resemble-denoise`: Resemble Enhance's denoiser as a model of the `denoise` job (CRU-79).** One mono FLAC of the speech with the noise taken out, on both backends (CUDA on the PC, MPS on the Mac) and on the CPU. Only the denoiser stage runs (`resemble_enhance.enhancer.inference.denoise`); its generative `enhance` stage is never imported or called, because it distorted the owner's voice. The separators are unchanged.
   - New params, `device` (`"gpu"` the default, or `"cpu"`) and `rate` (`"input"` the default, or `44100`). `"gpu"` is CUDA on cuda-linux and MPS on mlx-darwin; there is no `"auto"` and no fallback, so with the card busy a `"gpu"` job waits in the queue like any GPU job and never drops to the CPU. `rate: "input"` returns the input's own rate and exactly its frame count (checked in the worker and again in the job: `denoise_length_changed`); `rate: 44100` returns the model's rate and length. A stereo input is averaged to mono. Any rate or format ffmpeg decodes is accepted as input.
   - `device: "cpu"` takes nothing from the card: its worker is a process of its own that cannot see the GPU, nothing is made resident, no card memory is weighed or reserved, and the card is not cleared after it. It runs beside a GPU job on the side lane with no memory, peak-measurement or GPU-utilization weighing (`[jobs] side_lane`, on by default), and a chat in flight does not make it wait. So it runs during a stream, when the GPU must stay idle. Limit: the side lane holds one job beside the lane's, and only for the job types the side lane already serves; a CPU job that arrives while an LLM or a voice holds the lane's other slot waits for the lane.
