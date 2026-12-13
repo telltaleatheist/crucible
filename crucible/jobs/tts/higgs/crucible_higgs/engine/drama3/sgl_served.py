@@ -34,6 +34,7 @@ import base64
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -93,6 +94,8 @@ DEFAULT_WIDTH = 4
 #: prompt of two ~30 s takes beside a 500-character chunk's frame cap.
 DEFAULT_CONTEXT_LENGTH = 8192
 DEFAULT_FRACTION = 0.885
+#: sglang's "KV Cache is allocated. dtype: ..., #tokens: 26673, ..." line.
+KV_TOKENS_PATTERN = re.compile(r'KV Cache is allocated\..*?#tokens: (\d+)')
 #: A cold start loads ~20 GB from disk and captures decode and vocoder graphs (~150 s on
 #: owens-pc, CRU-57); the margin covers a cold page cache.
 READY_TIMEOUT_SECONDS = 900.0
@@ -270,11 +273,37 @@ class SglServedBackend:
             f'context {self.context}, fraction {self.fraction:g}); log {self.server_log}',
             flush=True)
         self._log_handle = open(self.server_log, 'ab')
+        self._log_start = self._log_handle.tell()
         # Same process group as the worker (no new session): a group SIGTERM from
         # Crucible reaches the server too.
         self._proc = subprocess.Popen(command, stdout=self._log_handle,
                                       stderr=subprocess.STDOUT,
                                       env=self.launch_environment())
+
+    def kv_tokens(self) -> Optional[int]:
+        """The KV cache this launch got, in tokens, from sglang's own "KV Cache is
+        allocated ... #tokens: N" line (the last one since this launch); None when absent."""
+        try:
+            with open(self.server_log, 'rb') as handle:
+                handle.seek(getattr(self, '_log_start', 0))
+                text = handle.read().decode('utf-8', 'replace')
+        except OSError:
+            return None
+        found = KV_TOKENS_PATTERN.findall(text)
+        return int(found[-1]) if found else None
+
+    def _refuse_short_kv(self) -> None:
+        """sglang sizes its KV cache to the card that was free at load (Crucible lets the
+        load try on a floor, ttsplan.DRAMA3_SGL_FLOOR_BYTES). A cache that cannot hold one
+        full context would fail mid-book, so the load fails now, with the figure."""
+        tokens = self.kv_tokens()
+        if tokens is None or tokens >= self.context:
+            return
+        self.stop()
+        raise Drama3ServerError(
+            f'insufficient_memory: Drama 3 loaded with room for {tokens} KV tokens and one '
+            f'chunk needs up to {self.context}; the card had too little free beside other '
+            f'programs. Free some card memory and try again. Log: {self.server_log}')
 
     def ping(self) -> bool:
         try:
@@ -291,6 +320,7 @@ class SglServedBackend:
                     f'sgl-omni exited {self._proc.returncode} before it was ready; its log '
                     f'is {self.server_log}:\n{_tail(self.server_log)}')
             if self.ping():
+                self._refuse_short_kv()
                 return True
             time.sleep(2.0)
         return False

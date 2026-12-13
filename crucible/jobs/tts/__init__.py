@@ -11,6 +11,7 @@ from ...engines import EngineError
 from ...errors import JobError
 from ...jobtypes import LOAD_VOICE, TTS_JOB, UNLOAD_VOICE
 from ...residency import DEFAULT_READY_TIMEOUT_SECONDS, Residency
+from ...ttsplan import drama3_sglang
 from ...voicereference import VoiceReference
 from ...voices import VoiceManifest
 from ..base import Job, JobContext, JobTypeStatus, ModelDescriptor
@@ -147,6 +148,7 @@ class LoadVoiceJobType:
             owned_pids=self._residency.owned_pids(),
             reclaimable_bytes=self._residency.reclaimable_bytes(excluding=model),
             reclaimable_ram_bytes=self._residency.reclaimable_ram_bytes(excluding=model),
+            card_measured=not drama3_sglang(manifest, self._backend.kind),
         )
         return VoiceLoadNeeds(manifest, spec, python, installed, parsed, plan, state)
 

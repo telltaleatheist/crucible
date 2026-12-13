@@ -141,18 +141,23 @@ def card_guard(
     owned_pids: frozenset[int],
     reclaimable_bytes: int = 0,
     reclaimable_ram_bytes: int = 0,
+    card_measured: bool = True,
 ) -> accelerator.AcceleratorState:
     """The card, then host memory. Where this machine has measured what ``model`` took
     when it last served at this shape (crucible/footprints.py), that is the figure weighed,
     on the card and in host memory; until then the card is weighed by the estimate and host
     memory is not weighed. On a Mac the card and host memory are one pool: the measured
-    host figure is the card's, and the pool is weighed once."""
+    host figure is the card's, and the pool is weighed once.
+
+    ``card_measured=False`` is for an engine that sizes itself to the free card when it
+    loads (Drama 3 on sglang, ttsplan.DRAMA3_SGL_FLOOR_BYTES): its measured peak is what was
+    free last time, so the card is weighed by ``need_bytes`` alone; host memory still is."""
     measured = measured_footprint(config, model, need_bytes)
     unified = config.backend_kind == MLX_DARWIN
     card_need = need_bytes
     basis = ""
     card_figure = None
-    if measured is not None:
+    if measured is not None and card_measured:
         card_figure = measured.ram_bytes if unified else measured.card_bytes
     if card_figure is not None:
         card_need, basis = card_figure, MEASURED

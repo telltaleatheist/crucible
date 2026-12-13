@@ -5,7 +5,7 @@ from typing import Any
 
 from .backend import CUDA_LINUX
 from .memorybudget import available_bytes
-from .narratorengines import HIGGS_V3
+from .narratorengines import DRAMA3, HIGGS_V3
 from .servingplan import ServingVariant
 
 BF16_ONE_AT_A_TIME_BYTES = 10_000_000_000
@@ -108,6 +108,22 @@ class LoadPlan:
     variant: ServingVariant | None
 
 
+# Drama 3 on sglang (cuda-linux) sizes its KV cache to the card that is free when it loads
+# (gpu_memory_fraction x card - what is already on it - the weights), so its measured peak
+# fills whatever was free that time and says nothing about what it needs. Owen, 2026-12-13,
+# after a 22.2 GiB refusal with 22.2 GiB free: "let it try anyway with safety limits". What
+# it cannot run without, read from the 16:39 load that day on owens-pc: weights 19.75 GB
+# (sglang's own "mem usage"), the windowed vocoder at 0.07 of the card (1.80 GB), decode
+# graphs 0.2 GB, one full 8192-row context of KV (26,673 tokens took 1.18 GB, so 0.36 GB)
+# and 0.3 GB of margin. The engine checks the KV it got after load (sgl_served) and stops
+# the load as failed when it cannot hold one context.
+DRAMA3_SGL_FLOOR_BYTES = 22_400_000_000
+
+
+def drama3_sglang(manifest: Any, backend_kind: str) -> bool:
+    return backend_kind == CUDA_LINUX and getattr(manifest, "narrator_engine", None) == DRAMA3
+
+
 def load_plan(
     manifest: Any,
     spec: Any,
@@ -116,6 +132,9 @@ def load_plan(
     total_bytes: int,
     desktop_allowance_bytes: int,
 ) -> LoadPlan:
+    if drama3_sglang(manifest, backend_kind):
+        floor = min(spec.memory_bytes_estimate, DRAMA3_SGL_FLOOR_BYTES)
+        return LoadPlan(floor, None, floor, None)
     ladder = ladder_for(manifest, spec, backend_kind)
     if ladder is None:
         estimate = spec.memory_bytes_estimate
@@ -130,7 +149,9 @@ def load_plan(
 
 
 __all__ = [
+    "DRAMA3_SGL_FLOOR_BYTES",
     "LoadPlan",
+    "drama3_sglang",
     "load_plan",
     "BF16_ONE_AT_A_TIME_BYTES",
     "PENDING_NOTE",

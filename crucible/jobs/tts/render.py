@@ -17,6 +17,7 @@ from ...jobtypes import TTS_JOB
 from ...narratorvoices import take_sampling
 from ...residency import Residency, describe_resident
 from ...narratorengines import DRAMA3
+from ...ttsplan import drama3_sglang
 from ... import voiceanchor
 from ...voices import HISTORY_ENGINES, VoiceError, VoiceManifest
 from ..base import Job, JobContext, JobTypeStatus, ModelDescriptor
@@ -972,6 +973,7 @@ class TtsJobType:
             owned_pids=self._residency.owned_pids(),
             reclaimable_bytes=self._residency.reclaimable_bytes(excluding=manifest.id),
             reclaimable_ram_bytes=self._residency.reclaimable_ram_bytes(excluding=manifest.id),
+            card_measured=not drama3_sglang(manifest, self._backend.kind),
         )
         return plan, state
 
