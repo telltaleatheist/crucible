@@ -165,12 +165,29 @@ def load(request: dict) -> None:
     send("done")
 
 
+def _no_offset(chunk1, chunk2, sr=44100):
+    """Resemble's merge places every chunk after the first at `start -= compute_offset(...)`,
+    a circular mel cross-correlation over the 1 s overlap. The chunks are cut from one
+    timeline, so the true offset is always 0; on a quiet or noisy overlap the argmax lands
+    anywhere in +/-0.5 s and shifts a whole 29 s chunk out of sync (ContentStudio measured
+    45 such stretches in a 2 h 51 m track, 2026-12-13). Zero it."""
+    return 0
+
+
+def zero_merge_offsets() -> None:
+    import resemble_enhance.inference as resemble_inference
+
+    resemble_inference.compute_offset = _no_offset
+
+
 def _denoiser():
     """The model as `resemble.denoise_samples` calls it: numpy in, numpy out."""
     import torch
     from pathlib import Path
 
     from resemble_enhance.enhancer.inference import denoise
+
+    zero_merge_offsets()
 
     device = _STATE["device"]
     run_dir = Path(_STATE["run_dir"])

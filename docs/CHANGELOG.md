@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **`resemble-denoise` no longer shifts 30 s windows out of sync.** Resemble's chunk merge (`resemble_enhance.inference.merge_chunks`) placed every 30 s chunk after the first by a mel cross-correlation over its 1 s overlap. The chunks come from one timeline, so the true offset is always 0, but on a quiet or noisy overlap the guess landed anywhere within ±0.5 s and moved the whole chunk. Length stayed exact, so nothing caught it. ContentStudio measured 45 such stretches in a 2 h 51 m mic track, each 26–30 s at a constant lag up to ±500 ms, with about 1 s of doubled audio at each seam. The worker now sets that offset to 0 (`worker_resemble.zero_merge_offsets`). Checked on the PC's rvc env: on quiet overlaps that differ, the stock merge picked +15, +115 and −354 ms, and the patched merge picks 0 every time.
+
 ## 3.11.87 — 2026-12-13
 
 - **Drama 3 on the PC loads beside the desktop again.** A mistborn-drama3 render was refused needing 22.2 GiB with 22.2 GiB free (Owen, 2026-12-13). sglang sizes its KV cache to whatever card is free when it loads, so the measured peak Crucible weighed was only what happened to be free the last time. Drama 3 on sglang is now weighed by its floor (`ttsplan.DRAMA3_SGL_FLOOR_BYTES`, 22.4 GB: weights, vocoder, decode graphs, one full 8192-row context of KV, plus margin), and its measured card peak is not used; host memory is still weighed. A load whose KV cache cannot hold one full context stops at once as `insufficient_memory` with the figure (`sgl_served._refuse_short_kv`), instead of failing mid-book. Output is unchanged: only the KV cache's size moves.
