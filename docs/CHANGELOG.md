@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.90 — 2026-12-16
+
 - **Drama 3 anchors and history default to 3 and 3, and 0 anchors is allowed (Owen, 2026-12-16).** `history_chunks` now defaults to 3 (was `max`). `anchors` may be 0: `anchor+recent` with 0 anchors feeds the recent chunks alone (`anchor` still needs 1). That fits BookForge's planned 0/1/2/3 switches for each.
 
 ## 3.11.89 — 2026-12-16
