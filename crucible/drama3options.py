@@ -10,6 +10,8 @@ falls back to a voice's manifest for history, and nothing is a hand edit.
             each chunk's context to what it needs and only memory limits it.
   history   job `history` > `history` > anchor+previous (Owen, 2026-12-09, replacing
             decision #585: "anchor+history enabled, chunks about 300 - 500 chars each")
+  history_chunks  job > `history_chunks` > "max" (CRU-88): recent takes under anchor+recent
+  anchors   job > `anchors` > 3 (CRU-88): how many of the voice's anchors to feed
   sampling  per key, job `sampling` > `temperature`/`top_p`/`top_k` > the voice's own
 
 The `done` event reports each value with its source: job, setting, voice or default.
@@ -45,7 +47,16 @@ AUDIOCPP_HEADS_NOTE = ("audio.cpp applies one top_k to the main token and the co
                        "at 30)")
 SGLANG_NO_SEED = "sglang-omni refuses a seed, so a PC take can't be reproduced"
 
-HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
+HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor", "anchor+recent")
+#: CRU-88 (Owen 2026-12-16, after an A/B: 3 anchors + ~5 recent chunks clearly beat 1 anchor
+#: + the previous chunk): under anchor+recent, how many of the run's most recent accepted
+#: takes each chunk is fed after the anchors: an int >= 0, or "max" (as many as fit the
+#: context, from a bounded list: drama3/history.py MAX_RECENT).
+DEFAULT_HISTORY_CHUNKS = "max"
+#: CRU-88 (Owen 2026-12-16: voices store five or more, a render won't always use them all):
+#: how many of the voice's anchors (manifest order, first = most preferred) anchor and
+#: anchor+recent feed: an int >= 1, or "all".
+DEFAULT_ANCHORS = 3
 #: Drama 3's history when neither the job nor the machine says. Owen, 2026-12-11, after A/B
 #: renders: "i wont be using history or anchor. theyre slower and make it worse in my
 #: opinion" (was anchor+previous since 2026-12-09).
@@ -84,6 +95,9 @@ class Drama3Options:
     overlay_bits: int = DEFAULT_OVERLAY_BITS
     overlay_scope: str = DEFAULT_OVERLAY_SCOPE
     history_codes: str = DEFAULT_HISTORY_CODES
+    #: CRU-88: an int >= 0 or "max"; an int >= 1 or "all".
+    history_chunks: int | str = DEFAULT_HISTORY_CHUNKS
+    anchors: int | str = DEFAULT_ANCHORS
     stall_guard_s: float = DEFAULT_STALL_GUARD_S
     mlx_weights: str = DEFAULT_MLX_WEIGHTS
 
@@ -114,6 +128,10 @@ class Drama3Options:
                                "source": self.sources["context_length"],
                                "note": "a floor; each chunk's context is sized to its need"},
             "history": {"value": self.history, "source": self.sources["history"]},
+            "history_chunks": {"value": self.history_chunks,
+                               "source": self.sources.get("history_chunks", "default")},
+            "anchors": {"value": self.anchors,
+                        "source": self.sources.get("anchors", "default")},
             "min_lane_chunks": {"value": self.min_lane_chunks,
                                 "source": self.sources["min_lane_chunks"]},
             "lane_scope": {"value": self.lane_scope, "source": self.sources["lane_scope"]},
@@ -147,7 +165,9 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             history_codes: str | None = None,
             stall_guard_s: float | None = None,
             mlx_weights: str | None = None,
-            backend_kind: str | None = None) -> Drama3Options:
+            backend_kind: str | None = None,
+            history_chunks: int | str | None = None,
+            anchors: int | str | None = None) -> Drama3Options:
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's).
     `backend_kind` cuda-linux (CRU-56) runs sglang whatever the setting says; a job that
@@ -243,9 +263,43 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                           DEFAULT_MLX_WEIGHTS)
     if chosen_weights not in MLX_WEIGHTS:
         raise ValueError(f"mlx_weights {chosen_weights!r} is 4bit, 8bit or int4")
-    return Drama3Options(engine=chosen_engine, mlx_weights=chosen_weights, width=chosen_width,
+    chosen_chunks = check_history_chunks(pick(
+        "history_chunks", history_chunks,
+        None if footprint is None else getattr(footprint, "history_chunks", None),
+        DEFAULT_HISTORY_CHUNKS))
+    chosen_anchors = check_anchors(pick(
+        "anchors", anchors,
+        None if footprint is None else getattr(footprint, "anchors", None),
+        DEFAULT_ANCHORS))
+    return Drama3Options(history_chunks=chosen_chunks, anchors=chosen_anchors,
+                         engine=chosen_engine, mlx_weights=chosen_weights, width=chosen_width,
                          context_length=chosen_context, history=chosen_history,
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
                          lane_scope=chosen_scope_lanes,
                          overlay_bits=int(chosen_bits), overlay_scope=chosen_scope,
                          history_codes=chosen_codes, stall_guard_s=float(chosen_stall))
+
+
+def check_history_chunks(value: Any) -> int | str:
+    """CRU-88: `history_chunks` is an int >= 0 or "max"; a ValueError says so otherwise."""
+    if value == "max":
+        return "max"
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"history_chunks {value!r} is a number of recent takes (0 or more) "
+                         "or \"max\" (as many as fit)")
+    return int(value)
+
+
+def check_anchors(value: Any) -> int | str:
+    """CRU-88: `anchors` is an int >= 1 or "all"; a ValueError says so otherwise."""
+    if value == "all":
+        return "all"
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"anchors {value!r} is how many of the voice's anchors to feed (1 or "
+                         "more) or \"all\"")
+    return int(value)
+
+
+def anchors_used(asked: int | str, have: int) -> int:
+    """How many anchors a render feeds: what `anchors` asks for, at most what it has."""
+    return have if asked == "all" else min(int(asked), int(have))

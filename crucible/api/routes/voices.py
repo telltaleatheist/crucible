@@ -150,7 +150,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
         chunk when the job sends no anchor seed of its own: `{"text": "<exact transcript>",
         "wav_base64": "<a WAV file>"}`, as `crucible voices set-anchor` does. Returns the
         voice's `/v1/voices` row. A caller keeping several servers identical sets the same
-        clip on each (Owen, 2026-12-13: "anchor clips will never differ between machines")."""
+        clip on each (Owen, 2026-12-13: "anchor clips will never differ between machines").
+        `"add": true` (CRU-88) keeps the clip after the voice's other anchors instead of
+        replacing them, as `set-anchor --add` does."""
         import base64
         import binascii
         import tempfile
@@ -160,6 +162,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
 
         body = await _manifest_document(request)
         text, data = body.get("text"), body.get("wav_base64")
+        add = body.get("add", False)
+        if not isinstance(add, bool):
+            raise ApiError(400, "anchor_invalid", "`add` is true or false")
         if not isinstance(text, str) or not text.strip() or not isinstance(data, str):
             raise ApiError(
                 400, "anchor_invalid",
@@ -175,7 +180,7 @@ def register(routers: Routers, ctx: AppContext) -> None:
             wav = Path(scratch) / "anchor.wav"
             wav.write_bytes(audio)
             try:
-                manifest = await asyncio.to_thread(set_anchor, voice_id, wav, text)
+                manifest = await asyncio.to_thread(set_anchor, voice_id, wav, text, add)
             except VoiceError as exc:
                 raise ApiError(400, "anchor_invalid", str(exc)) from exc
         return written(manifest.id, manifest.path)

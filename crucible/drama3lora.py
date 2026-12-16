@@ -322,7 +322,11 @@ def install(
     written = write_home_voice(voice_id, {"voice": voice})
     say(f"installed {voice_id} as an adapter over {base_path}"
         f"{' (test: loadable by name, never offered)' if test else ''}")
-    if written.anchor is not None:
+    if len(written.anchors) > 1:
+        # CRU-88: a voice with several anchors keeps every one still intact on disk.
+        say(f"kept its {len(written.anchors)} anchors ("
+            + ", ".join(f"{a.seconds:.1f} s" for a in written.anchors) + ")")
+    elif written.anchor is not None:
         say(f"kept its anchor ({written.anchor.seconds:.1f} s, sha256 "
             f"{written.anchor.sha256[:12]})")
     return Installed(voice_id=voice_id, directory=placed, copied=copied, base_path=base_path,

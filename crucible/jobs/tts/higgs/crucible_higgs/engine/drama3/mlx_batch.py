@@ -50,7 +50,10 @@ DRAWS_PER_STEP = 11
 
 #: CRU-65: encoded takes and anchor-prefix snapshots kept. A snapshot is the KV of the
 #: system block plus one ~30 s take (roughly 100 MB); one per chapter in flight is enough.
-CODES_CACHE_SIZE = 64
+#: CRU-88: 256 codes (each a few tens of KB): anchor+recent feeds every lane its anchors
+#: plus up to 16 recent takes, and a take's generated codes evicted early would be
+#: re-encoded from its audio instead, a different prompt.
+CODES_CACHE_SIZE = 256
 PREFIX_CACHE_SIZE = 16
 
 #: CRU-67: sample every row of a step with one vmapped draw instead of one categorical per

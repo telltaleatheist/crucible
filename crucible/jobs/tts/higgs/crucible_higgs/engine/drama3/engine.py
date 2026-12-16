@@ -36,6 +36,7 @@ from . import served
 from .history import (
     ANCHOR,
     ANCHOR_PREVIOUS,
+    ANCHOR_RECENT,
     LANE_SCOPES,
     plan_book_lanes,
     plan_gap_lanes,
@@ -478,16 +479,22 @@ class Drama3Engine(HiggsV3Engine):
         history = getattr(self, '_history', None)
         chapter = history.chapter_of(index) if history is not None else None
         lane = history.lane_of(index) if history is not None else None
-        takes = history.takes_for(chapter, lane) if history is not None else []
-        used = (history.frames_for(chapter, served.FRAMES_PER_SECOND, lane) if takes
-                else (0, 0))
+        fixed = False
+        if history is not None and history.mode == ANCHOR_RECENT:
+            takes, used, fixed = self._fit_recent(history, chapter, lane, clean, index)
+        else:
+            takes = history.takes_for(chapter, lane) if history is not None else []
+            used = (history.frames_for(chapter, served.FRAMES_PER_SECOND, lane) if takes
+                    else (0, 0))
         # CRU-63: the context is sized to the chunk, never a refusal. The configured
         # context is a floor: MLX has no fixed context, and an audio.cpp server that was
         # started smaller is restarted larger (served.ensure_context) before this request.
-        # Memory is the only limit (the Mac's free-memory guard).
+        # Memory is the only limit (the Mac's free-memory guard). CRU-88: anchor+recent on a
+        # fixed-context backend (sglang, Owen: locked at [tts.drama3] context_length) trims
+        # its recent takes to fit instead, and never restarts the server larger.
         needed = self.config.context_needed(clean, used)
         grow = getattr(self.server, 'ensure_context', None)
-        if callable(grow):
+        if callable(grow) and not fixed:
             self.config.context_tokens = max(int(self.config.context_tokens), int(grow(needed)))
         cap = self.config.cap_frames(clean, used)
         request = SpeechRequest(
@@ -495,8 +502,11 @@ class Drama3Engine(HiggsV3Engine):
             seed=self._request_seed(seed, index, take),
             sampling=self._sampling_for(sampling))
         hook = getattr(self, '_codes_hooks', {}).get(int(index))
+        # history_anchor: MLX reuses the prefix through the first turn, which in these modes
+        # is the same for every chunk of a run (anchor+recent's: the first real anchor).
         history_kwargs = ({'previous_takes': takes,
-                           'history_anchor': history.mode in ('anchor+previous', ANCHOR)}
+                           'history_anchor': history.mode in ('anchor+previous', ANCHOR,
+                                                              ANCHOR_RECENT)}
                           if takes else {})
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
                                          **history_kwargs,
@@ -506,6 +516,56 @@ class Drama3Engine(HiggsV3Engine):
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
+
+    def _fit_recent(self, history, chapter, lane, clean, index):
+        """CRU-88: anchor+recent's takes for one chunk: every anchor, then the run's recent
+        takes, newest kept. Where the backend's context is fixed (`FIXED_CONTEXT`: sglang),
+        the OLDEST recent takes are dropped until the anchors, the recent takes, the chunk's
+        text and the frames it may generate fit (`context_needed`, the same count every
+        chunk is sized by); the anchors are never dropped. Elsewhere (MLX; audio.cpp grows)
+        every kept take goes. Returns (takes, (frames, chars), fixed)."""
+        fps = served.FRAMES_PER_SECOND
+        kept = history.recent_kept(chapter, lane)
+        fixed = bool(getattr(self.server, 'FIXED_CONTEXT', False))
+        count = kept
+        limit = int(self.config.context_tokens)
+        if fixed:
+            while count > 0 and self.config.context_needed(
+                    clean, history.frames_for(chapter, fps, lane, recent=count)) > limit:
+                count -= 1
+        used = history.frames_for(chapter, fps, lane, recent=count)
+        if fixed and count == 0:
+            need = self.config.context_needed(clean, used)
+            if need > limit:
+                # The anchors alone leave the chunk short of its full frame allowance:
+                # cap_frames still renders it inside what is left, or refuses it by name.
+                try:
+                    self.config.cap_frames(clean, used)
+                except ValueError:
+                    raise ValueError(
+                        f'Drama 3 anchor+recent: chunk {index} cannot fit. Its '
+                        f'{history.anchor_count()} anchor(s) take {used[0]} frames and '
+                        f'{used[1]} characters, the chunk is {len(clean)} characters and may '
+                        f'generate {self.config.want_frames(clean)} frames, and the voice '
+                        f'reference {reference_frames(self.voice)}: {need} rows in all, over '
+                        f'the fixed {limit}-row context ([tts.drama3] context_length). Feed '
+                        'fewer anchors (the `anchors` option), store shorter anchor clips, '
+                        'or shorten the chunks.') from None
+                log(f'[DRAMA3] anchor+recent: chunk {index}: the anchors alone leave less '
+                    f'than its full frame allowance ({need} > {limit} rows); its frame cap is '
+                    'cut to fit', flush=True)
+        history.note_use(index, kept, count)
+        asked = 'max' if history.recent is None else history.recent
+        log(f'[DRAMA3] anchor+recent: chunk {index}: {history.anchor_count()} anchor(s) + '
+            f'{count} of {kept} recent take(s) (history_chunks {asked})'
+            + (f', {kept - count} dropped to fit {limit} rows' if count < kept else ''),
+            flush=True)
+        return history.takes_for(chapter, lane, recent=count), used, fixed
+
+    def history_report(self):
+        """CRU-88: the batch's anchor+recent summary for `batch_done` (None otherwise)."""
+        history = getattr(self, '_history', None)
+        return history.report() if history is not None else None
 
     def _longest_interior_pause(self, audio) -> float:
         """Seconds of the longest silent run with speech on both sides (the lead and tail
@@ -569,10 +629,13 @@ class Drama3Engine(HiggsV3Engine):
         return getattr(self.server, 'SUPPORTS_HISTORY', False)
 
     def set_history(self, mode, chapters=None, seeds=None, directory=None,
-                    min_lane=None, paragraph_starts=None, lane_scope=None) -> None:
-        """The next `render_many`'s history: `mode` none | previous | anchor+previous,
-        `chapters` {chunk index: chapter}, `seeds` [{chapter, text, path, role}] for a
-        resumed chapter. None clears it (the worker does, after every batch)."""
+                    min_lane=None, paragraph_starts=None, lane_scope=None,
+                    recent=None) -> None:
+        """The next `render_many`'s history: `mode` none | previous | anchor+previous |
+        anchor | anchor+recent, `chapters` {chunk index: chapter}, `seeds` [{chapter, text,
+        path, role}] for a resumed chapter (and the real anchors). `recent` (CRU-88): how
+        many recent takes anchor+recent feeds, an int or 'max'/None. None clears it (the
+        worker does, after every batch)."""
         if mode is None:
             self._history = None
             return
@@ -596,7 +659,7 @@ class Drama3Engine(HiggsV3Engine):
             seeds = [{**seed, 'chapter': None} for seed in seeds or ()]
         elif any(seed.get('before') is not None for seed in seeds or ()):
             raise ValueError('a resume by gaps (`before` seeds) needs lane_scope book.')
-        history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters)
+        history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters, recent=recent)
         history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
         history.paragraph_starts = set(paragraph_starts or ())
         history.lane_scope = scope
@@ -610,6 +673,9 @@ class Drama3Engine(HiggsV3Engine):
         if history.mode == ANCHOR and not history.has_anchor(None):
             raise ValueError('history anchor needs an anchor seed (a real recording and its '
                              'text); none was sent.')
+        if history.mode == ANCHOR_RECENT and not history.has_anchor(None):
+            raise ValueError('history anchor+recent needs anchor seeds (the voice\'s real '
+                             'recordings and their text); none was sent.')
         self._history = history if history.active else None
         if self._history is not None:
             # The book's own chapters (book scope keys history on one run, so counting
@@ -709,7 +775,11 @@ class Drama3Engine(HiggsV3Engine):
         gaps = book and bool(history.before or history.has_anchor(None)
                              or len(_index_runs(rows)) > 1
                              or (rows and min(int(i) for i, _ in rows) != 0))
-        if history.mode == ANCHOR_PREVIOUS and gaps:
+        # CRU-88: anchor+recent by book always plans as a seeded resume (its anchors are
+        # seeds, so no anchor chunk renders): one lane per run of indices, split to the
+        # width. By chapter it renders each chapter in order, as anchor+previous does with
+        # width 1, chapters side by side; its first chunk gets the anchors alone.
+        if history.mode in (ANCHOR_PREVIOUS, ANCHOR_RECENT) and gaps:
             yield from self._gap_lanes(rows, texts, history, run_outputs, workers, parent,
                                        in_flight, sampling_by_index, take_by_index, tracker)
             return
@@ -867,6 +937,9 @@ class Drama3Engine(HiggsV3Engine):
         self.last_lane_layout = layout
         plan = layout[0]
         primed = [n for n, lane in enumerate(plan['lanes'], 1) if history.prime(None, n, lane[0])]
+        # CRU-88: anchor+recent's resumed takes with no `before` go to the job's first lane.
+        if plan['lanes'] and 1 not in primed and history.adopt(None, 1):
+            primed.insert(0, 1)
         plan['primed_lanes'] = len(primed)
         log(f"[DRAMA3] lanes: book (gaps, {len(plan['lanes'])} lane(s), {len(primed)} from a "
             f"seed, anchor {'seeded' if plan['anchor'] is None else plan['anchor']})"

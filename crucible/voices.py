@@ -65,7 +65,7 @@ TEST_KEY = "test"
 # accepted take back as text and audio; anchor+previous adds the chapter's first. Only
 # Drama 3 renders with history.
 HISTORY_KEY = "history"
-HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
+HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor", "anchor+recent")
 HISTORY_ENGINES = frozenset({DRAMA3})
 
 # `[voice] pace_guard` (CRU-62, Owen 2026-12-08: "these are totally different engines").
@@ -84,9 +84,12 @@ PACE_GUARD_MODES = ("retake", "log")
 PAUSE_CAP_KEY = "pause_cap_s"
 #: CRU-75: `[voice.anchor]`, a real recording kept in the voice's own folder
 #: (`<voices dir>/<id>/anchor.wav`) that `history = "anchor"` feeds every chunk.
+#: CRU-88 (Owen 2026-12-16): several, as `[[voice.anchor]]` (an array of tables), in order
+#: of preference; one `[voice.anchor]` table is still one anchor. Any number: finetuning
+#: picks five per voice, and a render's `anchors` option says how many it feeds.
 ANCHOR_KEY = "anchor"
 ANCHOR_FILE = "anchor.wav"
-#: Drama 3's reference ceiling (drama3/engine.py MAX_REFERENCE_SECONDS).
+#: Drama 3's reference ceiling (drama3/engine.py MAX_REFERENCE_SECONDS), per clip (CRU-88).
 ANCHOR_MAX_SECONDS = 30.0
 _ANCHOR_REQUIRED: dict[str, type] = {"file": str, "transcript": str, "seconds": object,
                                       "sha256": str}
@@ -428,8 +431,9 @@ class VoiceManifest:
     pace_guard: str | None = None
     #: `[voice] pause_cap_s` (CRU-63); None is no interior-pause cap (Drama 3).
     pause_cap_s: float | None = None
-    #: `[voice.anchor]` (CRU-75); None: no stored anchor clip.
-    anchor: StoredAnchor | None = None
+    #: `[voice.anchor]` (CRU-75) / `[[voice.anchor]]` (CRU-88): the stored anchor clips in
+    #: order of preference; empty: none.
+    anchors: tuple[StoredAnchor, ...] = ()
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -441,11 +445,16 @@ class VoiceManifest:
     def pull_command(self) -> str:
         return f"{VOICES_PULL_COMMAND} {self.id}"
 
-    def anchor_path(self) -> Path | None:
-        """Where the stored anchor wav lives: the voice's own folder beside its manifest."""
-        if self.anchor is None:
+    @property
+    def anchor(self) -> StoredAnchor | None:
+        """The first (most preferred) stored anchor, or None (CRU-75 callers)."""
+        return self.anchors[0] if self.anchors else None
+
+    def anchor_path(self, at: int = 0) -> Path | None:
+        """Where a stored anchor wav lives: the voice's own folder beside its manifest."""
+        if not 0 <= at < len(self.anchors):
             return None
-        return self.path.parent / self.id / self.anchor.file
+        return self.path.parent / self.id / self.anchors[at].file
 
     def aliases(self) -> "tuple[VoiceManifest, ...]":
         return self.weights_aliases
@@ -503,6 +512,7 @@ class VoiceManifest:
             "pace_guard": self.pace_guard,
             "pause_cap_s": self.pause_cap_s,
             "anchor": None if self.anchor is None else self.anchor.to_dict(),
+            "anchors": [anchor.to_dict() for anchor in self.anchors],
         }
 
 
@@ -1090,7 +1100,7 @@ def parse_document(
         pace_guard=voice.get(PACE_GUARD_KEY),
         pause_cap_s=(None if voice.get(PAUSE_CAP_KEY) is None
                      else float(voice[PAUSE_CAP_KEY])),
-        anchor=_check_anchor(path, voice),
+        anchors=_check_anchors(path, voice),
     )
 
 
@@ -1129,11 +1139,29 @@ def _check_weights_of(path: Path, voice: dict[str, Any]) -> str | None:
     return weights_of
 
 
-def _check_anchor(path: Path, voice: dict[str, Any]) -> StoredAnchor | None:
+def _check_anchors(path: Path, voice: dict[str, Any]) -> tuple[StoredAnchor, ...]:
+    """`[voice.anchor]` (one table) or `[[voice.anchor]]` (CRU-88: any number, in order of
+    preference), each checked alone; the 30 s ceiling is per clip, never a total."""
     declared = voice.get(ANCHOR_KEY)
     if declared is None:
-        return None
-    at = f"{path.name} [voice.anchor]"
+        return ()
+    if isinstance(declared, dict):
+        return (_check_anchor(f"{path.name} [voice.anchor]", declared),)
+    if not isinstance(declared, list) or not declared:
+        raise VoiceError(
+            f"{path.name} [voice.anchor]: must be a table of {sorted(_ANCHOR_REQUIRED)}, or "
+            "[[voice.anchor]] tables, one per clip")
+    anchors = tuple(_check_anchor(f"{path.name} [[voice.anchor]] #{n}", entry)
+                    for n, entry in enumerate(declared, 1))
+    files = [anchor.file for anchor in anchors]
+    doubled = sorted({name for name in files if files.count(name) > 1})
+    if doubled:
+        raise VoiceError(f"{path.name} [[voice.anchor]]: {doubled} named by more than one "
+                         "anchor; each clip is its own file")
+    return anchors
+
+
+def _check_anchor(at: str, declared: Any) -> StoredAnchor:
     if not isinstance(declared, dict):
         raise VoiceError(f"{at}: must be a table of {sorted(_ANCHOR_REQUIRED)}")
     check_table(at, declared, _ANCHOR_REQUIRED, {}, error=VoiceError)
@@ -1163,7 +1191,7 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
         {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str, PAUSE_CAP_KEY: object},
         error=VoiceError
     )
-    _check_anchor(path, voice)
+    _check_anchors(path, voice)
     cap = voice.get(PAUSE_CAP_KEY)
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
@@ -1477,8 +1505,11 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
         voice[PACE_GUARD_KEY] = manifest.pace_guard
     if manifest.pause_cap_s is not None:
         voice[PAUSE_CAP_KEY] = manifest.pause_cap_s
-    if manifest.anchor is not None:
+    if len(manifest.anchors) == 1:
         voice[ANCHOR_KEY] = manifest.anchor.to_dict()
+    elif manifest.anchors:
+        # CRU-88: several anchors are written as [[voice.anchor]], in order.
+        voice[ANCHOR_KEY] = [anchor.to_dict() for anchor in manifest.anchors]
 
     pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:
@@ -1627,24 +1658,34 @@ def home_voice_path(voice_id: str) -> Path:
     return home_voices_dir() / f"{voice_id}.toml"
 
 
-def _carried_anchor(voice_id: str, path: Path) -> dict[str, Any] | None:
+def _carried_anchor(voice_id: str, path: Path) -> dict[str, Any] | list[dict[str, Any]] | None:
     """The `[voice.anchor]` an earlier manifest of this id recorded, when its wav is still in
-    the voice's folder with the recorded sha256 (CRU-77): a reinstall keeps the anchor."""
+    the voice's folder with the recorded sha256 (CRU-77): a reinstall keeps the anchor.
+    CRU-88: of `[[voice.anchor]]`, every clip still there and intact, in order."""
     import hashlib
 
     try:
         earlier = tomllib.loads(path.read_text(encoding="utf-8")).get("voice") or {}
     except (OSError, ValueError):
         return None
-    anchor = earlier.get(ANCHOR_KEY)
-    if not isinstance(anchor, dict):
+    declared = earlier.get(ANCHOR_KEY)
+    entries = [declared] if isinstance(declared, dict) else declared
+    if not isinstance(entries, list):
         return None
-    wav = path.parent / voice_id / str(anchor.get("file") or ANCHOR_FILE)
-    try:
-        digest = hashlib.sha256(wav.read_bytes()).hexdigest()
-    except OSError:
+    kept = []
+    for anchor in entries:
+        if not isinstance(anchor, dict):
+            continue
+        wav = path.parent / voice_id / str(anchor.get("file") or ANCHOR_FILE)
+        try:
+            digest = hashlib.sha256(wav.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if digest == anchor.get("sha256"):
+            kept.append(dict(anchor))
+    if not kept:
         return None
-    return dict(anchor) if digest == anchor.get("sha256") else None
+    return kept[0] if isinstance(declared, dict) or len(kept) == 1 else kept
 
 
 def write_home_voice(voice_id: str, document: dict[str, Any]) -> VoiceManifest:

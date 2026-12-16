@@ -99,7 +99,9 @@ class HistorySeed(BaseModel):
     role: Literal["previous", "anchor"] = Field(
         default="previous",
         description="`previous`: the chapter's last accepted take. `anchor`: its first "
-        "(anchor+previous only).",
+        "(anchor+previous), or a real recording (history `anchor` and `anchor+recent`, "
+        "CRU-88: send several, most preferred first; they replace the voice's stored "
+        "anchors).",
     )
     before: int | None = Field(
         default=None,
@@ -155,16 +157,33 @@ class TtsParams(BaseModel):
         "engine renders at the width it was started at; on cuda-linux a width above "
         "the voice's serving width is refused `width_over_serving`.",
     )
-    history: Literal["none", "previous", "anchor+previous", "anchor"] | None = Field(
+    history: Literal["none", "previous", "anchor+previous", "anchor",
+                     "anchor+recent"] | None = Field(
         default=None,
         description="Render history (Drama 3): `previous` generates each chunk with its "
         "chapter's previous accepted take, text and audio; `anchor+previous` adds the "
-        "chapter's first; `anchor` generates every chunk with a REAL recording of the "
-        "narrator as its only earlier take (a `previous` seed with role `anchor`, else the "
-        "voice's stored anchor clip; neither is refused `anchor_missing`), no previous take, "
-        "no lanes; `none` renders each chunk alone. Null uses `[tts.drama3] "
+        "chapter's first; `anchor` generates every chunk with REAL recordings of the "
+        "narrator as its only earlier takes (`previous` seeds with role `anchor`, else the "
+        "voice's stored anchor clips; neither is refused `anchor_missing`), no previous take, "
+        "no lanes; `anchor+recent` feeds every chunk those real recordings and then the most "
+        "recent `history_chunks` accepted takes of its run (lanes as anchor+previous, no "
+        "anchor chunk); `none` renders each chunk alone. Null uses `[tts.drama3] "
         "history` (default none). A voice of another engine refuses anything but none "
         "(`history_unsupported`).",
+    )
+    history_chunks: int | Literal["max"] | None = Field(
+        default=None,
+        description="Drama 3 with `anchor+recent` (CRU-88): how many of the run's most "
+        "recent accepted takes each chunk is fed after the anchors, 0 or more, or `max` (as "
+        "many as fit, from the last 16). Where the context is fixed (sglang) the oldest are "
+        "dropped until the chunk fits. Null uses `[tts.drama3] history_chunks`, else max.",
+    )
+    anchors: int | Literal["all"] | None = Field(
+        default=None,
+        description="Drama 3 with `anchor` or `anchor+recent` (CRU-88): how many of the "
+        "voice's anchors to feed, in manifest order (first = most preferred), 1 or more, or "
+        "`all`. More than the voice has uses what it has (`done.history_use` says so). Null "
+        "uses `[tts.drama3] anchors`, else 3.",
     )
     engine: Literal["mlx", "audiocpp"] | None = Field(
         default=None,
@@ -252,6 +271,18 @@ class TtsParams(BaseModel):
         if value.strip() == "":
             raise ValueError("language must not be blank")
         return value
+
+    @field_validator("history_chunks")
+    @classmethod
+    def history_chunks_in_range(cls, value: Any) -> Any:
+        from ...drama3options import check_history_chunks
+        return None if value is None else check_history_chunks(value)
+
+    @field_validator("anchors")
+    @classmethod
+    def anchors_in_range(cls, value: Any) -> Any:
+        from ...drama3options import check_anchors
+        return None if value is None else check_anchors(value)
 
     @model_validator(mode="after")
     def indices_are_unique(self) -> "TtsParams":
@@ -401,7 +432,7 @@ def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
                                 "lane_scope",
                                 "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s",
-                                "mlx_weights")
+                                "mlx_weights", "history_chunks", "anchors")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -431,6 +462,7 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             lane_scope=params.lane_scope,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
             stall_guard_s=params.stall_guard_s, mlx_weights=params.mlx_weights,
+            history_chunks=params.history_chunks, anchors=params.anchors,
             backend_kind=backend_kind,
             sampling=None if params.sampling is None
             else params.sampling.model_dump(exclude_none=True),
@@ -506,42 +538,119 @@ def _require_history(
             {"history": history},
         )
     _require_gap_seeds(params)
-    if history == "anchor":
-        _require_anchor(manifest, params)
+    if history in ("anchor", "anchor+recent"):
+        _require_anchor(manifest, params, recent=history == "anchor+recent",
+                        count=_anchor_count(options, len(manifest.anchors)))
     return history
 
 
-def _require_anchor(manifest: VoiceManifest, params: TtsParams) -> None:
-    """CRU-75: history `anchor` needs a REAL recording: the job's anchor seed, else the voice's
-    stored anchor clip, else the job is refused `anchor_missing`. No previous take is allowed."""
+def _anchor_count(options: Any, have: int) -> int:
+    """CRU-88: how many anchors this job feeds, `anchors` (job > setting > 3) at most `have`."""
+    from ...drama3options import DEFAULT_ANCHORS, anchors_used
+    return anchors_used(DEFAULT_ANCHORS if options is None else options.anchors, have)
+
+
+def _require_anchor(manifest: VoiceManifest, params: TtsParams, recent: bool = False,
+                    count: int | None = None) -> None:
+    """CRU-75: history `anchor` needs a REAL recording: the job's anchor seeds, else the
+    voice's stored anchor clips, else the job is refused `anchor_missing`. No previous take is
+    allowed. CRU-88: `anchor+recent` (`recent`) needs the same, and takes previous seeds too
+    (a resume), as anchor+previous does. `count` stored anchors are checked (None: all)."""
+    mode = "anchor+recent" if recent else "anchor"
     for at, seed in enumerate(params.previous or ()):
-        if seed.role != "anchor" or seed.before is not None:
+        if not recent and (seed.role != "anchor" or seed.before is not None):
             raise ApiError(
                 400, "history_malformed",
                 f"previous[{at}] is a {seed.role!r} seed; history `anchor` renders every chunk "
-                "with one real recording and no earlier take, so `previous` may carry only "
+                "with real recordings and no earlier take, so `previous` may carry only "
                 "role `anchor` (and no `before`)",
                 {"seed": at})
     if any(seed.role == "anchor" for seed in params.previous or ()):
         return
-    if manifest.anchor is None:
+    if not manifest.anchors:
         raise ApiError(
             400, "anchor_missing",
-            f"history `anchor` on {manifest.id!r}: the job carries no `previous` seed with "
+            f"history `{mode}` on {manifest.id!r}: the job carries no `previous` seed with "
             "role `anchor` and the voice has no stored anchor clip. Send the recording as a "
             "seed ({role: 'anchor', text, input}), or store one on the voice: `crucible "
             f"voices set-anchor {manifest.id} <clip.wav> --text \"<exact transcript>\"`",
             {"voice": manifest.id})
     try:
-        voiceanchor.verify(manifest)
+        voiceanchor.verify_all(manifest, count)
     except VoiceError as exc:
         raise ApiError(400, "anchor_missing", str(exc), {"voice": manifest.id}) from exc
 
 
-def _stored_anchor_seed(ffmpeg: str, manifest: VoiceManifest, scratch: Path) -> dict[str, Any]:
-    """The voice's stored anchor as a history seed (44.1 kHz mono wav), as a job's own seed is."""
-    source = voiceanchor.verify(manifest)
-    target = scratch / "history" / "stored-anchor.wav"
+def _stored_anchor_seeds(ffmpeg: str, manifest: VoiceManifest, scratch: Path,
+                         count: int) -> list[dict[str, Any]]:
+    """CRU-88: the voice's first `count` stored anchors as history seeds, in order."""
+    return [_stored_anchor_seed(ffmpeg, manifest, scratch, at) for at in range(count)]
+
+
+def _anchor_seeds(ffmpeg: str, manifest: VoiceManifest, scratch: Path,
+                  seeds: list[dict[str, Any]], options: Any
+                  ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """CRU-88 (Owen 2026-12-16): the anchors `anchor` / `anchor+recent` feed every chunk, in
+    order, ahead of the job's other seeds: the job's own role-`anchor` seeds when it sends
+    any, else the voice's stored clips; the first `anchors` of them (job > setting > 3), or
+    all it has when it has fewer. Returns the seeds and what was used, for `done`."""
+    from ...drama3options import DEFAULT_ANCHORS, anchors_used
+
+    asked = DEFAULT_ANCHORS if options is None else options.anchors
+    own = [seed for seed in seeds if seed.get("role") == "anchor"]
+    rest = [seed for seed in seeds if seed.get("role") != "anchor"]
+    available = len(own) if own else len(manifest.anchors)
+    used = anchors_used(asked, available)
+    chosen = own[:used] if own else _stored_anchor_seeds(ffmpeg, manifest, scratch, used)
+    wanted = available if asked == "all" else int(asked)
+    use = {"asked": asked, "asked_count": wanted, "available": available, "used": used,
+           "from": "job" if own else "voice",
+           "source": "the job's own seeds" if own else f"{manifest.id!r}'s stored clips"}
+    if used < wanted:
+        use["note"] = (f"asked for {wanted} anchor(s) and {use['source']} hold {available}; "
+                       f"used {used}")
+    return [*chosen, *rest], use
+
+
+def _history_notes(history: str, seeds: list[dict[str, Any]], options: Any,
+                   anchor_use: dict[str, Any] | None) -> list[str]:
+    """The job's notes on how its history renders (split out of `_render` for CRU-88)."""
+    notes = []
+    gaps = sum(1 for seed in seeds if seed.get("before") is not None)
+    if anchor_use is not None and anchor_use["used"] < anchor_use["asked_count"]:
+        notes.append(f"anchors {anchor_use['asked']}: {anchor_use['source']} hold only "
+                     f"{anchor_use['available']}, so {anchor_use['used']} are used")
+    if history == "anchor":
+        notes.append(f"history anchor: every chunk is generated with {anchor_use['used']} "
+                     "anchor recording(s) as its only earlier takes (no previous take, no "
+                     f"lanes); the anchors are {anchor_use['source']}")
+    elif history == "anchor+recent":
+        notes.append(f"history anchor+recent: every chunk is generated with "
+                     f"{anchor_use['used']} anchor recording(s) ({anchor_use['source']}), then "
+                     f"up to {options.history_chunks} of its run's most recent accepted takes, "
+                     "the oldest dropped first where the context is fixed"
+                     + (f"; resuming {gaps} gap(s) from their seeds" if gaps else ""))
+    elif history != "none":
+        scope = None if options is None else options.lane_scope
+        notes.append(
+            (f"history {history}, lanes by book: each lane renders in order, every chunk "
+             + ("with the book's anchor and its lane's last accepted take"
+                if history == "anchor+previous" else "with its lane's last accepted take")
+             + " (lanes carry across chapters)" if scope == "book" else
+             f"history {history}, lanes by chapter: each chapter renders in order, every "
+             "chunk with its chapter's accepted takes")
+            + (f"; resuming {gaps} gap(s) from their seeds" if gaps else
+               f"; resuming from {len(seeds)} take(s)" if seeds else "")
+        )
+    return notes
+
+
+def _stored_anchor_seed(ffmpeg: str, manifest: VoiceManifest, scratch: Path,
+                        at: int = 0) -> dict[str, Any]:
+    """A stored anchor as a history seed (44.1 kHz mono wav), as a job's own seed is."""
+    source = voiceanchor.verify(manifest, at)
+    target = scratch / "history" / ("stored-anchor.wav" if at == 0
+                                    else f"stored-anchor-{at + 1}.wav")
     target.parent.mkdir(parents=True, exist_ok=True)
     done = subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(source),
@@ -553,7 +662,7 @@ def _stored_anchor_seed(ffmpeg: str, manifest: VoiceManifest, scratch: Path) -> 
             "anchor_missing",
             f"the stored anchor of {manifest.id!r} does not decode: "
             + done.stderr.decode("utf-8", "replace").strip())
-    return {"chapter": None, "text": manifest.anchor.transcript, "path": str(target),
+    return {"chapter": None, "text": manifest.anchors[at].transcript, "path": str(target),
             "role": "anchor"}
 
 
@@ -568,7 +677,7 @@ def _require_gap_seeds(params: TtsParams) -> None:
         if seed.role == "anchor":
             raise ApiError(
                 400, "history_malformed",
-                f"previous[{at}] is the anchor and names `before` {seed.before}; the anchor "
+                f"previous[{at}] is an anchor and names `before` {seed.before}; an anchor "
                 "is book-wide, so it carries no `before`",
                 {"seed": at, "before": seed.before})
         if seed.before not in indices:
@@ -651,6 +760,7 @@ def _batch_request(
     history_dir: Path | None = None,
     min_lane_chunks: int | None = None,
     lane_scope: str | None = None,
+    history_chunks: int | str | None = None,
 ) -> dict[str, Any]:
     on = history != "none"
     return {
@@ -664,6 +774,9 @@ def _batch_request(
         **({} if not on or min_lane_chunks is None
            else {"minLaneChunks": int(min_lane_chunks)}),
         **({} if not on or lane_scope is None else {"laneScope": lane_scope}),
+        # CRU-88: anchor+recent's recent takes per chunk (an int, or "max").
+        **({} if history != "anchor+recent" or history_chunks is None
+           else {"historyChunks": history_chunks}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
@@ -1131,34 +1244,21 @@ class TtsJobType:
             _history_seeds(ffmpeg, params, ctx.inputs(), ctx.scratch)
             if history != "none" and params.previous else []
         )
-        if history == "anchor" and not seeds:
-            seeds = [_stored_anchor_seed(ffmpeg, manifest, ctx.scratch)]
+        anchor_use = None
+        if history in ("anchor", "anchor+recent"):
+            seeds, anchor_use = _anchor_seeds(ffmpeg, manifest, ctx.scratch, seeds, options)
         by_index = {chunk.index: chunk for chunk in params.chunks}
         lanes = None
+        history_use = None
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
         request = _batch_request(
             params, sampling, band, width, history, seeds, ctx.scratch / "history",
             None if options is None else options.min_lane_chunks,
             None if options is None else options.lane_scope,
+            None if options is None else options.history_chunks,
         )
-        if history == "anchor":
-            ctx.note("history anchor: every chunk is generated with the anchor recording as its "
-                     "only earlier take (no previous take, no lanes)"
-                     + (f"; the anchor is the job's own seed" if params.previous
-                        else f"; the anchor is {manifest.id!r}'s stored clip"))
-        elif history != "none":
-            scope = None if options is None else options.lane_scope
-            gaps = sum(1 for seed in seeds if seed.get("before") is not None)
-            ctx.note(
-                (f"history {history}, lanes by book: each lane renders in order, every chunk "
-                 + ("with the book's anchor and its lane's last accepted take"
-                    if history == "anchor+previous" else "with its lane's last accepted take")
-                 + " (lanes carry across chapters)" if scope == "book" else
-                 f"history {history}, lanes by chapter: each chapter renders in order, every "
-                 "chunk with its chapter's accepted takes")
-                + (f"; resuming {gaps} gap(s) from their seeds" if gaps else
-                   f"; resuming from {len(seeds)} take(s)" if seeds else "")
-            )
+        for line in _history_notes(history, seeds, options, anchor_use):
+            ctx.note(line)
 
         ctx.expect_chunks(tally.total)
         ctx.progress(
@@ -1174,6 +1274,8 @@ class TtsJobType:
         ):
             if message.get("type") == "batch_done" and message.get("lanes"):
                 lanes = message["lanes"]
+            if message.get("type") == "batch_done" and message.get("historyUse"):
+                history_use = message["historyUse"]
             index = tally.claim(message)
             if index is None:
                 continue
@@ -1208,6 +1310,11 @@ class TtsJobType:
             history=history,
             **({} if options is None else {"render_options": options.to_dict()}),
             **({} if lanes is None else {"lanes": lanes}),
+            # CRU-88: the anchors fed (of those asked and had) and the recent takes per chunk.
+            **({} if anchor_use is None and history_use is None else {"history_use": {
+                **({} if anchor_use is None else {"anchors": anchor_use}),
+                **({} if history_use is None else {"recent": history_use}),
+            }}),
         )
 
     def _one_row(

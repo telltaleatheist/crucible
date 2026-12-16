@@ -136,6 +136,12 @@ class EngineFootprint:
     # Drama 3 on MLX: the weights it runs, 4bit (unset) or 8bit.
     mlx_weights: str | None = None
     mlx_weights_note: str | None = None
+    # CRU-88: anchor+recent's recent takes per chunk (an int >= 0 or "max"; unset is max),
+    # and how many of the voice's anchors anchor / anchor+recent feed (int >= 1 or "all"; 3).
+    history_chunks: int | str | None = None
+    history_chunks_note: str | None = None
+    anchors: int | str | None = None
+    anchors_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -159,6 +165,8 @@ class EngineFootprint:
             "history_codes", "history_codes_note",
             "stall_guard_s", "stall_guard_s_note",
             "mlx_weights", "mlx_weights_note",
+            "history_chunks", "history_chunks_note",
+            "anchors", "anchors_note",
         ):
             value = getattr(self, key)
             if value is not None:

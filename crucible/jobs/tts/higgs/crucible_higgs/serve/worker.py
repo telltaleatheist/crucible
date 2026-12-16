@@ -807,7 +807,7 @@ def parse_width(value, engine):
 
 
 #: CRU-62: what `history` may say on a generate_batch (drama3/history.py MODES).
-HISTORY_MODES = ('none', 'previous', 'anchor+previous', 'anchor')
+HISTORY_MODES = ('none', 'previous', 'anchor+previous', 'anchor', 'anchor+recent')
 
 
 def parse_history(value, previous, streaming, engine):
@@ -2028,7 +2028,8 @@ class StreamServer:
 
     def generate_batch(self, items, language: str = 'en', retake=None,
                        band=None, width=None, history=None, previous=None,
-                       history_dir=None, min_lane_chunks=None, lane_scope=None):
+                       history_dir=None, min_lane_chunks=None, lane_scope=None,
+                       history_chunks=None):
         """Generate a batch of sentences (read-ahead). Emits one 'batch_item' per
         item (keyed by its caller-supplied index `i`) then a 'batch_done'. A failure
         is reported per item so one bad sentence never sinks the batch.
@@ -2122,9 +2123,13 @@ class StreamServer:
                 except (TypeError, ValueError):
                     pass
             try:
+                # CRU-88: anchor+recent's recent takes per chunk ride along only when sent,
+                # so an engine without the option is called as before.
                 self.orph.set_history(history, chapters=chapters, seeds=previous or (),
                                       directory=history_dir, min_lane=min_lane_chunks,
-                                      paragraph_starts=paragraphs, lane_scope=lane_scope)
+                                      paragraph_starts=paragraphs, lane_scope=lane_scope,
+                                      **({} if history_chunks is None
+                                         else {'recent': history_chunks}))
             except Exception as e:      # a bad resume seed refuses the whole batch
                 self._refuse_batch(items, f'history: {e}')
                 return
@@ -2289,8 +2294,13 @@ class StreamServer:
                 })
             # CRU-66: how a history batch was laid out in lanes, when the engine split one.
             layout = getattr(self.orph, 'last_lane_layout', None)
+            # CRU-88: anchor+recent's recent takes asked vs used per chunk, summarized.
+            report = getattr(self.orph, 'history_report', None)
+            use = report() if callable(report) else None
             send_response('batch_done', {'count': len(items),
-                                         **({'lanes': layout} if layout else {})})
+                                         **({'lanes': layout} if layout else {}),
+                                         **({'historyUse': use} if isinstance(use, dict)
+                                            and use else {})})
 
     def generate(self, text: str, language: str = 'en', stream: bool = False,
                  voice: str = None, sampling=None, take=None, **_ignored):
@@ -2559,6 +2569,7 @@ class StreamServer:
                     history_dir=request.get('historyDir'),
                     min_lane_chunks=request.get('minLaneChunks'),
                     lane_scope=request.get('laneScope'),
+                    history_chunks=request.get('historyChunks'),
                 )
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -

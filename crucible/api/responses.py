@@ -304,15 +304,21 @@ class VoiceInfo(_Open):
         description="The render histories a tts job may ask this voice for (`params.history`): "
         "`none` renders every chunk alone; `previous` generates each chunk with its chapter's "
         "previous accepted take (text and audio); `anchor+previous` adds the chapter's first; "
-        "`anchor` generates every chunk with a real recording as its only earlier take. "
-        "Drama 3 voices take all four; a job that states none renders with `[tts.drama3] "
-        "history`, default none.",
+        "`anchor` generates every chunk with the voice's real recordings as its only earlier "
+        "takes; `anchor+recent` with those recordings and then the most recent "
+        "`history_chunks` accepted takes of its run. Drama 3 voices take all five; a job that "
+        "states none renders with `[tts.drama3] history`, default none.",
     )
     anchor: dict[str, Any] | None = Field(
         default=None,
-        description="The voice's stored anchor clip (`crucible voices set-anchor`), the "
-        "recording `history: anchor` feeds every chunk: `seconds`, `sha256`, "
-        "`transcript_preview`. Null: none stored.",
+        description="The voice's first (most preferred) stored anchor clip (`crucible voices "
+        "set-anchor`): `seconds`, `sha256`, `transcript_preview`. Null: none stored.",
+    )
+    anchors: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Every stored anchor clip, most preferred first (CRU-88; `set-anchor "
+        "--add` appends one), each `{seconds, sha256, transcript_preview}`. `history: anchor` "
+        "and `anchor+recent` feed the first `anchors` of them (default 3).",
     )
     target_chars: int | None = Field(
         default=None,

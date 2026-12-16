@@ -674,6 +674,11 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     voices_set_anchor.add_argument("wav", help="the clip: a PCM wav of at most 30 seconds")
     voices_set_anchor.add_argument(
         "--text", required=True, help="the exact transcript of what is said in the clip")
+    voices_set_anchor.add_argument(
+        "--add", action="store_true",
+        help="keep this clip after the voice's other anchors (any number; the first is the "
+        "most preferred) instead of replacing them (CRU-88: `history: anchor+recent` feeds "
+        "the first `anchors` of them)")
     voices_set_anchor.set_defaults(func=cmd_voices_set_anchor)
 
     voices_zs = voice_commands.add_parser(
@@ -787,12 +792,14 @@ def cmd_voices_set_anchor(args: argparse.Namespace) -> int:
     from .. import voiceanchor
 
     try:
-        manifest = voiceanchor.set_anchor(args.voice, caller_path(args.wav), args.text)
+        manifest = voiceanchor.set_anchor(args.voice, caller_path(args.wav), args.text,
+                                          add=bool(getattr(args, "add", False)))
     except VoiceError as exc:
         return _fail(str(exc))
-    anchor = manifest.anchor
-    print(f"{manifest.id}: anchor {anchor.seconds:.1f} s, sha256 {anchor.sha256[:12]}, "
-          f"kept at {manifest.anchor_path()}")
+    at = len(manifest.anchors) - 1
+    anchor = manifest.anchors[at]
+    print(f"{manifest.id}: anchor {at + 1} of {len(manifest.anchors)}, {anchor.seconds:.1f} s, "
+          f"sha256 {anchor.sha256[:12]}, kept at {manifest.anchor_path(at)}")
     return EXIT_OK
 
 
@@ -829,7 +836,7 @@ def cmd_voices_clear_anchor(args: argparse.Namespace) -> int:
         cleared = voiceanchor.clear_anchor(args.voice)
     except VoiceError as exc:
         return _fail(str(exc))
-    print(f"{args.voice}: " + ("anchor removed" if cleared else "had no stored anchor"))
+    print(f"{args.voice}: " + ("anchors removed" if cleared else "had no stored anchor"))
     return EXIT_OK
 
 

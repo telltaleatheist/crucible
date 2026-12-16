@@ -187,6 +187,10 @@ class SglServedBackend:
 
     #: Earlier takes go in as history turns (the drama3-history env patch).
     SUPPORTS_HISTORY = True
+    #: CRU-88 (Owen 2026-12-16: the PC's context stays locked at [tts.drama3]
+    #: context_length; a request over it is an HTTP 400): anchor+recent fits its recent
+    #: takes to `context` instead of growing it (engine.py _fit_recent).
+    FIXED_CONTEXT = True
 
     def __init__(self, *, env_prefix: str, model_dir: str, port: int,
                  codec_dir: Optional[str] = None, width: int = DEFAULT_WIDTH,

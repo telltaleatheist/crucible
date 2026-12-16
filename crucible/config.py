@@ -980,6 +980,11 @@ _TTS_ENGINE_OPTIONAL: dict[str, type] = {
     "stall_guard_s_note": str,
     "mlx_weights": str,
     "mlx_weights_note": str,
+    # CRU-88: anchor+recent's recent takes (an int >= 0 or "max") and how many anchors.
+    "history_chunks": object,
+    "history_chunks_note": str,
+    "anchors": object,
+    "anchors_note": str,
 }
 
 
@@ -1112,6 +1117,7 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 "default), 8bit (about 42 GB; pull them with `crucible install tts "
                 "--narrator-engine drama3-mlx --mlx-weights 8bit`) or int4 (the 4-bit build "
                 "with the PC's exact int4 dense and tower layers over it)")
+        history_chunks, anchors = _drama3_anchor_levers(where, engine, block)
         stall_guard_s = _tts_engine_lever(where, block, "stall_guard_s")
         if stall_guard_s is not None and (
                 engine != DRAMA3 or isinstance(stall_guard_s, bool) or stall_guard_s < 0):
@@ -1178,6 +1184,10 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
                 mlx_weights_note=block.get("mlx_weights_note"),
                 stall_guard_s=stall_guard_s,
                 stall_guard_s_note=block.get("stall_guard_s_note"),
+                history_chunks=history_chunks,
+                history_chunks_note=block.get("history_chunks_note"),
+                anchors=anchors,
+                anchors_note=block.get("anchors_note"),
                 min_lane_chunks_note=block.get("min_lane_chunks_note"),
                 lane_scope=lane_scope,
                 lane_scope_note=block.get("lane_scope_note"),
@@ -1186,7 +1196,29 @@ def _tts_engine_records(table: dict[str, Any]) -> tuple[EngineFootprint, ...]:
     return tuple(found)
 
 
-DRAMA3_HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor")
+DRAMA3_HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor", "anchor+recent")
+
+
+def _drama3_anchor_levers(
+    where: str, engine: str, block: dict[str, Any]
+) -> tuple[int | str | None, int | str | None]:
+    """`[tts.drama3] history_chunks` and `anchors` (CRU-88, Owen 2026-12-16), each with its
+    note: how many recent takes anchor+recent feeds (an int >= 0 or "max") and how many of
+    the voice's anchors (an int >= 1 or "all")."""
+    from .drama3options import check_anchors, check_history_chunks
+
+    found: list[int | str | None] = []
+    for key, check in (("history_chunks", check_history_chunks), ("anchors", check_anchors)):
+        value = _tts_engine_lever(where, block, key)
+        if value is not None:
+            if engine != DRAMA3:
+                raise ConfigError(f"{where}: {key} is a Drama 3 render setting, not {engine}'s")
+            try:
+                value = check(value)
+            except ValueError as exc:
+                raise ConfigError(f"{where}: {exc}") from None
+        found.append(value)
+    return found[0], found[1]
 
 
 def _drama3_render_levers(
