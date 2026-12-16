@@ -118,9 +118,9 @@ def _block(**extra):
 
 def test_history_chunks_and_anchors_resolve_job_over_setting_over_default() -> None:
     plain = resolve(tts_engine_record(DRAMA3, _block()), {})
-    assert (plain.history_chunks, plain.anchors) == ("max", 3)
+    assert (plain.history_chunks, plain.anchors) == (3, 3)
     shown = plain.to_dict()
-    assert shown["history_chunks"] == {"value": "max", "source": "default"}
+    assert shown["history_chunks"] == {"value": 3, "source": "default"}
     assert shown["anchors"] == {"value": 3, "source": "default"}
     footprint = tts_engine_record(DRAMA3, _block(
         history_chunks=5, history_chunks_note="A/B 2026-12-16", anchors="all",
@@ -133,8 +133,9 @@ def test_history_chunks_and_anchors_resolve_job_over_setting_over_default() -> N
     assert job.to_dict()["anchors"]["source"] == "job"
     with pytest.raises(ValueError, match="history_chunks"):
         resolve(footprint, {}, history_chunks=-1)
+    assert resolve(footprint, {}, anchors=0).anchors == 0      # history only (Owen 12-16)
     with pytest.raises(ValueError, match="anchors"):
-        resolve(footprint, {}, anchors=0)
+        resolve(footprint, {}, anchors=-1)
     with pytest.raises(ConfigError, match="history_chunks"):
         tts_engine_record(DRAMA3, _block(history_chunks="lots", history_chunks_note="n"))
     with pytest.raises(ConfigError, match="note"):
@@ -145,7 +146,8 @@ def test_history_chunks_and_anchors_resolve_job_over_setting_over_default() -> N
 def test_the_job_params_take_the_new_mode_and_options() -> None:
     assert _params(history_chunks="max", anchors="all").anchors == "all"
     assert _params(history_chunks=4).history_chunks == 4
-    for bad in ({"history_chunks": -1}, {"anchors": 0}, {"history_chunks": "all"}):
+    assert _params(anchors=0).anchors == 0
+    for bad in ({"history_chunks": -1}, {"anchors": -1}, {"history_chunks": "all"}):
         with pytest.raises(ValueError):
             _params(**bad)
     request = _batch_request(_params(), None, None, None, "anchor+recent", [], Path("/h"),
@@ -304,10 +306,13 @@ def test_without_a_fixed_context_every_kept_take_goes(worker, tmp_path) -> None:
     assert built.history_report()["trimmed"] == 0
 
 
-def test_the_engine_refuses_anchor_recent_without_anchors(worker, tmp_path) -> None:
-    built, _ = _engine(worker, tmp_path)
-    with pytest.raises(ValueError, match="needs anchor seeds"):
-        built.set_history("anchor+recent", chapters={0: None}, directory=str(tmp_path / "h"))
+def test_anchor_recent_without_anchors_is_history_only(worker, tmp_path) -> None:
+    # Owen 2026-12-16: `anchors` 0 under anchor+recent feeds the recent takes alone.
+    built, asked = _engine(worker, tmp_path, width=1)
+    built.set_history("anchor+recent", chapters={n: None for n in range(4)},
+                      directory=str(tmp_path / "h"), recent=2)
+    list(built.render_many([(n, f"Chunk {n}.") for n in range(4)], tracker=None, width=1))
+    assert len(asked[3][1]) == 2
 
 
 def test_the_worker_takes_the_mode(worker) -> None:

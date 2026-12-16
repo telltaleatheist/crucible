@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 anchors and history default to 3 and 3, and 0 anchors is allowed (Owen, 2026-12-16).** `history_chunks` now defaults to 3 (was `max`). `anchors` may be 0: `anchor+recent` with 0 anchors feeds the recent chunks alone (`anchor` still needs 1). That fits BookForge's planned 0/1/2/3 switches for each.
+
 ## 3.11.89 — 2026-12-16
 
 - **Drama 3: several real anchors per voice, and `history: anchor+recent` (CRU-88).** An A/B (Owen, 2026-12-16) found 3 real anchors plus about 5 recent chunks clearly beat 1 anchor plus the previous chunk. A voice now keeps any number of anchor clips, most preferred first (`[[voice.anchor]]`, each clip at most 30 s; one `[voice.anchor]` table still works). `crucible voices set-anchor <voice> <wav> --text "..." --add` (or `"add": true` on `PUT /v1/voices/{id}/anchor`) appends one; without `--add` the voice keeps just the new clip. `anchor+recent` gives every chunk the voice's real anchors, then the most recent accepted takes of its lane, oldest first. A generated take never becomes an anchor. Two new options, each a job param or a `[tts.drama3]` setting: `anchors` (how many anchors to feed, a number or `all`, default 3; `anchor` uses it too) and `history_chunks` (how many recent takes, a number or `max`, default `max`, at most the last 16). On the PC the context stays at `context_length`, so the oldest recent takes are dropped until the chunk fits; the anchors always stay, and a chunk they leave no room for fails with the numbers. `done.render_options` shows both with their source, and `done.history_use` shows the anchors used (and whether the voice had fewer than asked) and the recent takes used per chunk (min, median, max, how many chunks were trimmed). Each chunk's count is in the log.

@@ -51,11 +51,13 @@ HISTORY_MODES = ("none", "previous", "anchor+previous", "anchor", "anchor+recent
 #: CRU-88 (Owen 2026-12-16, after an A/B: 3 anchors + ~5 recent chunks clearly beat 1 anchor
 #: + the previous chunk): under anchor+recent, how many of the run's most recent accepted
 #: takes each chunk is fed after the anchors: an int >= 0, or "max" (as many as fit the
-#: context, from a bounded list: drama3/history.py MAX_RECENT).
-DEFAULT_HISTORY_CHUNKS = "max"
+#: context, from a bounded list: drama3/history.py MAX_RECENT). Owen 2026-12-16: default 3
+#: (BookForge offers 0/1/2/3 switches for anchors and history chunks, both defaulting to 3).
+DEFAULT_HISTORY_CHUNKS = 3
 #: CRU-88 (Owen 2026-12-16: voices store five or more, a render won't always use them all):
 #: how many of the voice's anchors (manifest order, first = most preferred) anchor and
-#: anchor+recent feed: an int >= 1, or "all".
+#: anchor+recent feed: an int >= 0, or "all". 0 is anchor+recent with history only (history
+#: `anchor` needs at least 1).
 DEFAULT_ANCHORS = 3
 #: Drama 3's history when neither the job nor the machine says. Owen, 2026-12-11, after A/B
 #: renders: "i wont be using history or anchor. theyre slower and make it worse in my
@@ -291,11 +293,11 @@ def check_history_chunks(value: Any) -> int | str:
 
 
 def check_anchors(value: Any) -> int | str:
-    """CRU-88: `anchors` is an int >= 1 or "all"; a ValueError says so otherwise."""
+    """CRU-88: `anchors` is an int >= 0 or "all"; a ValueError says so otherwise."""
     if value == "all":
         return "all"
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"anchors {value!r} is how many of the voice's anchors to feed (1 or "
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"anchors {value!r} is how many of the voice's anchors to feed (0 or "
                          "more) or \"all\"")
     return int(value)
 

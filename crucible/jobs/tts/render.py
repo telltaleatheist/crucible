@@ -176,13 +176,13 @@ class TtsParams(BaseModel):
         description="Drama 3 with `anchor+recent` (CRU-88): how many of the run's most "
         "recent accepted takes each chunk is fed after the anchors, 0 or more, or `max` (as "
         "many as fit, from the last 16). Where the context is fixed (sglang) the oldest are "
-        "dropped until the chunk fits. Null uses `[tts.drama3] history_chunks`, else max.",
+        "dropped until the chunk fits. Null uses `[tts.drama3] history_chunks`, else 3.",
     )
     anchors: int | Literal["all"] | None = Field(
         default=None,
         description="Drama 3 with `anchor` or `anchor+recent` (CRU-88): how many of the "
-        "voice's anchors to feed, in manifest order (first = most preferred), 1 or more, or "
-        "`all`. More than the voice has uses what it has (`done.history_use` says so). Null "
+        "voice's anchors to feed, in manifest order (first = most preferred), 0 or more, or "
+        "`all`; 0 under `anchor+recent` is history only (`anchor` needs 1). More than the voice has uses what it has (`done.history_use` says so). Null "
         "uses `[tts.drama3] anchors`, else 3.",
     )
     engine: Literal["mlx", "audiocpp"] | None = Field(
@@ -538,7 +538,15 @@ def _require_history(
             {"history": history},
         )
     _require_gap_seeds(params)
-    if history in ("anchor", "anchor+recent"):
+    asked_anchors = 3 if options is None else options.anchors
+    if asked_anchors == 0 and history == "anchor":
+        raise ApiError(
+            400, "history_malformed",
+            "history `anchor` feeds only real anchors, and `anchors` is 0; ask for 1 or more, "
+            "or use `anchor+recent` for history alone",
+            {"history": history, "anchors": 0})
+    if history == "anchor" or (history == "anchor+recent" and asked_anchors != 0):
+        # CRU-88, Owen 2026-12-16: anchor+recent with `anchors` 0 is history only.
         _require_anchor(manifest, params, recent=history == "anchor+recent",
                         count=_anchor_count(options, len(manifest.anchors)))
     return history

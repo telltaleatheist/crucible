@@ -505,8 +505,8 @@ class Drama3Engine(HiggsV3Engine):
         # history_anchor: MLX reuses the prefix through the first turn, which in these modes
         # is the same for every chunk of a run (anchor+recent's: the first real anchor).
         history_kwargs = ({'previous_takes': takes,
-                           'history_anchor': history.mode in ('anchor+previous', ANCHOR,
-                                                              ANCHOR_RECENT)}
+                           'history_anchor': history.mode in ('anchor+previous', ANCHOR)
+                           or (history.mode == ANCHOR_RECENT and history.anchor_count() > 0)}
                           if takes else {})
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
                                          **history_kwargs,
@@ -673,9 +673,8 @@ class Drama3Engine(HiggsV3Engine):
         if history.mode == ANCHOR and not history.has_anchor(None):
             raise ValueError('history anchor needs an anchor seed (a real recording and its '
                              'text); none was sent.')
-        if history.mode == ANCHOR_RECENT and not history.has_anchor(None):
-            raise ValueError('history anchor+recent needs anchor seeds (the voice\'s real '
-                             'recordings and their text); none was sent.')
+        # CRU-88 (Owen 2026-12-16): anchor+recent with no anchor seeds is history only
+        # (`anchors` 0); Crucible's job checks the voice has the anchors a job asks for.
         self._history = history if history.active else None
         if self._history is not None:
             # The book's own chapters (book scope keys history on one run, so counting
