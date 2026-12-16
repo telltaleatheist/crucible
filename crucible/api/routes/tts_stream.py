@@ -8,7 +8,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ...jobs.tts.common import known_voice
 from ...queuesessions import CLIENT
-from ...ttsstream.validate import require_sayable, require_streamable
+from ...ttsstream.anchors import anchor_seeds, stream_dir
+from ...ttsstream.validate import (
+    require_sayable,
+    require_stream_options,
+    require_streamable,
+)
 from .. import sse
 from ..caller import client_agent
 from ..context import AppContext, Routers
@@ -60,9 +65,19 @@ def register(routers: Routers, ctx: AppContext) -> None:
         `GET /v1/queue/sessions/{id}/events` and, after `opened`, open again with the
         session header naming it, which claims that session for the stream (it closes
         with it). Unclaimed 60 s after opening, it closes. docs/QUEUE.md has the wire.
+
+        A Drama 3 voice takes `history` (`none` or `anchor`) and `anchors`; left out, one
+        anchor and history `anchor` when the voice stores one, else `none` (CRU-90: speed
+        first). The answer's `render_options` gives each value, its source (`request` or
+        `default`), and the anchors the voice has (`available`) and every row is fed (`used`).
         """
         streams = ctx.streams
         manifest = _streaming_voice(body.voice)
+        # CRU-90: a Drama 3 stream's history and anchors, refused before the stream waits in
+        # the line; the anchor seeds are converted once and reused (ttsstream/anchors.py).
+        drama3 = require_stream_options(manifest, body.history, body.anchors)
+        seeds = (await asyncio.to_thread(anchor_seeds, config.home, manifest, drama3.used)
+                 if drama3 is not None and drama3.history == "anchor" else [])
         client = client_agent(request)
         turn = await take_the_server(
             ctx, request, client=client, idle_s=body.idle_s, queue=body.queue
@@ -82,6 +97,9 @@ def register(routers: Routers, ctx: AppContext) -> None:
                     manifest=manifest,
                     client=client,
                     loop=asyncio.get_running_loop(),
+                    drama3=drama3,
+                    anchor_seeds=seeds,
+                    history_dir=str(stream_dir(config.home)) if seeds else None,
                 )
         except BaseException as exc:
             if turn.opened_for_it:
@@ -102,6 +120,8 @@ def register(routers: Routers, ctx: AppContext) -> None:
             "backend": session.backend,
             "queue_session_id": turn.session.id,
             "queue_session_opened_for_stream": turn.opened_for_it,
+            # CRU-90: Drama 3's history and anchors with their source; null for another engine.
+            "render_options": session.render_options,
         })
 
     @private.get("/tts/stream/{session_id}/events")

@@ -10,6 +10,7 @@ from typing import Any
 
 from .. import ttsstream
 from ..clock import utcnow
+from ..drama3options import StreamDrama3Options
 from ..engines import EngineError, NarratorEngine
 from ..errors import ApiError, JobCancelled, JobError
 from ..residency import Residency
@@ -70,8 +71,16 @@ class StreamSession:
         engine: NarratorEngine,
         residency: Residency,
         loop: asyncio.AbstractEventLoop,
+        drama3: StreamDrama3Options | None = None,
+        anchor_seeds: list[dict[str, Any]] | None = None,
+        history_dir: str | None = None,
     ) -> None:
         self.id = session_id
+        # CRU-90: a Drama 3 stream's history and anchors (None for another engine), and the
+        # anchor seeds every batch carries under history `anchor`.
+        self.drama3 = drama3
+        self._anchor_seeds = list(anchor_seeds or ())
+        self._history_dir = history_dir
         self.voice = voice
         self.client = client
         self.opened_at = utcnow()
@@ -310,10 +319,25 @@ class StreamSession:
                 batch.append(row)
         return batch
 
+    @property
+    def render_options(self) -> dict[str, Any] | None:
+        """CRU-90: what the open answered and /v1/activity shows: the Drama 3 history and
+        anchors this stream renders with, each with its source; None for another engine."""
+        return None if self.drama3 is None else self.drama3.to_dict()
+
+    def _history_fields(self) -> dict[str, Any]:
+        """CRU-90: history `anchor` sends the anchor seeds with every batch (the worker sets
+        them per batch and clears them after); none sends nothing, as before."""
+        if self.drama3 is None or self.drama3.history != "anchor" or not self._anchor_seeds:
+            return {}
+        return {"history": "anchor", "previous": list(self._anchor_seeds),
+                **({} if self._history_dir is None else {"historyDir": self._history_dir})}
+
     def _dispatch(self, batch: list[Row]) -> None:
         request = {
             "action": "generate_batch",
             "language": self.language,
+            **self._history_fields(),
             "items": [
                 {"i": row.slot, "text": row.text, "stream": True,
                  "take": row.take}

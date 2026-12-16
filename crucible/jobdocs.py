@@ -293,6 +293,15 @@ JOB_DOCS: dict[str, JobDoc] = {
             "stored anchors. `done.history_use` reports the anchors used of those asked and "
             "had, and the recent takes asked vs used per chunk (min, median, max, how many "
             "chunks were trimmed).",
+            "A TTS stream (POST /v1/tts/stream, CRU-90) takes `history` and `anchors` too, "
+            "for a Drama 3 voice only, with its own speed-first defaults and no "
+            "`[tts.drama3]` setting: `anchors` 1, and history `anchor` when the voice stores "
+            "an anchor, else `none`. A stream keeps no accepted takes, so it takes only "
+            "`none` or `anchor` (`previous`, `anchor+previous` and `anchor+recent` are "
+            "refused `history_with_stream`) and no `history_chunks`. Every row is generated "
+            "with the anchors; the open answer's `render_options` (and /v1/activity's "
+            "`streaming.render_options`) give each value, its source (`request` or "
+            "`default`), and the anchors `available` and `used`.",
             "Drama 3 render options, each a machine default in `[tts.drama3]` (PUT "
             "/v1/settings/tts/drama3, with a note) that a job may override: `engine` "
             "(`mlx` | `audiocpp`; setting `serving_env`, unset is audiocpp), `width` (the "

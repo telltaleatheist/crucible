@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..jobs.line import DEFAULT_MAX_WAIT_S, MAX_MAX_WAIT_S, MIN_MAX_WAIT_S
 from ..queuerequest import QueueChoice, queue_field
@@ -95,6 +95,34 @@ class StreamOpen(BaseModel):
         "(`session_open`, `server_busy`) rather than wait when the server is not free "
         "now.",
     )
+    # CRU-90, Owen 2026-12-16 ("extension gets one anchor and no history. it needs speed,
+    # not quality"): a Drama 3 stream's history and anchors, speed-first defaults.
+    history: Literal["none", "previous", "anchor+previous", "anchor",
+                     "anchor+recent"] | None = Field(
+        default=None,
+        description="Drama 3 (CRU-90): `anchor` generates every row with the voice's first "
+        "`anchors` stored anchor recordings as its only earlier takes; `none` renders each "
+        "row alone. Left out: `anchor` when the voice stores an anchor, else `none`. A "
+        "stream keeps no accepted takes, so `previous`, `anchor+previous` and "
+        "`anchor+recent` are refused `history_with_stream`; history `anchor` on a voice "
+        "with no stored anchor is refused `anchor_missing`. The book render's "
+        "`[tts.drama3]` settings don't apply to a stream. Another engine's voice takes "
+        "only `none` (`option_unsupported`).",
+    )
+    anchors: int | Literal["all"] | None = Field(
+        default=None,
+        description="Drama 3 with history `anchor` (CRU-90): how many of the voice's stored "
+        "anchors every row is fed, in manifest order (first = most preferred), 0 or more, "
+        "or `all`; more than the voice has uses what it has. Left out: 1 (speed first). "
+        "`anchor` needs 1 or more. Another engine's voice refuses it "
+        "(`option_unsupported`). The open answer's `render_options` says what was used.",
+    )
+
+    @field_validator("anchors")
+    @classmethod
+    def anchors_in_range(cls, value: Any) -> Any:
+        from ..drama3options import check_anchors
+        return None if value is None else check_anchors(value)
 
 
 class TaskCreate(BaseModel):

@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import ttsstream
 from ..cardkinds import KIND_TTS
+from ..drama3options import StreamDrama3Options
 from ..engines import NarratorEngine
 from ..errors import ApiError, JobError
 from ..residency import Residency, describe_resident
@@ -57,6 +58,9 @@ class StreamManager:
         manifest: VoiceManifest,
         client: str | None,
         loop: asyncio.AbstractEventLoop,
+        drama3: StreamDrama3Options | None = None,
+        anchor_seeds: list[dict[str, Any]] | None = None,
+        history_dir: str | None = None,
     ) -> StreamSession:
         self.updating.refuse_if_holding("a TTS stream")
         residency = self._residency
@@ -77,6 +81,9 @@ class StreamManager:
                 engine=engine,
                 residency=residency,
                 loop=loop,
+                drama3=drama3,
+                anchor_seeds=anchor_seeds,
+                history_dir=history_dir,
             )
             try:
                 residency.claim(holder, may_mutate=False)

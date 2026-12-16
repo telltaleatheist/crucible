@@ -177,6 +177,8 @@ def _streaming_section(ctx: AppContext) -> dict[str, Any] | None:
         "since": session.opened_at,
         "client": session.client,
         "queue_session_id": None if owner is None else owner.id,
+        # CRU-90: Drama 3's history and anchors (values, sources, anchors used); null otherwise.
+        "render_options": session.render_options,
         "progress": None,
         **session.progress_report(),
     }

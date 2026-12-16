@@ -7,7 +7,19 @@ import {
 } from './errors.js';
 import { queuePayload, requireSeconds } from './queue.js';
 import { readSseFrames } from './sse.js';
-import { asObject, bool, nullableBool, nullableNum, num, str, type Json } from './shape.js';
+import {
+  asObject,
+  bool,
+  field,
+  nullableBool,
+  nullableNum,
+  num,
+  objectField,
+  oneOf,
+  optObject,
+  str,
+  type Json,
+} from './shape.js';
 import type { CardWaitData, QueueChoice, QueuePosition } from './types.js';
 
 /** Everything `stream(...)` needs. */
@@ -46,10 +58,45 @@ export interface StreamOptions {
    */
   onWaiting?: (waiting: CardWaitData) => void;
   /**
+   * Drama 3 only (CRU-90; an older server refuses the field): `'anchor'` speaks every row with the voice's first `anchors` stored
+   * anchor recordings as its only earlier takes; `'none'` speaks each row alone. Left out, the
+   * server picks `'anchor'` when the voice stores an anchor, else `'none'` (speed first). A voice
+   * of another engine refuses anything but `'none'` (`option_unsupported`); `'anchor'` on a voice
+   * with no stored anchor is refused `anchor_missing`.
+   */
+  history?: StreamHistory;
+  /**
+   * Drama 3 with history `'anchor'` (CRU-90): how many of the voice's stored anchors every row
+   * is fed, first = most preferred: an integer 0 or more, or `'all'`. More than the voice has uses
+   * what it has. Left out, 1. A voice of another engine refuses it (`option_unsupported`).
+   * {@link TtsStreamSession.renderOptions} says what was used.
+   */
+  anchors?: number | 'all';
+  /**
    * Aborts the open, which is held until the session is open and the voice resident. A session
    * waiting in the line for the stream leaves it.
    */
   signal?: AbortSignal;
+}
+
+/** The history a Drama 3 stream speaks with (a stream keeps no earlier takes of its own). */
+export type StreamHistory = 'none' | 'anchor';
+
+/** Where a stream option's value came from: the open request, or the stream's own default. */
+export type StreamOptionSource = 'request' | 'default';
+
+/** A Drama 3 stream's history and anchors, as the open answered them. */
+export interface StreamRenderOptions {
+  readonly history: { readonly value: StreamHistory; readonly source: StreamOptionSource };
+  readonly anchors: {
+    /** What was asked for (or the default, 1): a count or `'all'`. */
+    readonly value: number | 'all';
+    readonly source: StreamOptionSource;
+    /** How many anchors the voice stores. */
+    readonly available: number;
+    /** How many every row is fed: 0 under history `'none'`. */
+    readonly used: number;
+  };
 }
 
 /** One sub-sentence chunk of audio, decoded. */
@@ -135,6 +182,11 @@ export interface TtsStreamSession extends AsyncIterable<StreamEvent> {
   readonly queueSessionId: string;
   /** True when that session was opened for this stream, so it closes with it. */
   readonly openedForStream: boolean;
+  /**
+   * A Drama 3 stream's history and anchors, each with its source, and the anchors the voice has
+   * and every row is fed; null for a voice of another engine or a server without CRU-90.
+   */
+  readonly renderOptions: StreamRenderOptions | null;
 
   /** Speak one row and return its id; the audio comes out of the iterator. */
   say(id: string, text: string, take?: number): Promise<string>;
@@ -195,6 +247,8 @@ export async function openTtsStream(
   const language = requireOption(given.language, 'language');
   const payload: Record<string, unknown> = { voice, language };
   if (given.idleS !== undefined) payload['idle_s'] = requireSeconds(given.idleS, 'idleS', '900 s');
+  if (given.history !== undefined) payload['history'] = requireHistory(given.history);
+  if (given.anchors !== undefined) payload['anchors'] = requireAnchors(given.anchors);
   const queue = queuePayload(given.queue);
   if (queue !== null) payload['queue'] = queue;
   const onQueue = given.onQueue;
@@ -224,6 +278,7 @@ export async function openTtsStream(
     backend: str(body, 'backend', 'stream'),
     queueSessionId: str(body, 'queue_session_id', 'stream'),
     openedForStream: bool(body, 'queue_session_opened_for_stream', 'stream'),
+    renderOptions: renderOptionsOf(body),
   });
   try {
     await session.attach();
@@ -295,6 +350,7 @@ interface Identity {
   backend: string;
   queueSessionId: string;
   openedForStream: boolean;
+  renderOptions: StreamRenderOptions | null;
 }
 
 class Session implements TtsStreamSession {
@@ -305,6 +361,7 @@ class Session implements TtsStreamSession {
   readonly backend: string;
   readonly queueSessionId: string;
   readonly openedForStream: boolean;
+  readonly renderOptions: StreamRenderOptions | null;
 
   readonly #transport: StreamTransport;
   readonly #pump: AsyncGenerator<Pumped, void, undefined>;
@@ -321,6 +378,7 @@ class Session implements TtsStreamSession {
     this.backend = identity.backend;
     this.queueSessionId = identity.queueSessionId;
     this.openedForStream = identity.openedForStream;
+    this.renderOptions = identity.renderOptions;
     this.#pump = this.#run();
   }
 
@@ -578,6 +636,56 @@ export function isStreamRestart(event: StreamEvent): event is StreamRestart {
 /** Narrow a {@link StreamEvent} to a row failing. */
 export function isStreamRowError(event: StreamEvent): event is StreamRowError {
   return event.kind === 'error';
+}
+
+const STREAM_HISTORIES: readonly StreamHistory[] = ['none', 'anchor'];
+const OPTION_SOURCES: readonly StreamOptionSource[] = ['request', 'default'];
+
+function requireHistory(value: unknown): StreamHistory {
+  if (typeof value !== 'string' || !(STREAM_HISTORIES as readonly string[]).includes(value)) {
+    throw new CrucibleError(
+      `history must be one of ${STREAM_HISTORIES.join(', ')} (a stream keeps no earlier takes), ` +
+        `got ${JSON.stringify(value)}`,
+    );
+  }
+  return value as StreamHistory;
+}
+
+function requireAnchors(value: unknown): number | 'all' {
+  if (value === 'all') return value;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new CrucibleError(
+      `anchors must be an integer 0 or more, or 'all', got ${JSON.stringify(value)}`,
+    );
+  }
+  return value;
+}
+
+/** The open answer's `render_options`: null when absent (an older server) or another engine. */
+function renderOptionsOf(body: Json): StreamRenderOptions | null {
+  const where = 'stream.render_options';
+  const options = optObject(body, 'render_options', 'stream');
+  if (options === null) return null;
+  const history = objectField(options, 'history', where);
+  const anchors = objectField(options, 'anchors', where);
+  const asked = field(anchors, 'value', `${where}.anchors`);
+  if (asked !== 'all' && (typeof asked !== 'number' || !Number.isInteger(asked))) {
+    throw new CrucibleProtocolError(
+      `${where}.anchors.value is neither an integer nor 'all' (got ${JSON.stringify(asked)})`,
+    );
+  }
+  return {
+    history: {
+      value: oneOf(str(history, 'value', `${where}.history`), STREAM_HISTORIES, `${where}.history.value`),
+      source: oneOf(str(history, 'source', `${where}.history`), OPTION_SOURCES, `${where}.history.source`),
+    },
+    anchors: {
+      value: asked as number | 'all',
+      source: oneOf(str(anchors, 'source', `${where}.anchors`), OPTION_SOURCES, `${where}.anchors.source`),
+      available: num(anchors, 'available', `${where}.anchors`),
+      used: num(anchors, 'used', `${where}.anchors`),
+    },
+  };
 }
 
 function requireOption(value: unknown, name: string): string {

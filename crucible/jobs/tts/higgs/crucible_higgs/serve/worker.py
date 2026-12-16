@@ -808,13 +808,16 @@ def parse_width(value, engine):
 
 #: CRU-62: what `history` may say on a generate_batch (drama3/history.py MODES).
 HISTORY_MODES = ('none', 'previous', 'anchor+previous', 'anchor', 'anchor+recent')
+#: CRU-90: what a streaming batch may carry: the seeded anchors alone (every row the same).
+STREAM_HISTORY_MODES = ('anchor',)
 
 
 def parse_history(value, previous, streaming, engine):
     """`history` off the wire: None or 'none' renders every row alone (as before);
     'previous' / 'anchor+previous' feed a chapter's accepted takes back into its next
-    chunk, which only an engine that says SUPPORTS_HISTORY can do. Returns the mode, or
-    None when there is no history to render with."""
+    chunk, which only an engine that says SUPPORTS_HISTORY can do. A streaming batch takes
+    only STREAM_HISTORY_MODES (CRU-90). Returns the mode, or None when there is no history
+    to render with."""
     if value is None or value == 'none':
         if previous:
             raise BatchRefused(
@@ -830,11 +833,14 @@ def parse_history(value, previous, streaming, engine):
             'history_unsupported',
             f"engine '{getattr(engine, 'ENGINE_ID', '?')}' cannot render with history "
             f'({value}); only Drama 3 feeds earlier takes back.')
-    if streaming:
+    if streaming and value not in STREAM_HISTORY_MODES:
+        # CRU-90 (Owen 2026-12-16): `anchor` streams. Its earlier takes are the seeded real
+        # recordings, the same for every row, so no row waits on another.
         raise BatchRefused(
             'history_with_stream',
-            'a streaming batch cannot carry history: a chunk with history waits for '
-            "its chapter's previous chunk to be accepted.")
+            f'a streaming batch cannot carry history {value}: a chunk with it waits for '
+            "its chapter's previous chunk to be accepted. A stream takes "
+            f'{list(STREAM_HISTORY_MODES)}.')
     if previous is not None and not isinstance(previous, list):
         raise BatchRefused('history_malformed', '`previous` is a list of resume seeds.')
     for seed in previous or ():
@@ -2134,7 +2140,8 @@ class StreamServer:
                 self._refuse_batch(items, f'history: {e}')
                 return
             try:
-                self._generate_batch_rows(items, language, tracker, width)
+                # CRU-90: a streaming batch (history anchor) streams with its anchors set.
+                self._generate_batch_rows(items, language, tracker, width, streaming)
             finally:
                 self.orph.set_history(None)
             return

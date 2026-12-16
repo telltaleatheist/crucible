@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 streams take `anchors` and `history` (CRU-90, Owen 2026-12-16: "extension gets one anchor and no history. it needs speed, not quality").** `POST /v1/tts/stream` and the SDK's `stream({history, anchors})` accept `history` `none` or `anchor` and `anchors` (a number or `all`); left out, a stream gets 1 anchor and history `anchor` when the voice stores one, else `none`. `previous`, `anchor+previous` and `anchor+recent` are refused on a stream (it keeps no earlier takes), and a Higgs voice refuses both fields by name. The open answer and `/v1/activity` show `render_options`: each value, where it came from, and how many anchors the voice has and every row gets.
+
 ## 3.11.90 — 2026-12-16
 
 - **Drama 3 anchors and history default to 3 and 3, and 0 anchors is allowed (Owen, 2026-12-16).** `history_chunks` now defaults to 3 (was `max`). `anchors` may be 0: `anchor+recent` with 0 anchors feeds the recent chunks alone (`anchor` still needs 1). That fits BookForge's planned 0/1/2/3 switches for each.

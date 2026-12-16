@@ -15,6 +15,9 @@ falls back to a voice's manifest for history, and nothing is a hand edit.
   sampling  per key, job `sampling` > `temperature`/`top_p`/`top_k` > the voice's own
 
 The `done` event reports each value with its source: job, setting, voice or default.
+
+A TTS stream (CRU-90) takes `history` and `anchors` too, with its own speed-first defaults
+(`resolve_stream`): request > default, history none or anchor only.
 """
 from __future__ import annotations
 
@@ -305,3 +308,63 @@ def check_anchors(value: Any) -> int | str:
 def anchors_used(asked: int | str, have: int) -> int:
     """How many anchors a render feeds: what `anchors` asks for, at most what it has."""
     return have if asked == "all" else min(int(asked), int(have))
+
+
+#: CRU-90 (Owen 2026-12-16: "extension gets one anchor and no history. it needs speed, not
+#: quality"): a TTS stream's Drama 3 defaults, speed first. One anchor, and history `anchor`
+#: when the voice stores one, else `none`. The `[tts.drama3]` settings are the book render's
+#: and don't reach a stream (a book's `anchors` 3 or `anchor+recent` would slow it or refuse
+#: it); the request is the only override.
+STREAM_DEFAULT_ANCHORS = 1
+#: What a stream may render with: each stream chunk is generated on its own, so only the
+#: modes whose history is fixed for the whole run (real anchors, or nothing) fit. previous /
+#: anchor+previous / anchor+recent feed a chunk the previous accepted take, which a stream
+#: (rows spoken as they arrive, cancelled and restarted at will) doesn't keep.
+STREAM_HISTORY_MODES = ("none", "anchor")
+
+
+@dataclass(frozen=True)
+class StreamDrama3Options:
+    """A Drama 3 stream's history and anchors (CRU-90), each with its source (request or
+    default), and how many anchors the voice stores (`available`) and every chunk is fed
+    (`used`)."""
+    history: str
+    anchors: int | str
+    available: int
+    used: int
+    sources: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The open answer's (and /v1/activity's) `render_options`."""
+        return {
+            "history": {"value": self.history, "source": self.sources["history"]},
+            "anchors": {"value": self.anchors, "source": self.sources["anchors"],
+                        "available": self.available, "used": self.used},
+        }
+
+
+def resolve_stream(*, history: str | None = None, anchors: int | str | None = None,
+                   available: int = 0) -> StreamDrama3Options:
+    """CRU-90: a stream's request over STREAM_DEFAULT_ANCHORS and the speed-first history
+    default (`anchor` when `available` > 0 and the anchors asked for aren't 0, else `none`).
+    Values are checked as a job's are (`check_anchors`, HISTORY_MODES); whether the stream can
+    render the mode, and whether the voice has the anchors, is ttsstream/validate.py's."""
+    sources: dict[str, str] = {}
+    if anchors is not None:
+        chosen_anchors = check_anchors(anchors)
+        sources["anchors"] = "request"
+    else:
+        chosen_anchors = STREAM_DEFAULT_ANCHORS
+        sources["anchors"] = "default"
+    if history is not None:
+        chosen_history = history
+        sources["history"] = "request"
+    else:
+        chosen_history = ("anchor" if anchors_used(chosen_anchors, available) > 0
+                          else "none")
+        sources["history"] = "default"
+    if chosen_history not in HISTORY_MODES:
+        raise ValueError(f"history {chosen_history!r} is not one of {list(HISTORY_MODES)}")
+    used = anchors_used(chosen_anchors, available) if chosen_history == "anchor" else 0
+    return StreamDrama3Options(history=chosen_history, anchors=chosen_anchors,
+                               available=int(available), used=used, sources=sources)
