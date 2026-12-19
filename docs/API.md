@@ -89,7 +89,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `DELETE /v1/gpu/waiters/{waiter_id}` | Leave the line. |
 | `GET /v1/health` | Is this process alive, in one cheap read: `status` (`ok`, `busy` running a job, `warming` loading a model), the queue depth and what is resident. |
 | `GET /v1/holds` | The live leases, oldest first. |
-| `POST /v1/holds` | Open a lease on a model's residency. |
+| `POST /v1/holds` | Open a lease on a model's or a TTS voice's residency. |
 | `POST /v1/holds/{hold_id}` | Renew a lease for another `ttl_s`. |
 | `DELETE /v1/holds/{hold_id}` | Release a lease. |
 | `GET /v1/info` | Who this server is, what it runs on, what it serves, and the few fixed tables (terminal states, voice sources, service commands) a console shows. |
@@ -1142,7 +1142,7 @@ One client holding the server for a run of requests it cannot know in advance: i
 
 ### `POST /v1/queue/sessions`
 
-Ask for the server for a run of requests you cannot know in advance. It waits in the line like any queued item and answers at once with a ticket; follow `GET /v1/queue/sessions/{id}/events` for `opened`. While it is open, nothing from any other client runs. `max_params_b` in place of `model` opens with the model this server registered for `verb` (default: the `act` when it names a sized verb, else `generate`), capped at that size; the ticket's `model` names the one chosen. `act` is your own label for the run.
+Ask for the server for a run of requests you cannot know in advance. It waits in the line like any queued item and answers at once with a ticket; follow `GET /v1/queue/sessions/{id}/events` for `opened`. While it is open, nothing from any other client runs. `max_params_b` in place of `model` opens with the model this server registered for `verb` (default: the `act` when it names a sized verb, else `generate`), capped at that size; the ticket's `model` names the one chosen. `model` may name a TTS voice (GET /v1/voices): it is loaded for the session by a load-voice job when it is not resident, and stays loaded between the session's `tts` jobs; `verb`, `max_params_b` and `context_tokens` are refused beside a voice (`not_a_text_model`). `act` is your own label for the run.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -1152,7 +1152,7 @@ Ask for the server for a run of requests you cannot know in advance. It waits in
 | --- | --- | --- | --- | --- |
 | `act` | string | yes | — | Your label for the run, shown on the bench: one lowercase word (letters, digits, hyphens; at most 32). Anything else is `invalid_act`. |
 | `verb` | string or null | no | — | Which verb's model the session opens with when it names no `model`, as a chat's `verb` is: this server's registered model for the verb, capped by `max_params_b`. Beside a `model`, that model is held to the verb's rules. Absent: the `act` when it names a sized verb (as before 2.0.32), else `generate` when `max_params_b` is sent, else no particular model. |
-| `model` | string or null | no | — | A model to have resident when the session opens; it is loaded for the session (a load-model job attributed to it) when it is not. |
+| `model` | string or null | no | — | A model, or a TTS voice (GET /v1/voices), to have resident when the session opens; it is loaded for the session (a load-model or load-voice job attributed to it) when it is not. A voice takes no `verb`, `max_params_b` or `context_tokens` (`not_a_text_model`). |
 | `max_params_b` | number or null | no | — | In place of `model`: open with the model this server registered for `verb`, capped at this many billions of parameters (docs/VERB-SIZING.md rule 8). This server's own pick for the verb is kept when it is at or below the ceiling, and a pick above it is replaced by the biggest that fits this card at or below it; the ticket's `model` names the one chosen. Refused for an `act` with no size goal (`verb_not_sized`), beside a `model` (`model_with_ceiling`), and when nothing fits (`nothing_fits_ceiling`). |
 | `context_tokens` | integer or null | no | — | The context, in tokens, the session's work measured: what its largest request needs, prompt and answer together. A model loaded for the session starts at this (at least 2048), not at its default, so a smaller context leaves the card room for more requests in flight; a resident model started at this or more is kept, and one started at less is loaded again. The session's `context` says what it got. A card that cannot give this much ends the session `insufficient_kv_cache`, naming it; above this host's ceiling, `context_over_limit`. Needs a `model`, `verb` or `max_params_b` (`context_without_model`). |
 | `idle_s` | integer | no | `300` | Close the session after this long with nothing in flight, no item and no touch. A running job or an answer in flight always counts as activity. |
@@ -1715,7 +1715,7 @@ The live leases, oldest first.
 
 ### `POST /v1/holds`
 
-Open a lease on a model's residency. While any live lease names the resident model, the card is not cleared for it after its calls, as it otherwise is; it still gives way at once to anything else waiting for the card or memory (a job, a chat or a queue session for another model). The lease ends when released (DELETE), when it is not renewed (POST /v1/holds/{hold_id}) within `ttl_s`, or when an unload-model job for its model is submitted, which is the way down a user's "unload" button uses: POST /v1/jobs {"type": "unload-model", "model": "<id>"}. When the last lease ends and nothing else holds the card, the model is unloaded.
+Open a lease on a model's or a TTS voice's residency. While any live lease names the resident model or voice, the card is not cleared for it after its calls or jobs (a voice stays loaded between back-to-back `tts` jobs), as it otherwise is; it still gives way at once to anything else waiting for the card or memory (a job, a chat or a queue session for another model). The lease ends when released (DELETE), when it is not renewed (POST /v1/holds/{hold_id}) within `ttl_s`, or when an unload-model (unload-voice, for a voice) job for it is submitted, which is the way down a user's "unload" button uses: POST /v1/jobs {"type": "unload-model", "model": "<id>"}. When the last lease ends and nothing else holds the card, it is unloaded.
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -1723,7 +1723,7 @@ Open a lease on a model's residency. While any live lease names the resident mod
 
 | field | type | required | default | what it is |
 | --- | --- | --- | --- | --- |
-| `model` | string | yes | — | The Crucible model id to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
+| `model` | string | yes | — | The Crucible model id, or voice id (GET /v1/voices), to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
 | `client` | string or null | no | — | Who holds it, as shown in /v1/activity and in why the card is held; defaults to the caller's client name. |
 | `ttl_s` | number | no | `180.0` | Seconds the lease lives without a renewal (10 to 3600, default 180). Renew well inside it (the launchers renew every 60 s); a client that dies stops renewing, and the lease lapses. |
 
@@ -3341,7 +3341,7 @@ One request to the engine, timed by Crucible.
 
 | field | type | required | default | what it is |
 | --- | --- | --- | --- | --- |
-| `model` | string | yes | — | The Crucible model id to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
+| `model` | string | yes | — | The Crucible model id, or voice id (GET /v1/voices), to keep on the card. It need not be resident yet: the lease holds it whenever it is. |
 | `client` | string or null | no | — | Who holds it, as shown in /v1/activity and in why the card is held; defaults to the caller's client name. |
 | `ttl_s` | number | no | `180.0` | Seconds the lease lives without a renewal (10 to 3600, default 180). Renew well inside it (the launchers renew every 60 s); a client that dies stops renewing, and the lease lapses. |
 
@@ -3775,7 +3775,7 @@ A command, typed on the server itself, that runs it as a machine service.
 | --- | --- | --- | --- | --- |
 | `act` | string | yes | — | Your label for the run, shown on the bench: one lowercase word (letters, digits, hyphens; at most 32). Anything else is `invalid_act`. |
 | `verb` | string or null | no | — | Which verb's model the session opens with when it names no `model`, as a chat's `verb` is: this server's registered model for the verb, capped by `max_params_b`. Beside a `model`, that model is held to the verb's rules. Absent: the `act` when it names a sized verb (as before 2.0.32), else `generate` when `max_params_b` is sent, else no particular model. |
-| `model` | string or null | no | — | A model to have resident when the session opens; it is loaded for the session (a load-model job attributed to it) when it is not. |
+| `model` | string or null | no | — | A model, or a TTS voice (GET /v1/voices), to have resident when the session opens; it is loaded for the session (a load-model or load-voice job attributed to it) when it is not. A voice takes no `verb`, `max_params_b` or `context_tokens` (`not_a_text_model`). |
 | `max_params_b` | number or null | no | — | In place of `model`: open with the model this server registered for `verb`, capped at this many billions of parameters (docs/VERB-SIZING.md rule 8). This server's own pick for the verb is kept when it is at or below the ceiling, and a pick above it is replaced by the biggest that fits this card at or below it; the ticket's `model` names the one chosen. Refused for an `act` with no size goal (`verb_not_sized`), beside a `model` (`model_with_ceiling`), and when nothing fits (`nothing_fits_ceiling`). |
 | `context_tokens` | integer or null | no | — | The context, in tokens, the session's work measured: what its largest request needs, prompt and answer together. A model loaded for the session starts at this (at least 2048), not at its default, so a smaller context leaves the card room for more requests in flight; a resident model started at this or more is kept, and one started at less is loaded again. The session's `context` says what it got. A card that cannot give this much ends the session `insufficient_kv_cache`, naming it; above this host's ceiling, `context_over_limit`. Needs a `model`, `verb` or `max_params_b` (`context_without_model`). |
 | `idle_s` | integer | no | `300` | Close the session after this long with nothing in flight, no item and no touch. A running job or an answer in flight always counts as activity. |

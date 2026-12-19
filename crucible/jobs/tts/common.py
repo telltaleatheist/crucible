@@ -125,6 +125,15 @@ def known_voice(voice_id: str) -> VoiceManifest:
     return VOICES.known(voice_id)
 
 
+def is_voice(model_id: str) -> bool:
+    """Whether ``model_id`` names a voice this server can load (test voices too: they load
+    by name), for the doors that take a text model or a voice: a lease and a queue session."""
+    try:
+        return model_id in load_voices()
+    except ApiError:
+        return False
+
+
 def describe_voices(config: Config, residency: Residency) -> list[ModelDescriptor]:
     backend_kind = config.backend_kind
     rows: list[ModelDescriptor] = []

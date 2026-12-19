@@ -39,7 +39,7 @@ def _load_failed(session: QueueSession, job: Any) -> ApiError:
     return ApiError(
         502,
         "session_load_failed",
-        f"session {session.id} was opening with {session.model!r}, and the load-model job "
+        f"session {session.id} was opening with {session.model!r}, and the {job.type} job "
         f"{job.id} that was loading it ended {job.status}{why}. The session never "
         "opened; open a new one once the model can load",
         {"session_id": session.id, "model": session.model, "load_job": job.id,
@@ -55,6 +55,9 @@ async def _resident(ctx: AdmissionContext, session: QueueSession) -> bool:
     session loads it again at that context. Started at that or more, it is kept: a
     reload to a smaller context would cost the session time and buy it nothing."""
     async with ctx.residency.settled_for(f"opening session {session.id}"):
+        if session.voice:
+            voice = ctx.residency.resident_voice
+            return voice is not None and voice.voice_id == session.model
         resident = ctx.residency.resident_model
         if resident is None or resident.model_id != session.model:
             return False
@@ -80,9 +83,11 @@ async def _load_for(
         return WAIT
     if not waiting.card_due(clock.now()):
         return WAIT
+    # Like the load-model, a session's load-voice never takes `queue`: queued, it would wait
+    # in the line behind the very session waiting on it at the front.
     outcome = await admit(
         JobRequest(
-            type="load-model",
+            type="load-voice" if session.voice else "load-model",
             model=session.model,
             params=(
                 {}
@@ -156,8 +161,13 @@ def settle_a_left_sessions_load(
         return None
     if store.get(session.load_job).status != DONE:
         return None
-    resident = residency.resident_model
-    if resident is None or resident.model_id != session.model:
+    if session.voice:
+        voice = residency.resident_voice
+        resident = None if voice is None else voice.voice_id
+    else:
+        model = residency.resident_model
+        resident = None if model is None else model.model_id
+    if resident != session.model:
         return None
     worker = threading.Thread(
         target=settlement.settle_quietly,

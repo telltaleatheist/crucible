@@ -31,11 +31,40 @@ def _refuse_an_unknown_model(model: str) -> None:
         raise ApiError(
             404,
             "unknown_model",
-            f"{model!r} is not a model this server has a manifest for ({exc}), so a "
-            "session cannot open with it resident. GET /v1/models lists the models; "
+            f"{model!r} is not a model this server has a manifest for ({exc}), nor a "
+            "voice it knows, so a session cannot open with it resident. GET /v1/models "
+            "lists the models and GET /v1/voices the voices; "
             "leave `model` out to open on whatever is resident",
             {"model": model},
         ) from None
+
+
+def _names_a_voice(model: str) -> bool:
+    """Whether a session's `model` is a TTS voice: no text-model manifest has its name and
+    the voice catalog does."""
+    from ...jobs.tts.common import is_voice
+    from ...manifests import load_manifest
+
+    try:
+        load_manifest(model)
+    except Exception:
+        return is_voice(model)
+    return False
+
+
+def _refuse_text_fields_for_a_voice(body: SessionOpen) -> None:
+    sent = [
+        name for name in ("verb", "max_params_b", "context_tokens")
+        if getattr(body, name) is not None
+    ]
+    if sent:
+        raise ApiError(
+            400,
+            "not_a_text_model",
+            f"this session's `model` {body.model!r} is a TTS voice, and {sent} only "
+            "apply to a text model; leave them out to open with the voice resident",
+            {"model": body.model, "fields": sent},
+        )
 
 
 def _refuse_if_not_theirs(session: QueueSession, request: Request) -> None:
@@ -75,11 +104,17 @@ def register(routers: Routers, ctx: AppContext) -> None:
         from any other client runs. `max_params_b` in place of `model` opens with the
         model this server registered for `verb` (default: the `act` when it names a
         sized verb, else `generate`), capped at that size; the ticket's `model` names
-        the one chosen. `act` is your own label for the run.
+        the one chosen. `model` may name a TTS voice (GET /v1/voices): it is loaded for the
+        session by a load-voice job when it is not resident, and stays loaded between the
+        session's `tts` jobs; `verb`, `max_params_b` and `context_tokens` are refused
+        beside a voice (`not_a_text_model`). `act` is your own label for the run.
         """
         act = require_act_name(body.act.strip(), "a session's `act`")
         model = body.model
-        verb = _session_verb(body.verb, act, body.max_params_b)
+        voice = model is not None and _names_a_voice(model)
+        if voice:
+            _refuse_text_fields_for_a_voice(body)
+        verb = None if voice else _session_verb(body.verb, act, body.max_params_b)
         if verb is not None:
             verbmodel.refuse_unsized_verb(verb, "this session's `verb`")
             resident = ctx.residency.resident_model
@@ -88,14 +123,14 @@ def register(routers: Routers, ctx: AppContext) -> None:
                 model=body.model, form=None, max_params_b=body.max_params_b,
                 resident=None if resident is None else resident.model_id,
             ).model
-        if model is not None:
+        if model is not None and not voice:
             _refuse_an_unknown_model(model)
         client = client_agent(request)
         line, sessions = ctx.line, ctx.sessions
         line.refuse_if_full(client)
         session = sessions.create(
             act=act, client=client, model=model, idle_s=body.idle_s,
-            max_wait_s=body.max_wait_s, context_tokens=body.context_tokens,
+            max_wait_s=body.max_wait_s, context_tokens=body.context_tokens, voice=voice,
         )
         line.join_session(session)
         await ctx.queue_pump.step()

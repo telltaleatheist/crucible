@@ -58,8 +58,10 @@ is saying, and installs its items wait on: `admission.admit` hands a session ite
 ### Opening
 
 At the front of the line, `admit_session` waits for a free lane and no open stream. With a
-`model` that is not resident it submits `load-model` through ordinary admission
-(`from_the_line`, attributed to the session, `client_ref: "opening session ses-…"`) and
+`model` that is not resident it submits `load-model` (`load-voice` when the `model` is a TTS
+voice, `QueueSession.voice`) through ordinary admission (`from_the_line`, never `queue`, so it
+cannot wait in the line behind the session waiting on it; attributed to the session,
+`client_ref: "opening session ses-…"`) and
 keeps the session's place; the session counts as a holder of that model while it waits
 (`calls_waiting`), so nothing settles it away between the load finishing and the opening.
 A load that ends anything but `done` fails the session (`removed`, `load_failed`, error

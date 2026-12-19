@@ -7,6 +7,9 @@ notes.
 
 ## Unreleased
 
+- **A lease keeps a TTS voice loaded between jobs.** `POST /v1/holds {"model": "<voice id>"}` used to answer `404 unknown_model`; it now holds the voice on the card between back-to-back `tts` jobs (no reload, 1–2 min saved per job for Drama 3 on the PC), still stepping aside when another client needs the card. An `unload-voice` job ends the leases on its voice.
+- **A queue session can open on a TTS voice.** `POST /v1/queue/sessions {"model": "<voice id>"}` used to answer `404 unknown_model`; it now loads the voice for the session (a `load-voice` job, the session's `load_job`), opens once it is loaded, and keeps it until the session closes. `verb`, `max_params_b` and `context_tokens` are refused beside a voice (`400 not_a_text_model`).
+
 ## 3.11.95 — 2026-12-19
 
 - **Drama 3 on the PC no longer fails number-dense chunks.** A chunk whose spelled-out text was long (a book index: "Aldbourne, 43-56, 59-60…") asked sglang for more than its 2048-frame limit and was refused with HTTP 400, reported only as "No audio generated" (79 of 1973 chunks of a Band of Brothers render). Each request is now capped at the server's limit, about 95 s of audio, and the log says when it was capped.

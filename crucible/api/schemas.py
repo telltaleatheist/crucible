@@ -233,8 +233,10 @@ class SessionOpen(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        description="A model to have resident when the session opens; it is loaded for "
-        "the session (a load-model job attributed to it) when it is not.",
+        description="A model, or a TTS voice (GET /v1/voices), to have resident when the "
+        "session opens; it is loaded for the session (a load-model or load-voice job "
+        "attributed to it) when it is not. A voice takes no `verb`, `max_params_b` or "
+        "`context_tokens` (`not_a_text_model`).",
     )
     max_params_b: float | None = Field(
         default=None,

@@ -15,6 +15,7 @@ from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...errors import ApiError
+from ...jobs.tts.common import is_voice
 from ...manifests import ManifestError, load_manifest
 from ..caller import client_agent
 from ..context import AppContext, Routers
@@ -28,8 +29,8 @@ class HoldCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
     model: str = Field(min_length=1)
-    """The Crucible model id to keep on the card. It need not be resident yet: the lease holds
-    it whenever it is."""
+    """The Crucible model id, or voice id (GET /v1/voices), to keep on the card. It need not
+    be resident yet: the lease holds it whenever it is."""
     client: str | None = Field(default=None, max_length=200)
     """Who holds it, as shown in /v1/activity and in why the card is held; defaults to the
     caller's client name."""
@@ -44,7 +45,7 @@ def _not_found(hold_id: str) -> ApiError:
         404,
         "hold_not_found",
         f"no live lease {hold_id!r}: it was released, it lapsed (not renewed within its "
-        "ttl_s), or an unload-model job for its model ended it. Open a new one with POST "
+        "ttl_s), or an unload-model or unload-voice job for its model ended it. Open a new one with POST "
         "/v1/holds if the model is still wanted",
         {"hold_id": hold_id},
     )
@@ -58,21 +59,24 @@ def register(routers: Routers, ctx: AppContext) -> None:
 
     @private.post("/holds", status_code=201)
     async def open_hold(request: Request, body: HoldCreate) -> dict[str, Any]:
-        """Open a lease on a model's residency. While any live lease names the resident model,
-        the card is not cleared for it after its calls, as it otherwise is; it still gives way
-        at once to anything else waiting for the card or memory (a job, a chat or a queue
-        session for another model). The lease ends when released (DELETE), when it is not
-        renewed (POST /v1/holds/{hold_id}) within `ttl_s`, or when an unload-model job for its
-        model is submitted, which is the way down a user's "unload" button uses: POST /v1/jobs
-        {"type": "unload-model", "model": "<id>"}. When the last lease ends and nothing else
-        holds the card, the model is unloaded."""
+        """Open a lease on a model's or a TTS voice's residency. While any live lease names
+        the resident model or voice, the card is not cleared for it after its calls or jobs
+        (a voice stays loaded between back-to-back `tts` jobs), as it otherwise is; it still
+        gives way at once to anything else waiting for the card or memory (a job, a chat or
+        a queue session for another model). The lease ends when released (DELETE), when it
+        is not renewed (POST /v1/holds/{hold_id}) within `ttl_s`, or when an unload-model
+        (unload-voice, for a voice) job for it is submitted, which is the way down a user's
+        "unload" button uses: POST /v1/jobs {"type": "unload-model", "model": "<id>"}. When
+        the last lease ends and nothing else holds the card, it is unloaded."""
         try:
             load_manifest(body.model)
         except ManifestError:
-            raise ApiError(
-                404, "unknown_model", f"{body.model!r} is not a model this server knows",
-                {"model": body.model},
-            ) from None
+            if not is_voice(body.model):
+                raise ApiError(
+                    404, "unknown_model",
+                    f"{body.model!r} is not a model or voice this server knows",
+                    {"model": body.model},
+                ) from None
         lease = ctx.settlement.open_lease(
             body.model, body.client or client_agent(request), body.ttl_s
         )

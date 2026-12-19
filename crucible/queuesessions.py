@@ -119,6 +119,9 @@ class QueueSession:
     # FIRST_WORK_S window (the client is present), and idle_s decides from then on.
     first_touch_at: datetime | None = None
     load_job: str | None = None
+    # Whether ``model`` names a TTS voice (loaded for the session by a load-voice job)
+    # rather than a text model (a load-model job).
+    voice: bool = False
     # The least context its model must be started at (SessionOpen.context_tokens); None
     # when the session stated none, and then any context the model has will do.
     context_tokens: int | None = None
@@ -211,7 +214,7 @@ class QueueSessions:
 
     def create(
         self, *, act: str, client: str | None, model: str | None, idle_s: int,
-        max_wait_s: int, context_tokens: int | None = None,
+        max_wait_s: int, context_tokens: int | None = None, voice: bool = False,
     ) -> QueueSession:
         self.updating.refuse_if_holding("a queue session")
         if context_tokens is not None and model is None:
@@ -226,6 +229,7 @@ class QueueSessions:
         session = QueueSession(
             act=act, client=client, model=model, idle_s=idle_s,
             max_wait_s=max_wait_s, created=self._now(), context_tokens=context_tokens,
+            voice=voice,
         )
         self._sessions[session.id] = session
         self._forget_old()

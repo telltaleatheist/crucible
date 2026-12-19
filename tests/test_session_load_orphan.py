@@ -33,7 +33,7 @@ class _Settlement:
 
 
 def _item(model: str | None = MODEL, load_job: str | None = "load-1") -> Any:
-    session = SimpleNamespace(id="ses-1", model=model, load_job=load_job)
+    session = SimpleNamespace(id="ses-1", model=model, load_job=load_job, voice=False)
     return SimpleNamespace(job=session)
 
 

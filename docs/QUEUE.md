@@ -538,33 +538,49 @@ with a **lease**: `client.holdModel(model)` in the SDK, or `POST /v1/holds` (doc
 
 A voice is taken off the card after each job too. A client that sends several TTS jobs in a row
 for one voice (a test screen, a batch of chapters sent one job at a time) otherwise pays the
-voice's load before every job: for Drama 3 on the PC, 1–2 minutes with the GPU idle. Neither a
-lease nor a session's `model` takes a voice: as of 3.11.95 both refuse a voice id
-`404 unknown_model` (they know only the text models' manifests). Hold the voice with a **queue
-session that names no model** (see "Queue sessions" above):
+voice's load before every job: for Drama 3 on the PC, 1–2 minutes with the GPU idle. From the
+release after 3.11.95, a lease and a queue session both take a voice id (`GET /v1/voices`) as their `model`,
+as they take a text model's. Pick by whether others may use the card between your jobs.
 
-1. **Open a session with no `model`**, with an `idle_s` longer than your longest gap between
+**The light way: a lease.** It keeps the voice on the card between your jobs, and steps aside
+at once when anything else (another client's job, a chat, a session for another model) is
+waiting for the card or memory; your next job then loads the voice again.
+
+1. **Open it**: `POST /v1/holds {"model": "<voice id>", "ttl_s": 180}`. The voice need not be
+   loaded yet: the lease holds it whenever it is resident, so your first job loads it.
+2. **Renew it** inside `ttl_s` (`POST /v1/holds/{hold_id}`, e.g. every 60 s) for as long as
+   the run lasts. A client that dies stops renewing and the lease lapses.
+3. **Release it when the run is done**: `DELETE /v1/holds/{hold_id}`. The voice comes off the
+   card if nothing else holds it. An `unload-voice` job for the voice also ends its leases.
+
+**The exclusive way: a queue session.** Nothing from any other client runs while it is open,
+so nothing can take the voice off the card between your jobs (see "Queue sessions" above).
+
+1. **Open a session naming the voice**, with an `idle_s` longer than your longest gap between
    jobs:
 
    ```
    POST /v1/queue/sessions
    X-Crucible-Api: 1
-   {"act": "screen", "idle_s": 900}
+   {"act": "screen", "model": "deathstalker-drama3", "idle_s": 900}
    ```
 
-   It answers `202` with a `session_id`. If the lane is busy it is `queued`: follow
-   `GET /v1/queue/sessions/{id}/events` until `opened`.
-2. **Send every job with the header** `X-Crucible-Session: <session_id>`. The first job loads
-   the voice; a session keeps what its items leave on the card for the next item, so the voice
-   stays loaded between them, and each job goes ahead of anything else waiting.
+   It answers `202` with a `session_id`. Follow `GET /v1/queue/sessions/{id}/events` until
+   `opened`: if the voice is not resident, the session loads it first with a `load-voice` job
+   attributed to it (the session's `load_job`), and opens once it is loaded. A failed load ends
+   the session `load_failed`. `verb`, `max_params_b` and `context_tokens` apply only to text
+   models; beside a voice they are refused `400 not_a_text_model`.
+2. **Send every job with the header** `X-Crucible-Session: <session_id>`. Each job goes ahead of
+   anything else waiting, and the session keeps the voice loaded between them. A session that
+   names no `model` keeps a voice too: its first job loads it.
 3. **Close it when the run is done**: `DELETE /v1/queue/sessions/{id}`. Otherwise it closes by
    itself after `idle_s` with nothing in flight. For a long pause on your side,
-   `POST /v1/queue/sessions/{id}/touch` keeps it open.
+   `POST /v1/queue/sessions/{id}/touch` keeps it open. Closing takes the voice off the card.
 
 Opening a session while a job runs is safe: the session takes a place in the line and opens
 when the lane is free. Mind what it costs everyone else: while it is open, no other client's
 work runs (BookForge, ContentStudio and chats wait behind it), so open it for the run and
-close it promptly.
+close it promptly. When others may need the server between your jobs, use a lease.
 
 ## More than one server
 

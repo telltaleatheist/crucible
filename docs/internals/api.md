@@ -184,14 +184,20 @@ it should bring the model down".
   answers its `hold_id`; `POST /v1/holds/{id}` renews it for another `ttl_s` (404
   `hold_not_found` once it ended: open a new one); `DELETE /v1/holds/{id}` releases it;
   `GET /v1/holds` lists them. The model need not be resident yet: a lease holds it whenever it is.
-- **What a lease does.** While any live lease names the resident model, `Settlement.holder()`
-  answers "a lease", so the card is not cleared after its calls. It still gives way at once to
+  `model` is a text model (a `crucible/models/*.toml` manifest) or a TTS voice
+  (`jobs/tts/common.is_voice`, the voice catalog; test voices too, since they load by name):
+  `_lease_holder` compares the lease with `residency.resident.id`, which is a voice's id when a
+  voice is resident, so a leased voice stays loaded between back-to-back `tts` jobs.
+- **What a lease does.** While any live lease names the resident model or voice,
+  `Settlement.holder()` answers "a lease", so the card is not cleared after its calls or jobs.
+  It still gives way at once to
   anything waiting for the card or memory (`store.queued(calls=True)`: a job, a chat or a queue
   session for another model).
 - **How it ends.** Released (the card is settled at once if nothing else holds it); not renewed
   within `ttl_s` (the client closed or crashed: the event-loop sweep in `api/app.py`,
   `_sweep_leases`, drops it and settles through `asyncio.to_thread`); or an `unload-model` job for
-  its model is submitted, which ends every lease on it first (`routes/jobs.py`). That job is the
+  its model (`unload-voice` for a voice) is submitted, which ends every lease on it first
+  (`routes/jobs.py`). That job is the
   way down for an app's "unload" button: `POST /v1/jobs {"type": "unload-model", "model": "<id>"}`
   (`crucible api job submit --type unload-model --model <id>`).
 - **Why the sweep is not a timer thread.** 2.0.44 ended a time-limited warm hold with a

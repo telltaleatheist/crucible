@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -960,6 +961,90 @@ def test_a_queue_session_turns_a_book_rendered_chapter_by_chapter_into_one_load(
     close_queue_session(tts_client, auth, session_id)
     assert tts_client.get("/v1/health", headers=auth).json()["resident_kind"] is None
     assert len(narrator) == 1
+
+
+def _resident_kind(client: TestClient, auth: dict[str, str]) -> str | None:
+    return client.get("/v1/health", headers=auth).json()["resident_kind"]
+
+
+def test_a_lease_on_the_voice_keeps_it_loaded_between_renders_until_released(
+    rendered: Callable[..., list[dict[str, Any]]],
+    tts_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+    narrator: list[Any],
+) -> None:
+    opened = tts_client.post("/v1/holds", headers=auth, json={"model": VOICE, "ttl_s": 60})
+    assert opened.status_code == 201, opened.text
+    for _ in range(2):
+        events = rendered()
+        assert terminal(events)["event"] == "done"
+        assert not events_of(events, "note"), "a leased voice is not unloaded after a job"
+        assert _resident_kind(tts_client, auth) == KIND_TTS
+    assert len(narrator) == 1, "the leased voice is rendered against, not reloaded"
+    held = tts_client.app.state.settlement.holder()
+    assert held is not None and held.fact == "a lease" and VOICE in held.who
+
+    released = tts_client.delete(f"/v1/holds/{opened.json()['hold_id']}", headers=auth)
+    assert released.status_code == 200, released.text
+    assert _resident_kind(tts_client, auth) is None
+
+
+def test_an_unload_voice_job_ends_the_leases_on_the_voice(
+    rendered: Callable[..., list[dict[str, Any]]],
+    tts_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+) -> None:
+    tts_client.post("/v1/holds", headers=auth, json={"model": VOICE})
+    rendered()
+    run_job(tts_client, auth, type="unload-voice", model=VOICE)
+    assert tts_client.get("/v1/holds", headers=auth).json() == {"holds": []}
+    assert _resident_kind(tts_client, auth) is None
+
+
+def test_a_session_on_a_voice_loads_it_for_itself_and_keeps_it_between_renders(
+    rendered: Callable[..., list[dict[str, Any]]],
+    tts_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+    fake_weights: Callable[[str], Path],  # noqa: F811
+    narrator: list[Any],
+) -> None:
+    fake_weights(VOICE)
+    answer = tts_client.post(
+        "/v1/queue/sessions", headers=auth, json={"act": "tts", "model": VOICE}
+    )
+    assert answer.status_code == 202, answer.text
+    session_id = answer.json()["session_id"]
+    deadline = time.monotonic() + 20
+    state = answer.json()
+    while state["status"] != "open" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        state = tts_client.get(f"/v1/queue/sessions/{session_id}", headers=auth).json()
+    assert state["status"] == "open", state
+    assert state["model"] == VOICE and state["context"] is None
+    load = tts_client.get(f"/v1/jobs/{state['load_job']}", headers=auth).json()
+    assert load["type"] == "load-voice" and load["status"] == "done", load
+    assert len(narrator) == 1
+
+    for _ in range(2):
+        assert terminal(rendered())["event"] == "done"
+        assert _resident_kind(tts_client, auth) == KIND_TTS
+    assert len(narrator) == 1, "the session's voice is rendered against, not reloaded"
+
+    close_queue_session(tts_client, auth, session_id)
+    assert _resident_kind(tts_client, auth) is None
+
+
+def test_a_session_on_a_voice_refuses_the_fields_only_a_text_model_takes(
+    tts_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+) -> None:
+    for extra in ({"context_tokens": 4096}, {"max_params_b": 9}, {"verb": "generate"}):
+        answer = tts_client.post(
+            "/v1/queue/sessions", headers=auth,
+            json={"act": "tts", "model": VOICE, **extra},
+        )
+        assert answer.status_code == 400, (extra, answer.text)
+        assert answer.json()["error"]["code"] == "not_a_text_model"
 
 
 def test_a_queue_session_refuses_every_other_client_s_job(
