@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **`GET /v1/voices` answers again.** 3.11.92 returned HTTP 500 for the voice list (a row carried `anchor_layout`, a field the row shape didn't know), which stopped BookForge renders that list voices first. Jobs were unaffected.
+
 ## 3.11.92 — 2026-12-18
 
 - **Drama 3: a voice can take its anchors as system-block references (`[voice] anchor_layout`).** Fish's own Drama 3 layout (tech report Fig. 7/8) puts voice references in the system turn and earlier takes in user/assistant turns, and finetuning is retraining voices (deathstalker's `ds3` first) in exactly that layout. `anchor_layout = "references"` on a voice puts the anchors that `anchor` / `anchor+recent` feed (the same first `anchors` of them) in the system block as `[Reference 1]`, `[Reference 2]`…, in order, and the recent takes stay turns, oldest first. `"history"`, the default, is today's layout: a voice that doesn't state the key sends byte-identical requests. Any other value is refused when the manifest loads. `crucible voices anchor-layout <voice>` shows it, and `crucible voices anchor-layout <voice> references|history` sets it. A reinstall of the voice keeps it, and `GET /v1/voices` shows it as `anchor_layout`. It works on sglang (PC), on MLX (Mac) and on Drama 3 streams. audio.cpp refuses it by name. The anchors still count toward the PC's fixed context, and only recent takes are trimmed. The log says `N anchor(s) as references + M of K recent take(s)`. `done.render_options.anchor_layout`, `done.history_use.anchors.layout` and `done.history_use.recent.anchor_layout` report the layout.
