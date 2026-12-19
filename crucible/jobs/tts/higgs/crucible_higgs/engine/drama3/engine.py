@@ -498,6 +498,15 @@ class Drama3Engine(HiggsV3Engine):
         if callable(grow) and not fixed:
             self.config.context_tokens = max(int(self.config.context_tokens), int(grow(needed)))
         cap = self.config.cap_frames(clean, used)
+        # sglang-omni refuses max_new_tokens over its own limit (2048) with a 400, which
+        # failed every chunk of a number-dense book index (2026-12-19, job da955d70: the
+        # spelled-out page numbers asked 2170-3670). The cap is headroom (twice the slowest
+        # pace + 6 s), so the server's limit is the ceiling.
+        server_max = getattr(self.server, 'MAX_NEW_TOKENS', None)
+        if server_max and cap > int(server_max):
+            log(f'[DRAMA3] chunk {index}: frame cap {cap} is over the server\'s '
+                f'{int(server_max)}; asking {int(server_max)}.')
+            cap = int(server_max)
         request = SpeechRequest(
             text=clean, voice=self.voice_ref, max_new_tokens=cap,
             seed=self._request_seed(seed, index, take),

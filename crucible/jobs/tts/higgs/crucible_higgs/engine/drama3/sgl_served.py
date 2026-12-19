@@ -196,6 +196,9 @@ class SglServedBackend:
     #: context_length; a request over it is an HTTP 400): anchor+recent fits its recent
     #: takes to `context` instead of growing it (engine.py _fit_recent).
     FIXED_CONTEXT = True
+    #: sglang-omni 0.2.0's Drama 3 request refuses max_new_tokens above this (HTTP 400,
+    #: "max_new_tokens must be at most 2048"); engine.py caps each chunk's request at it.
+    MAX_NEW_TOKENS = 2048
 
     def __init__(self, *, env_prefix: str, model_dir: str, port: int,
                  codec_dir: Optional[str] = None, width: int = DEFAULT_WIDTH,

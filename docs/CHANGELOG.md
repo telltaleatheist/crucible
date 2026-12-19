@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on the PC no longer fails number-dense chunks.** A chunk whose spelled-out text was long (a book index: "Aldbourne, 43-56, 59-60…") asked sglang for more than its 2048-frame limit and was refused with HTTP 400, reported only as "No audio generated" (79 of 1973 chunks of a Band of Brothers render). Each request is now capped at the server's limit, about 95 s of audio, and the log says when it was capped.
+
 ## 3.11.94 — 2026-12-19
 
 - **`GET /v1/voices` answers again.** 3.11.92 returned HTTP 500 for the voice list (a row carried `anchor_layout`, a field the row shape didn't know), which stopped BookForge renders that list voices first. Jobs were unaffected.
