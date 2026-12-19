@@ -681,6 +681,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         "the first `anchors` of them)")
     voices_set_anchor.set_defaults(func=cmd_voices_set_anchor)
 
+    voices_layout = voice_commands.add_parser(
+        "anchor-layout",
+        help="show or set where a Drama 3 voice's anchors go: `history` (earlier turns, the "
+        "default) or `references` (system-block references, for voices trained that way)")
+    voices_layout.add_argument("voice", help="an installed voice id")
+    voices_layout.add_argument(
+        "layout", nargs="?", choices=("history", "references"), default=None,
+        help="the layout to set; leave it out to show the voice's")
+    voices_layout.set_defaults(func=cmd_voices_anchor_layout)
+
     voices_zs = voice_commands.add_parser(
         "add-zeroshot",
         help="add a zero-shot speaker as its own voice: a zeroshot base's weights with this "
@@ -800,6 +810,24 @@ def cmd_voices_set_anchor(args: argparse.Namespace) -> int:
     anchor = manifest.anchors[at]
     print(f"{manifest.id}: anchor {at + 1} of {len(manifest.anchors)}, {anchor.seconds:.1f} s, "
           f"sha256 {anchor.sha256[:12]}, kept at {manifest.anchor_path(at)}")
+    return EXIT_OK
+
+
+def cmd_voices_anchor_layout(args: argparse.Namespace) -> int:
+    from .. import voiceanchor
+    from ..voicecatalog import load_voice
+
+    try:
+        if args.layout is None:
+            manifest = load_voice(args.voice)
+        else:
+            manifest = voiceanchor.set_anchor_layout(args.voice, args.layout)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    where = ("system-block references" if manifest.effective_anchor_layout == "references"
+             else "earlier turns (history)")
+    print(f"{manifest.id}: anchor_layout {manifest.effective_anchor_layout} "
+          f"(anchors go in as {where}; {len(manifest.anchors)} stored)")
     return EXIT_OK
 
 

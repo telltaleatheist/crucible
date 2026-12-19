@@ -57,7 +57,8 @@ def require_stream_options(
         return None
     try:
         options = resolve_stream(history=history, anchors=anchors,
-                                 available=len(manifest.anchors))
+                                 available=len(manifest.anchors),
+                                 anchor_layout=manifest.effective_anchor_layout)
     except ValueError as exc:
         raise ApiError(400, "option_malformed", str(exc), {}) from None
     if options.history not in STREAM_HISTORY_MODES:

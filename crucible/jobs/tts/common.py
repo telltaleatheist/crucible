@@ -337,6 +337,8 @@ def _served_voice_row(
         # CRU-88: every stored anchor, most preferred first.
         anchors=[{"seconds": a.seconds, "sha256": a.sha256, "transcript_preview": a.preview()}
                  for a in manifest.anchors],
+        anchor_layout=(manifest.effective_anchor_layout
+                       if manifest.narrator_engine == DRAMA3 else None),
         target_chars=manifest.pace.target_chars,
         **ref_state(config.home, manifest),
         **on_backend,

@@ -35,6 +35,7 @@ from ..protocol import BackendSpec, ClipsVoice, DefaultVoice, EdgeFade, SpeechRe
 from . import served
 from .history import (
     ANCHOR,
+    ANCHOR_LAYOUTS,
     ANCHOR_PREVIOUS,
     ANCHOR_RECENT,
     LANE_SCOPES,
@@ -508,6 +509,12 @@ class Drama3Engine(HiggsV3Engine):
                            'history_anchor': history.mode in ('anchor+previous', ANCHOR)
                            or (history.mode == ANCHOR_RECENT and history.anchor_count() > 0)}
                           if takes else {})
+        references = history.reference_count if takes else 0
+        if references:
+            # anchor_layout `references`: the first `references` takes (the real anchors) go
+            # in the system block, the rest stay turns. The system block is the reused prefix
+            # then (MLX), so no turn is an anchor turn.
+            history_kwargs.update(reference_count=references, history_anchor=False)
         audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
                                          **history_kwargs,
                                          **({'on_codes': hook} if hook is not None else {}))
@@ -522,7 +529,8 @@ class Drama3Engine(HiggsV3Engine):
         takes, newest kept. Where the backend's context is fixed (`FIXED_CONTEXT`: sglang),
         the OLDEST recent takes are dropped until the anchors, the recent takes, the chunk's
         text and the frames it may generate fit (`context_needed`, the same count every
-        chunk is sized by); the anchors are never dropped. Elsewhere (MLX; audio.cpp grows)
+        chunk is sized by); the anchors are never dropped, and count the same whether they go
+        in as turns or as system-block references (anchor_layout). Elsewhere (MLX; audio.cpp grows)
         every kept take goes. Returns (takes, (frames, chars), fixed)."""
         fps = served.FRAMES_PER_SECOND
         kept = history.recent_kept(chapter, lane)
@@ -556,7 +564,8 @@ class Drama3Engine(HiggsV3Engine):
                     'cut to fit', flush=True)
         history.note_use(index, kept, count)
         asked = 'max' if history.recent is None else history.recent
-        log(f'[DRAMA3] anchor+recent: chunk {index}: {history.anchor_count()} anchor(s) + '
+        log(f'[DRAMA3] anchor+recent: chunk {index}: {history.anchor_count()} anchor(s) '
+            + ('as references ' if history.reference_count else '') + '+ '
             f'{count} of {kept} recent take(s) (history_chunks {asked})'
             + (f', {kept - count} dropped to fit {limit} rows' if count < kept else ''),
             flush=True)
@@ -630,12 +639,13 @@ class Drama3Engine(HiggsV3Engine):
 
     def set_history(self, mode, chapters=None, seeds=None, directory=None,
                     min_lane=None, paragraph_starts=None, lane_scope=None,
-                    recent=None) -> None:
+                    recent=None, anchor_layout=None) -> None:
         """The next `render_many`'s history: `mode` none | previous | anchor+previous |
         anchor | anchor+recent, `chapters` {chunk index: chapter}, `seeds` [{chapter, text,
         path, role}] for a resumed chapter (and the real anchors). `recent` (CRU-88): how
-        many recent takes anchor+recent feeds, an int or 'max'/None. None clears it (the
-        worker does, after every batch)."""
+        many recent takes anchor+recent feeds, an int or 'max'/None. `anchor_layout` (the
+        voice's): `history` (None) or `references`, the real anchors in the system block.
+        None clears it (the worker does, after every batch)."""
         if mode is None:
             self._history = None
             return
@@ -659,7 +669,18 @@ class Drama3Engine(HiggsV3Engine):
             seeds = [{**seed, 'chapter': None} for seed in seeds or ()]
         elif any(seed.get('before') is not None for seed in seeds or ()):
             raise ValueError('a resume by gaps (`before` seeds) needs lane_scope book.')
+        layout = anchor_layout or 'history'
+        if layout not in ANCHOR_LAYOUTS:
+            raise ValueError(f'anchor_layout {layout!r} is not one of {list(ANCHOR_LAYOUTS)}.')
+        if layout == 'references' and not getattr(self.server, 'SUPPORTS_ANCHOR_REFERENCES',
+                                                  False):
+            raise ValueError(
+                f'anchor_layout references: this Drama 3 backend ({type(self.server).__name__}) '
+                'conditions on one reference clip and cannot take the anchors as system-block '
+                "references; render on sglang or MLX, or set the voice's anchor_layout to "
+                'history (`crucible voices anchor-layout <voice> history`).')
         history = ChapterHistory(mode, directory, self.SAMPLE_RATE, chapters, recent=recent)
+        history.anchor_layout = layout
         history.min_lane = int(min_lane) if min_lane else MIN_LANE_CHUNKS
         history.paragraph_starts = set(paragraph_starts or ())
         history.lane_scope = scope
@@ -681,7 +702,9 @@ class Drama3Engine(HiggsV3Engine):
             # history.chapters there always said 1: CRU-56, the 841-chunk book of 2026-12-10).
             log(f'[DRAMA3] history {mode}, lanes by {scope}: '
                 f'{len(set(book_chapters.values()) or {None})} chapter(s), '
-                f'{len(seeds or ())} resume seed(s), takes under {directory}', flush=True)
+                f'{len(seeds or ())} resume seed(s), takes under {directory}'
+                + (f'; {history.anchor_count()} anchor(s) as system-block references'
+                   if history.reference_count else ''), flush=True)
 
     def render_many(self, rows, in_flight=None, sampling_by_index=None,
                     take_by_index=None, *, tracker, width=None):

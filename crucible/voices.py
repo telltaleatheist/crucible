@@ -93,6 +93,13 @@ ANCHOR_FILE = "anchor.wav"
 ANCHOR_MAX_SECONDS = 30.0
 _ANCHOR_REQUIRED: dict[str, type] = {"file": str, "transcript": str, "seconds": object,
                                       "sha256": str}
+#: `[voice] anchor_layout` (Drama 3): where a render's anchors go in the prompt. `history`
+#: (the default, as before) lays each anchor in as a user/assistant turn ahead of the recent
+#: takes; `references` lays them in the system block as numbered references, Fish's own
+#: layout (Drama 3 tech report, Fig. 7/8), which voices finetuned that way are trained on.
+ANCHOR_LAYOUT_KEY = "anchor_layout"
+ANCHOR_LAYOUTS = ("history", "references")
+DEFAULT_ANCHOR_LAYOUT = "history"
 
 PINS_FILE = "pins.toml"
 RESERVED_VOICE_IDS = frozenset({"pins"})
@@ -434,6 +441,8 @@ class VoiceManifest:
     #: `[voice.anchor]` (CRU-75) / `[[voice.anchor]]` (CRU-88): the stored anchor clips in
     #: order of preference; empty: none.
     anchors: tuple[StoredAnchor, ...] = ()
+    #: `[voice] anchor_layout`; None states none, which is `history`.
+    anchor_layout: str | None = None
     weights_base: "VoiceManifest | None" = field(default=None, compare=False, repr=False)
     weights_aliases: "tuple[VoiceManifest, ...]" = field(
         default=(), compare=False, repr=False
@@ -455,6 +464,11 @@ class VoiceManifest:
         if not 0 <= at < len(self.anchors):
             return None
         return self.path.parent / self.id / self.anchors[at].file
+
+    @property
+    def effective_anchor_layout(self) -> str:
+        """Where this voice's anchors go: `history` unless the manifest states otherwise."""
+        return self.anchor_layout or DEFAULT_ANCHOR_LAYOUT
 
     def aliases(self) -> "tuple[VoiceManifest, ...]":
         return self.weights_aliases
@@ -513,6 +527,7 @@ class VoiceManifest:
             "pause_cap_s": self.pause_cap_s,
             "anchor": None if self.anchor is None else self.anchor.to_dict(),
             "anchors": [anchor.to_dict() for anchor in self.anchors],
+            "anchor_layout": self.effective_anchor_layout,
         }
 
 
@@ -1101,6 +1116,7 @@ def parse_document(
         pause_cap_s=(None if voice.get(PAUSE_CAP_KEY) is None
                      else float(voice[PAUSE_CAP_KEY])),
         anchors=_check_anchors(path, voice),
+        anchor_layout=voice.get(ANCHOR_LAYOUT_KEY),
     )
 
 
@@ -1188,10 +1204,24 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
     }
     check_table(
         f"{path.name} [voice]", scalars, _VOICE_REQUIRED,
-        {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str, PAUSE_CAP_KEY: object},
+        {TEST_KEY: bool, HISTORY_KEY: str, PACE_GUARD_KEY: str, PAUSE_CAP_KEY: object,
+         ANCHOR_LAYOUT_KEY: str},
         error=VoiceError
     )
     _check_anchors(path, voice)
+    layout = voice.get(ANCHOR_LAYOUT_KEY)
+    if layout is not None:
+        if layout not in ANCHOR_LAYOUTS:
+            raise VoiceError(
+                f"{path.name}: voice.anchor_layout {layout!r} is not one of "
+                f"{list(ANCHOR_LAYOUTS)}: `history` sends the anchors as earlier turns, "
+                "`references` as system-block references; leave it out for `history`"
+            )
+        if voice["narrator_engine"] != DRAMA3:
+            raise VoiceError(
+                f"{path.name}: voice.anchor_layout is for a {DRAMA3} voice; a "
+                f"{voice['narrator_engine']} voice renders with no anchors"
+            )
     cap = voice.get(PAUSE_CAP_KEY)
     if cap is not None:
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
@@ -1510,8 +1540,10 @@ def voice_document(manifest: VoiceManifest) -> tuple[dict[str, Any], list[str]]:
     elif manifest.anchors:
         # CRU-88: several anchors are written as [[voice.anchor]], in order.
         voice[ANCHOR_KEY] = [anchor.to_dict() for anchor in manifest.anchors]
+    if manifest.anchor_layout is not None:
+        voice[ANCHOR_LAYOUT_KEY] = manifest.anchor_layout
 
-    pace = {key: value for key, value in manifest.pace.to_dict().items() if value is not None}
+    pace ={key: value for key, value in manifest.pace.to_dict().items() if value is not None}
     if pace:
         voice["pace"] = pace
 
@@ -1698,6 +1730,17 @@ def write_home_voice(voice_id: str, document: dict[str, Any]) -> VoiceManifest:
         carried = _carried_anchor(voice_id, path)
         if carried is not None:
             document = {**document, "voice": {**voice, ANCHOR_KEY: carried}}
+    voice = document.get("voice")
+    if (isinstance(voice, dict) and ANCHOR_LAYOUT_KEY not in voice
+            and voice.get("narrator_engine") == DRAMA3):
+        # A reinstall (a retrained adapter) keeps the anchor layout its voice was set to.
+        try:
+            earlier = tomllib.loads(path.read_text(encoding="utf-8")).get("voice") or {}
+        except (OSError, ValueError):
+            earlier = {}
+        if earlier.get(ANCHOR_LAYOUT_KEY) in ANCHOR_LAYOUTS:
+            document = {**document, "voice": {**voice,
+                                              ANCHOR_LAYOUT_KEY: earlier[ANCHOR_LAYOUT_KEY]}}
     manifest = parse_document(document, path, voice_id)
 
     try:

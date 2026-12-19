@@ -55,7 +55,9 @@ def test_the_request_wins_and_is_reported_as_the_source() -> None:
     assert resolve_stream(anchors=9, available=2).used == 2           # what it has
     assert resolve_stream(anchors=2, available=4).to_dict() == {
         "history": {"value": "anchor", "source": "default"},
-        "anchors": {"value": 2, "source": "request", "available": 4, "used": 2}}
+        "anchors": {"value": 2, "source": "request", "available": 4, "used": 2},
+        "anchor_layout": {"value": "history", "source": "voice"}}
+    assert "anchor_layout" not in resolve_stream(history="none", available=4).to_dict()
     for bad in (-1, "max", True, 1.5):
         with pytest.raises(ValueError):
             resolve_stream(anchors=bad, available=1)
@@ -107,7 +109,8 @@ def test_a_drama3_voice_resolves_and_checks_only_the_anchors_it_feeds(tmp_path) 
     options = require_stream_options(voice, None, None)
     assert options.to_dict() == {
         "history": {"value": "anchor", "source": "default"},
-        "anchors": {"value": 1, "source": "default", "available": 3, "used": 1}}
+        "anchors": {"value": 1, "source": "default", "available": 3, "used": 1},
+        "anchor_layout": {"value": "history", "source": "voice"}}
     assert require_stream_options(_bare(), None, None).history == "none"
     (tmp_path / "ft" / "anchor-3.wav").unlink()           # the third isn't fed: no matter
     assert require_stream_options(voice, "anchor", 2).used == 2
@@ -169,6 +172,15 @@ def test_every_stream_batch_carries_the_anchor_seeds() -> None:
         for request in engine.requests:
             assert request["history"] == "anchor" and request["previous"] == [seed]
             assert request["historyDir"] == "/a" and request["items"][0]["stream"] is True
+            assert "anchorLayout" not in request                 # history layout: as before
+    finally:
+        loop.close()
+    refs, engine, loop = _session(resolve_stream(available=1, anchor_layout="references"),
+                                  [seed], "/a")
+    try:
+        assert refs.render_options["anchor_layout"]["value"] == "references"
+        refs._dispatch([Row(id="r", text="Hello.", take=0, sampling=None, slot=0)])
+        assert engine.requests[0]["anchorLayout"] == "references"
     finally:
         loop.close()
     plain, engine, loop = _session(resolve_stream(history="none", available=1))

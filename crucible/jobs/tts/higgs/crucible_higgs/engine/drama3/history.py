@@ -39,6 +39,10 @@ MODES = (NONE, PREVIOUS, ANCHOR_PREVIOUS, ANCHOR, ANCHOR_RECENT)
 ROLES = ('anchor', 'previous')
 #: The modes whose anchors are real recordings, seeded, never a take of this model.
 REAL_ANCHORS = (ANCHOR, ANCHOR_RECENT)
+#: Where the real anchors go in the prompt (the voice's `[voice] anchor_layout`): `history`
+#: lays each in as a user/assistant turn ahead of the recent takes (as before); `references`
+#: as numbered references in the system block (Fish's layout; voices finetuned that way).
+ANCHOR_LAYOUTS = ('history', 'references')
 #: `history_chunks` "max" keeps at most this many recent takes per run (CRU-88: a bounded
 #: list, so memory doesn't grow over a book); the fixed context trims below it.
 MAX_RECENT = 16
@@ -96,6 +100,16 @@ class ChapterHistory:
         self._previous: Dict[object, _Take] = {}
         #: A resume by gaps: chunk index -> the take that immediately precedes it.
         self.before: Dict[int, _Take] = {}
+        #: ANCHOR_LAYOUTS; set by the engine (`set_history(anchor_layout=...)`).
+        self.anchor_layout = 'history'
+
+    @property
+    def reference_count(self) -> int:
+        """How many leading takes of `takes_for` go in the system block as references: the
+        real anchors under the `references` layout, else none."""
+        if self.anchor_layout == 'references' and self.mode in REAL_ANCHORS:
+            return len(self._anchors)
+        return 0
 
     @property
     def active(self) -> bool:
@@ -191,6 +205,7 @@ class ChapterHistory:
                   else (used[len(used) // 2 - 1] + used[len(used) // 2]) / 2)
         return {'asked': 'max' if self.recent is None else int(self.recent),
                 'kept_limit': self.recent_limit, 'anchors': len(self._anchors),
+                'anchor_layout': self.anchor_layout,
                 'chunks': len(used), 'used_min': used[0] if used else None,
                 'used_median': middle, 'used_max': used[-1] if used else None,
                 'trimmed': len(trimmed),

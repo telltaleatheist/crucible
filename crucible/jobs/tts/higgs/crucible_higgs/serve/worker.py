@@ -2035,7 +2035,7 @@ class StreamServer:
     def generate_batch(self, items, language: str = 'en', retake=None,
                        band=None, width=None, history=None, previous=None,
                        history_dir=None, min_lane_chunks=None, lane_scope=None,
-                       history_chunks=None):
+                       history_chunks=None, anchor_layout=None):
         """Generate a batch of sentences (read-ahead). Emits one 'batch_item' per
         item (keyed by its caller-supplied index `i`) then a 'batch_done'. A failure
         is reported per item so one bad sentence never sinks the batch.
@@ -2135,7 +2135,11 @@ class StreamServer:
                                       directory=history_dir, min_lane=min_lane_chunks,
                                       paragraph_starts=paragraphs, lane_scope=lane_scope,
                                       **({} if history_chunks is None
-                                         else {'recent': history_chunks}))
+                                         else {'recent': history_chunks}),
+                                      # The voice's anchor_layout, sent only when it is
+                                      # `references` (anchors in the system block).
+                                      **({} if anchor_layout is None
+                                         else {'anchor_layout': anchor_layout}))
             except Exception as e:      # a bad resume seed refuses the whole batch
                 self._refuse_batch(items, f'history: {e}')
                 return
@@ -2577,6 +2581,7 @@ class StreamServer:
                     min_lane_chunks=request.get('minLaneChunks'),
                     lane_scope=request.get('laneScope'),
                     history_chunks=request.get('historyChunks'),
+                    anchor_layout=request.get('anchorLayout'),
                 )
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -

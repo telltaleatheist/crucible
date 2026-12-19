@@ -333,18 +333,23 @@ class StreamDrama3Options:
     available: int
     used: int
     sources: dict[str, str] = field(default_factory=dict)
+    #: The voice's `[voice] anchor_layout`: `history` (turns) or `references` (system block).
+    anchor_layout: str = "history"
 
     def to_dict(self) -> dict[str, Any]:
-        """The open answer's (and /v1/activity's) `render_options`."""
+        """The open answer's (and /v1/activity's) `render_options`; `anchor_layout` while
+        anchors are fed (history `anchor`)."""
         return {
             "history": {"value": self.history, "source": self.sources["history"]},
             "anchors": {"value": self.anchors, "source": self.sources["anchors"],
                         "available": self.available, "used": self.used},
+            **({"anchor_layout": {"value": self.anchor_layout, "source": "voice"}}
+               if self.history == "anchor" and self.used else {}),
         }
 
 
 def resolve_stream(*, history: str | None = None, anchors: int | str | None = None,
-                   available: int = 0) -> StreamDrama3Options:
+                   available: int = 0, anchor_layout: str = "history") -> StreamDrama3Options:
     """CRU-90: a stream's request over STREAM_DEFAULT_ANCHORS and the speed-first history
     default (`anchor` when `available` > 0 and the anchors asked for aren't 0, else `none`).
     Values are checked as a job's are (`check_anchors`, HISTORY_MODES); whether the stream can
@@ -367,4 +372,5 @@ def resolve_stream(*, history: str | None = None, anchors: int | str | None = No
         raise ValueError(f"history {chosen_history!r} is not one of {list(HISTORY_MODES)}")
     used = anchors_used(chosen_anchors, available) if chosen_history == "anchor" else 0
     return StreamDrama3Options(history=chosen_history, anchors=chosen_anchors,
-                               available=int(available), used=used, sources=sources)
+                               available=int(available), used=used, sources=sources,
+                               anchor_layout=anchor_layout)

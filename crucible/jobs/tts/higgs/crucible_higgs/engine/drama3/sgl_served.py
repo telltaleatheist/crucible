@@ -143,9 +143,13 @@ def history_codes() -> str:
 
 
 def build_request_body(request: SpeechRequest, previous_takes=None,
-                       codes_by_path=None) -> dict:
+                       codes_by_path=None, reference_count: int = 0) -> dict:
     """One chunk -> /v1/audio/speech's body: the text, the frame cap, the sampling, the
-    voice's reference clip (a zero-shot voice) and the history turns, oldest first."""
+    voice's reference clip (a zero-shot voice) and the history turns, oldest first.
+
+    `reference_count` (anchor_layout `references`): the first that many previous takes (the
+    real anchors) go unmarked, so upstream's builder lays them in the system block as
+    `[Reference n]` blocks, in order, after the voice's own clip; the rest stay turns."""
     body = {'input': request.text, 'response_format': 'wav',
             'max_new_tokens': int(request.max_new_tokens)}
     sampling = dict(request.sampling or {})
@@ -169,14 +173,15 @@ def build_request_body(request: SpeechRequest, previous_takes=None,
     elif not isinstance(voice, DefaultVoice):
         raise ValueError(
             f'Drama 3 takes a reference clip or no reference; got {type(voice).__name__}.')
-    for text, path in previous_takes or ():
+    for at, (text, path) in enumerate(previous_takes or ()):
+        mark = '' if at < reference_count else HISTORY_MARK
         codes = (codes_by_path or {}).get(os.path.abspath(path))
         if codes is not None:
             # The codes the take was generated from: nothing for the server to encode.
-            references.append({'vq_codes': codes, 'text': HISTORY_MARK + text})
+            references.append({'vq_codes': codes, 'text': mark + text})
         else:
             references.append({'data': _wav_b64(path), 'media_type': 'audio/wav',
-                               'text': HISTORY_MARK + text})
+                               'text': mark + text})
     if references:
         body['references'] = references
     return body
@@ -492,25 +497,31 @@ class SglServedBackend:
     #: writes them (the drama3-codes-key patch), before the vocoder's audio comes back.
     SUPPORTS_EARLY_CODES = True
 
+    #: anchor_layout `references`: the anchors ride unmarked references (system block).
+    SUPPORTS_ANCHOR_REFERENCES = True
+
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
-              history_anchor: bool = False, on_codes=None):
+              history_anchor: bool = False, on_codes=None, reference_count: int = 0):
         """One chunk -> (float32 mono, 44100). `text_chunk_size` is the audio.cpp surface's
         and has no meaning here (one request is one generation); `history_anchor` is the
-        MLX backend's prefix reuse, which this server can't do."""
+        MLX backend's prefix reuse, which this server can't do. `reference_count`: the
+        leading previous takes that go in the system block (build_request_body)."""
         with self._open_lock:
             if self._swapping:
                 raise Drama3ServerError('the server is swapping its adapter; try again')
             self._open_requests += 1
         try:
-            return self._speak(request, previous_takes=previous_takes, on_codes=on_codes)
+            return self._speak(request, previous_takes=previous_takes, on_codes=on_codes,
+                               reference_count=reference_count)
         finally:
             with self._open_lock:
                 self._open_requests -= 1
 
-    def _speak(self, request: SpeechRequest, *, previous_takes=None, on_codes=None):
+    def _speak(self, request: SpeechRequest, *, previous_takes=None, on_codes=None,
+               reference_count: int = 0):
         with self._codes_lock:
             known = dict(self._codes_by_path)
-        body = build_request_body(request, previous_takes, known)
+        body = build_request_body(request, previous_takes, known, reference_count)
         watcher = None
         if on_codes is not None and self.history_codes == 'generated':
             import uuid
@@ -554,8 +565,10 @@ class SglServedBackend:
         wall = time.perf_counter() - started
         seconds = len(audio) / float(rate)
         log(f'[DRAMA3] {len(request.text)} chars -> {seconds:.2f} s in {wall:.2f} s '
-            f'({len(previous_takes or ())} history turn(s), '
-            f'{int(seconds * FRAMES_PER_SECOND)} frames'
+            + (f'({reference_count} anchor reference(s), '
+               f'{len(previous_takes or ()) - reference_count} history turn(s), '
+               if reference_count else f'({len(previous_takes or ())} history turn(s), ')
+            + f'{int(seconds * FRAMES_PER_SECOND)} frames'
             + (f', codes {self.last_codes_lead_s:.2f} s before the audio'
                if codes is not None else '') + ')', flush=True)
         return audio, rate

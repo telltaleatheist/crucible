@@ -134,9 +134,11 @@ def cache_limit_gb() -> float:
     return value
 
 
-def row_request(request: SpeechRequest, previous_takes=None, history_anchor: bool = False):
+def row_request(request: SpeechRequest, previous_takes=None, history_anchor: bool = False,
+                reference_count: int = 0):
     """A SpeechRequest as the batcher's RowRequest (same voice and sampling rules as the
-    audio.cpp body)."""
+    audio.cpp body). `reference_count` (anchor_layout `references`): the first that many
+    previous takes (the real anchors) go in the system block, the rest stay turns."""
     from .mlx_batch import RowRequest
     sampling = dict(request.sampling or {})
     unknown = sorted(set(sampling) - {'temperature', 'top_p', 'top_k'})
@@ -158,14 +160,16 @@ def row_request(request: SpeechRequest, previous_takes=None, history_anchor: boo
     if seed is None:
         seed = int(time.time_ns() % (2 ** 31))
     top_k = sampling.get('top_k')
+    takes = tuple((str(text), os.path.abspath(path)) for text, path in previous_takes or ())
+    count = max(0, int(reference_count or 0))
     return RowRequest(
         text=request.text, seed=int(seed), max_frames=int(request.max_new_tokens),
         temperature=float(sampling.get('temperature', 1.0)),
         top_k=None if top_k is None else int(top_k),
         top_p=float(sampling.get('top_p', 0.9)),
         ref_audio=ref_audio, ref_text=ref_text,
-        history=tuple((str(text), os.path.abspath(path)) for text, path in previous_takes or ()),
-        history_anchor=bool(history_anchor and previous_takes))
+        history=takes[count:], references=takes[:count],
+        history_anchor=bool(history_anchor and takes[count:]))
 
 
 class MlxBatchedBackend:
@@ -173,6 +177,8 @@ class MlxBatchedBackend:
 
     #: Earlier takes are laid into a row's prompt as audio.cpp lays them (CRU-62).
     SUPPORTS_HISTORY = True
+    #: anchor_layout `references`: the anchors join the system block's references.
+    SUPPORTS_ANCHOR_REFERENCES = True
 
     def __init__(self, *, model_dir: str, width: int, overlay_dir: Optional[str] = None,
                  adapter_dir: Optional[str] = None):
@@ -280,11 +286,12 @@ class MlxBatchedBackend:
             self._batcher.remember_early_codes(path, codes)
 
     def speak(self, request: SpeechRequest, *, text_chunk_size: int = 0, previous_takes=None,
-              history_anchor: bool = False, on_codes=None):
+              history_anchor: bool = False, on_codes=None, reference_count: int = 0):
         """One chunk, rendered as one row of the running batch. `text_chunk_size` is
         accepted for the audio.cpp surface; a row is always one generation.
-        `previous_takes` (CRU-62): (text, wav path) of the chapter's earlier takes."""
-        row = row_request(request, previous_takes, history_anchor)
+        `previous_takes` (CRU-62): (text, wav path) of the chapter's earlier takes; the first
+        `reference_count` of them go in the system block (anchor_layout `references`)."""
+        row = row_request(request, previous_takes, history_anchor, reference_count)
         if on_codes is not None and history_codes() == 'generated':
             row.on_codes = on_codes
         future: Future = Future()

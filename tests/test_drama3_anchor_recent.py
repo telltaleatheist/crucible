@@ -324,3 +324,164 @@ def test_the_worker_takes_the_mode(worker) -> None:
     from crucible.drama3options import HISTORY_MODES
     from crucible.voices import HISTORY_MODES as VOICE_MODES
     assert all("anchor+recent" in m for m in (DRAMA3_HISTORY_MODES, HISTORY_MODES, VOICE_MODES))
+
+
+# ---- anchor_layout: the anchors as system-block references ----------------------------
+
+def _layout_voice(layout: str | None):
+    line = "" if layout is None else f'anchor_layout = "{layout}"\n'
+    text = _voice_text().replace('sample_rate = 44100\n', f'sample_rate = 44100\n{line}', 1)
+    return parse_voice(text, Path("ft.toml"), "ft")
+
+
+def test_the_manifest_takes_anchor_layout_and_refuses_anything_else() -> None:
+    plain = _layout_voice(None)
+    assert plain.anchor_layout is None and plain.effective_anchor_layout == "history"
+    assert plain.to_dict()["anchor_layout"] == "history"
+    assert "anchor_layout" not in voice_document(plain)[0]["voice"]   # nothing written
+    refs = _layout_voice("references")
+    assert refs.effective_anchor_layout == "references"
+    assert voice_document(refs)[0]["voice"]["anchor_layout"] == "references"
+    assert _layout_voice("history").effective_anchor_layout == "history"
+    with pytest.raises(VoiceError, match="anchor_layout 'system' is not one of"):
+        _layout_voice("system")
+
+
+def test_anchor_layout_is_set_shown_and_kept_over_a_reinstall(tmp_path, monkeypatch) -> None:
+    import tomllib
+
+    from crucible.cli.voices import cmd_voices_anchor_layout
+    from crucible.voices import write_home_voice
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.delenv("CRUCIBLE_VOICES_DIR", raising=False)
+    (home / "voices").mkdir(parents=True)
+    (home / "voices" / "ft.toml").write_text(_voice_text(), encoding="utf-8")
+    assert voiceanchor.set_anchor_layout("ft", "references").anchor_layout == "references"
+    again = write_home_voice("ft", tomllib.loads(_voice_text()))
+    assert again.anchor_layout == "references"                 # a retrained adapter keeps it
+    assert voiceanchor.set_anchor_layout("ft", "history").anchor_layout is None
+    assert "anchor_layout" not in (home / "voices" / "ft.toml").read_text(encoding="utf-8")
+    with pytest.raises(VoiceError):
+        voiceanchor.set_anchor_layout("ft", "turns")
+
+    class Args:
+        voice, layout = "ft", None
+    assert cmd_voices_anchor_layout(Args()) == 0
+    Args.layout = "references"
+    assert cmd_voices_anchor_layout(Args()) == 0
+    assert voiceanchor.load_voice("ft").anchor_layout == "references"
+
+
+def test_the_batch_request_names_references_only_and_only_with_anchors() -> None:
+    def build(history, layout):
+        return _batch_request(_params(), None, None, None, history, [], Path("/h"),
+                              anchor_layout=layout)
+    assert build("anchor+recent", "references")["anchorLayout"] == "references"
+    assert build("anchor", "references")["anchorLayout"] == "references"
+    assert build("anchor+recent", "history") == build("anchor+recent", None)  # as before
+    assert "anchorLayout" not in build("anchor+recent", "history")
+    assert "anchorLayout" not in build("previous", "references")
+    voice = _layout_voice("references")
+    from crucible.drama3options import Drama3Options
+    options = Drama3Options(engine="mlx", width=1, context_length=4096,
+                            history="anchor+recent", sampling={}, anchors=2)
+    seeds = [{"role": "anchor", "text": f"A{n}", "path": f"/a{n}"} for n in range(2)]
+    _, use = _anchor_seeds("ffmpeg", voice, Path("/s"), seeds, options)
+    assert use["layout"] == "references"
+
+
+def _layout_engine(worker, tmp_path, supports=True):
+    built, _ = _engine(worker, tmp_path, width=1)
+    _, _, served, _ = worker
+    asked = []
+
+    class Server:
+        SUPPORTS_HISTORY = True
+        SUPPORTS_ANCHOR_REFERENCES = supports
+
+        def speak(self, request, *, text_chunk_size, previous_takes=None, history_anchor=False,
+                  reference_count=0, **_extra):
+            asked.append(([t for t, _ in previous_takes or ()], reference_count, history_anchor))
+            return np.zeros(served.SAMPLES_PER_FRAME * 50, dtype=np.float32), 44100
+
+    built.server = Server()
+    return built, asked
+
+
+def test_references_send_the_anchors_first_as_references_and_the_rest_as_turns(
+        worker, tmp_path) -> None:
+    built, asked = _layout_engine(worker, tmp_path)
+    built.set_history("anchor+recent", chapters={n: None for n in range(4)},
+                      seeds=_anchor_seeds_for(tmp_path), directory=str(tmp_path / "h"),
+                      recent=2, anchor_layout="references")
+    list(built.render_many([(n, f"Chunk {n}.") for n in range(4)], tracker=None, width=1))
+    assert asked[0] == (["A0", "A1", "A2"], 3, False)
+    assert asked[3] == (["A0", "A1", "A2", "Chunk 1.", "Chunk 2."], 3, False)
+    assert built.history_report()["anchor_layout"] == "references"
+    # The default layout is today's: no reference_count, the anchor turn reused (MLX).
+    (tmp_path / "p").mkdir()
+    plain, asked = _layout_engine(worker, tmp_path / "p")
+    plain.set_history("anchor+recent", chapters={0: None},
+                      seeds=_anchor_seeds_for(tmp_path / "p"), directory=str(tmp_path / "ph"))
+    list(plain.render_many([(0, "Chunk 0.")], tracker=None, width=1))
+    assert asked == [(["A0", "A1", "A2"], 0, True)]
+
+
+def test_references_still_count_in_the_fixed_context(worker, tmp_path) -> None:
+    built, asked = _layout_engine(worker, tmp_path)
+    built.server.FIXED_CONTEXT = True
+    built.set_history("anchor+recent", chapters={n: None for n in range(6)},
+                      seeds=_anchor_seeds_for(tmp_path, 2, 10.0),
+                      directory=str(tmp_path / "h"), anchor_layout="references")
+    _, _, served, _ = worker
+    anchors_only = built._history.frames_for(None, served.FRAMES_PER_SECOND, 1, recent=0)
+    built.config.context_tokens = built.config.context_needed("Chunk 5.", anchors_only) + 130
+    list(built.render_many([(n, f"Chunk {n}.") for n in range(6)], tracker=None, width=1))
+    assert all(takes[:2] == ["A0", "A1"] and count == 2 for takes, count, _ in asked)
+    assert built.history_report()["trimmed"] > 0              # recent takes trimmed, not anchors
+
+
+def test_a_backend_without_references_refuses_the_layout(worker, tmp_path) -> None:
+    built, _ = _layout_engine(worker, tmp_path, supports=False)
+    with pytest.raises(ValueError, match="anchor_layout references"):
+        built.set_history("anchor+recent", chapters={0: None},
+                          seeds=_anchor_seeds_for(tmp_path), directory=str(tmp_path / "h"),
+                          anchor_layout="references")
+    with pytest.raises(ValueError, match="not one of"):
+        built.set_history("anchor", chapters={0: None}, seeds=_anchor_seeds_for(tmp_path),
+                          directory=str(tmp_path / "h"), anchor_layout="system")
+
+
+def test_sglang_body_leaves_the_anchors_unmarked_and_marks_the_rest(worker, tmp_path) -> None:
+    from crucible_higgs.engine.drama3 import sgl_served
+    from crucible_higgs.engine.protocol import DefaultVoice, SpeechRequest
+
+    takes = [(f"T{n}", str(_wav(tmp_path / f"t{n}.wav", 0.1))) for n in range(4)]
+    request = SpeechRequest(text="Hi.", voice=DefaultVoice(name="ft"), max_new_tokens=10)
+    import os
+    known = {os.path.abspath(takes[3][1]): [[1, 2]]}
+    before = sgl_served.build_request_body(request, takes, known)
+    assert before == sgl_served.build_request_body(request, takes, known, 0)  # unchanged
+    assert all(r["text"].startswith(sgl_served.HISTORY_MARK) for r in before["references"])
+    body = sgl_served.build_request_body(request, takes, known, 2)
+    texts = [r["text"] for r in body["references"]]
+    assert texts == ["T0", "T1", sgl_served.HISTORY_MARK + "T2", sgl_served.HISTORY_MARK + "T3"]
+    assert body["references"][3]["vq_codes"] == [[1, 2]]
+
+
+def test_mlx_rows_split_the_anchors_into_references(worker, tmp_path) -> None:
+    from crucible_higgs.engine.drama3 import mlx_served
+    from crucible_higgs.engine.protocol import DefaultVoice, SpeechRequest
+
+    takes = [(f"T{n}", str(tmp_path / f"t{n}.wav")) for n in range(3)]
+    request = SpeechRequest(text="Hi.", voice=DefaultVoice(name="ft"), max_new_tokens=10,
+                            seed=1)
+    row = mlx_served.row_request(request, takes, False, 2)
+    assert [t for t, _ in row.references] == ["T0", "T1"]
+    assert [t for t, _ in row.history] == ["T2"] and row.history_anchor is False
+    plain = mlx_served.row_request(request, takes, True)
+    assert plain.references == () and len(plain.history) == 3 and plain.history_anchor
+    only = mlx_served.row_request(request, takes[:2], False, 2)
+    assert only.history == () and only.history_anchor is False

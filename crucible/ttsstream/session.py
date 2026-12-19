@@ -331,7 +331,10 @@ class StreamSession:
         if self.drama3 is None or self.drama3.history != "anchor" or not self._anchor_seeds:
             return {}
         return {"history": "anchor", "previous": list(self._anchor_seeds),
-                **({} if self._history_dir is None else {"historyDir": self._history_dir})}
+                **({} if self._history_dir is None else {"historyDir": self._history_dir}),
+                # The voice's anchors as system-block references (sent only then).
+                **({"anchorLayout": "references"}
+                   if self.drama3.anchor_layout == "references" else {})}
 
     def _dispatch(self, batch: list[Row]) -> None:
         request = {

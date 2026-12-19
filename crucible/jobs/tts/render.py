@@ -612,6 +612,7 @@ def _anchor_seeds(ffmpeg: str, manifest: VoiceManifest, scratch: Path,
     chosen = own[:used] if own else _stored_anchor_seeds(ffmpeg, manifest, scratch, used)
     wanted = available if asked == "all" else int(asked)
     use = {"asked": asked, "asked_count": wanted, "available": available, "used": used,
+           "layout": manifest.effective_anchor_layout,
            "from": "job" if own else "voice",
            "source": "the job's own seeds" if own else f"{manifest.id!r}'s stored clips"}
     if used < wanted:
@@ -634,7 +635,10 @@ def _history_notes(history: str, seeds: list[dict[str, Any]], options: Any,
                      f"lanes); the anchors are {anchor_use['source']}")
     elif history == "anchor+recent":
         notes.append(f"history anchor+recent: every chunk is generated with "
-                     f"{anchor_use['used']} anchor recording(s) ({anchor_use['source']}), then "
+                     f"{anchor_use['used']} anchor recording(s) ({anchor_use['source']}"
+                     + ("; as system-block references"
+                        if anchor_use.get("layout") == "references" else "")
+                     + "), then "
                      f"up to {options.history_chunks} of its run's most recent accepted takes, "
                      "the oldest dropped first where the context is fixed"
                      + (f"; resuming {gaps} gap(s) from their seeds" if gaps else ""))
@@ -769,6 +773,7 @@ def _batch_request(
     min_lane_chunks: int | None = None,
     lane_scope: str | None = None,
     history_chunks: int | str | None = None,
+    anchor_layout: str | None = None,
 ) -> dict[str, Any]:
     on = history != "none"
     return {
@@ -785,6 +790,10 @@ def _batch_request(
         # CRU-88: anchor+recent's recent takes per chunk (an int, or "max").
         **({} if history != "anchor+recent" or history_chunks is None
            else {"historyChunks": history_chunks}),
+        # The voice's `anchor_layout`, only when it is `references` (the anchors go in the
+        # system block): a `history` voice's request is byte-identical to before.
+        **({} if history not in ("anchor", "anchor+recent") or anchor_layout != "references"
+           else {"anchorLayout": anchor_layout}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})
@@ -1264,6 +1273,7 @@ class TtsJobType:
             None if options is None else options.min_lane_chunks,
             None if options is None else options.lane_scope,
             None if options is None else options.history_chunks,
+            manifest.effective_anchor_layout,
         )
         for line in _history_notes(history, seeds, options, anchor_use):
             ctx.note(line)
@@ -1316,7 +1326,11 @@ class TtsJobType:
             },
             width=width,
             history=history,
-            **({} if options is None else {"render_options": options.to_dict()}),
+            **({} if options is None else {"render_options": {
+                **options.to_dict(),
+                **({} if anchor_use is None else {"anchor_layout": {
+                    "value": anchor_use["layout"], "source": "voice"}}),
+            }}),
             **({} if lanes is None else {"lanes": lanes}),
             # CRU-88: the anchors fed (of those asked and had) and the recent takes per chunk.
             **({} if anchor_use is None and history_use is None else {"history_use": {

@@ -27,7 +27,10 @@ from .voicecatalog import load_voice
 from .voices import (
     ANCHOR_FILE,
     ANCHOR_KEY,
+    ANCHOR_LAYOUT_KEY,
+    ANCHOR_LAYOUTS,
     ANCHOR_MAX_SECONDS,
+    DEFAULT_ANCHOR_LAYOUT,
     VoiceError,
     VoiceManifest,
     home_voice_path,
@@ -201,6 +204,19 @@ def add_zeroshot(voice_id: str, base_id: str, wav: Path, transcript: str,
     voice["weights_of"] = base.weights_of or base.id
     write_home_voice(voice_id, {"voice": voice})
     return set_anchor(voice_id, Path(wav), transcript)
+
+
+def set_anchor_layout(voice_id: str, layout: str) -> VoiceManifest:
+    """`[voice] anchor_layout`: `history` (stated as the default: the key is removed) or
+    `references` (the anchors go in the system block). Refused by name otherwise."""
+    if layout not in ANCHOR_LAYOUTS:
+        raise VoiceError(f"anchor layout {layout!r} is not one of {list(ANCHOR_LAYOUTS)}")
+    document, path = _home_document(voice_id)
+    if layout == DEFAULT_ANCHOR_LAYOUT:
+        document["voice"].pop(ANCHOR_LAYOUT_KEY, None)
+    else:
+        document["voice"][ANCHOR_LAYOUT_KEY] = layout
+    return _write(voice_id, document, path)
 
 
 def clear_anchor(voice_id: str) -> bool:

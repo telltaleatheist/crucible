@@ -91,6 +91,9 @@ class RowRequest:
     #: CRU-65: the first history take is the chapter's anchor (anchor+previous), so the
     #: prompt through its turn is the same for every chunk of the chapter and is reused.
     history_anchor: bool = False
+    #: anchor_layout `references`: (text, wav path) of the real anchors, in order, laid into
+    #: the system block as `[Reference n]` blocks after the voice's own clip (if any).
+    references: tuple = ()
     #: Send-on-codes (Owen, 2026-12-10): called once with the row's codes when it retires,
     #: before the codec decodes them (from the batch thread).
     on_codes: Optional[Callable] = None
@@ -339,6 +342,9 @@ class Drama3Batcher:
         self._early_codes: dict = {}
         self.history_codes_reused = 0
         self._prefix_cache: "OrderedDict" = OrderedDict()
+        #: anchor_layout `references`: the voice with the anchors added to its references,
+        #: one per (voice, anchors), so its system-block prefill is kept as a voice's is.
+        self._anchored_voices: "OrderedDict" = OrderedDict()
         self.prefix_hits = 0
         self.prefix_misses = 0
         # CRU-67: where the batch thread's time goes; prefill and decode stall every row.
@@ -474,6 +480,9 @@ class Drama3Batcher:
         # and laid in as a user/assistant turn before this chunk's (prompt.cpp; mlx-audio's
         # build_frames lays `history` out the same way).
         turns = [(text, self._codes_of(path)) for text, path in (request.history or ())]
+        if request.references:
+            voice = self._anchored_voice(
+                voice, [(text, self._codes_of(path)) for text, path in request.references])
         frames, system_rows = model.build_frames(voice.references, turns, request.text)
         if request.history_anchor and turns:
             caches, start = self._anchor_caches(voice, turns, request.text, frames, system_rows)
@@ -482,6 +491,21 @@ class Drama3Batcher:
         hidden = model._prefill(frames, caches, start, frames.shape[0])
         history = frames[-RAS_WINDOW:, 0][None]
         return caches, hidden, frames[None, -1:], history
+
+    def _anchored_voice(self, voice, anchors):
+        """anchor_layout `references`: `voice` with `anchors` [(text, codes)] after its own
+        references, as mlx-audio's own voice object, so build_frames lays them in the system
+        block and `_start_caches` keeps that block's prefill on it (bounded, LRU)."""
+        from mlx_audio.tts.models.fish_drama3.drama3 import _Voice
+        key = (id(voice), tuple(text for text, _ in voice.references)) + tuple((text, tuple(codes.shape), int(codes.sum().item()))
+                                   for text, codes in anchors)
+        found = self._anchored_voices.pop(key, None)
+        if found is None:
+            found = _Voice(list(voice.references) + list(anchors))
+        self._anchored_voices[key] = found
+        while len(self._anchored_voices) > PREFIX_CACHE_SIZE:
+            self._anchored_voices.popitem(last=False)
+        return found
 
     def _codes_of(self, path: str):
         """A take's codes, encoded once per file (CRU-65): the anchor is fed back with every
@@ -568,8 +592,9 @@ class Drama3Batcher:
         """Drop the kept prompt-prefix KV snapshots: they were computed through the weights a
         swapped-out adapter made, and a prompt prefilled through another adapter is not this
         voice's. The anchors' codes (the codec's, adapter-free) stay. Returns how many."""
-        dropped = len(self._prefix_cache)
+        dropped = len(self._prefix_cache) + len(self._anchored_voices)
         self._prefix_cache.clear()
+        self._anchored_voices.clear()     # their system-block prefill is the old adapter's
         return dropped
 
     def _join(self, request: RowRequest):

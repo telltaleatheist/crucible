@@ -320,6 +320,14 @@ class VoiceInfo(_Open):
         "--add` appends one), each `{seconds, sha256, transcript_preview}`. `history: anchor` "
         "and `anchor+recent` feed the first `anchors` of them (default 3).",
     )
+    anchor_layout: str | None = Field(
+        default=None,
+        description="Where a Drama 3 voice's anchors go in the prompt (`[voice] "
+        "anchor_layout`, `crucible voices anchor-layout`): `history` (the default) as earlier "
+        "user/assistant turns ahead of the recent takes; `references` as numbered references "
+        "in the system block, the layout a voice finetuned that way trained on. Null: not a "
+        "Drama 3 voice.",
+    )
     target_chars: int | None = Field(
         default=None,
         description="The chunk length this voice packs toward, in characters "
