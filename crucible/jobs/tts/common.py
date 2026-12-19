@@ -184,7 +184,8 @@ VOICE_ROW_FIELDS: dict[str, Any] = {
     "update_checked_at": None, "update_error": None,
     "sampling": None, "edge_fade_ms": None, "edges": None, "chunk_gap": None,
     "reference_seconds_cap": None, "allowed_controls": None,
-    "history_modes": ["none"], "anchor": None, "anchors": [], "target_chars": None,
+    "history_modes": ["none"], "anchor": None, "anchors": [], "anchor_layout": None,
+    "target_chars": None,
     "adapter": None, "base_revision": None,
 }
 
