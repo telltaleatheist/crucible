@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.98 — 2026-12-19
+
 - **A lease keeps a TTS voice loaded between jobs.** `POST /v1/holds {"model": "<voice id>"}` used to answer `404 unknown_model`; it now holds the voice on the card between back-to-back `tts` jobs (no reload, 1–2 min saved per job for Drama 3 on the PC), still stepping aside when another client needs the card. An `unload-voice` job ends the leases on its voice.
 - **A queue session can open on a TTS voice.** `POST /v1/queue/sessions {"model": "<voice id>"}` used to answer `404 unknown_model`; it now loads the voice for the session (a `load-voice` job, the session's `load_job`), opens once it is loaded, and keeps it until the session closes. `verb`, `max_params_b` and `context_tokens` are refused beside a voice (`400 not_a_text_model`).
 
