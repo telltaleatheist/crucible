@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.94 — 2026-12-19
+
 - **`GET /v1/voices` answers again.** 3.11.92 returned HTTP 500 for the voice list (a row carried `anchor_layout`, a field the row shape didn't know), which stopped BookForge renders that list voices first. Jobs were unaffected.
 
 ## 3.11.92 — 2026-12-18
