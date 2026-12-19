@@ -538,24 +538,25 @@ with a **lease**: `client.holdModel(model)` in the SDK, or `POST /v1/holds` (doc
 
 A voice is taken off the card after each job too. A client that sends several TTS jobs in a row
 for one voice (a test screen, a batch of chapters sent one job at a time) otherwise pays the
-voice's load before every job: for Drama 3 on the PC, 1–2 minutes with the GPU idle. A lease
-does not cover voices: as of 3.11.95, `POST /v1/holds` with a voice id is refused
-`404 unknown_model`. Hold the voice with a **queue session** instead (see "Queue sessions" above):
+voice's load before every job: for Drama 3 on the PC, 1–2 minutes with the GPU idle. Neither a
+lease nor a session's `model` takes a voice: as of 3.11.95 both refuse a voice id
+`404 unknown_model` (they know only the text models' manifests). Hold the voice with a **queue
+session that names no model** (see "Queue sessions" above):
 
-1. **Open a session that names the voice**, with an `idle_s` longer than your longest gap
-   between jobs:
+1. **Open a session with no `model`**, with an `idle_s` longer than your longest gap between
+   jobs:
 
    ```
    POST /v1/queue/sessions
    X-Crucible-Api: 1
-   {"act": "screen", "model": "mb-spin-screen", "idle_s": 900}
+   {"act": "screen", "idle_s": 900}
    ```
 
    It answers `202` with a `session_id`. If the lane is busy it is `queued`: follow
-   `GET /v1/queue/sessions/{id}/events` until `opened`. The voice is loaded for the session
-   before it reports open. A test voice may be named.
-2. **Send every job with the header** `X-Crucible-Session: <session_id>`. The voice stays on
-   the card between them, and each job goes ahead of anything else waiting.
+   `GET /v1/queue/sessions/{id}/events` until `opened`.
+2. **Send every job with the header** `X-Crucible-Session: <session_id>`. The first job loads
+   the voice; a session keeps what its items leave on the card for the next item, so the voice
+   stays loaded between them, and each job goes ahead of anything else waiting.
 3. **Close it when the run is done**: `DELETE /v1/queue/sessions/{id}`. Otherwise it closes by
    itself after `idle_s` with nothing in flight. For a long pause on your side,
    `POST /v1/queue/sessions/{id}/touch` keeps it open.
