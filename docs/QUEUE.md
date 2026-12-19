@@ -534,6 +534,37 @@ with a **lease**: `client.holdModel(model)` in the SDK, or `POST /v1/holds` (doc
 - A user's "unload" button is `POST /v1/jobs {"type": "unload-model", "model": "<id>"}`: it ends
   every lease on the model and takes it off the card.
 
+### Keep a TTS voice loaded across back-to-back jobs
+
+A voice is taken off the card after each job too. A client that sends several TTS jobs in a row
+for one voice (a test screen, a batch of chapters sent one job at a time) otherwise pays the
+voice's load before every job: for Drama 3 on the PC, 1–2 minutes with the GPU idle. A lease
+does not cover voices: as of 3.11.95, `POST /v1/holds` with a voice id is refused
+`404 unknown_model`. Hold the voice with a **queue session** instead (see "Queue sessions" above):
+
+1. **Open a session that names the voice**, with an `idle_s` longer than your longest gap
+   between jobs:
+
+   ```
+   POST /v1/queue/sessions
+   X-Crucible-Api: 1
+   {"act": "screen", "model": "mb-spin-screen", "idle_s": 900}
+   ```
+
+   It answers `202` with a `session_id`. If the lane is busy it is `queued`: follow
+   `GET /v1/queue/sessions/{id}/events` until `opened`. The voice is loaded for the session
+   before it reports open. A test voice may be named.
+2. **Send every job with the header** `X-Crucible-Session: <session_id>`. The voice stays on
+   the card between them, and each job goes ahead of anything else waiting.
+3. **Close it when the run is done**: `DELETE /v1/queue/sessions/{id}`. Otherwise it closes by
+   itself after `idle_s` with nothing in flight. For a long pause on your side,
+   `POST /v1/queue/sessions/{id}/touch` keeps it open.
+
+Opening a session while a job runs is safe: the session takes a place in the line and opens
+when the lane is free. Mind what it costs everyone else: while it is open, no other client's
+work runs (BookForge, ContentStudio and chats wait behind it), so open it for the run and
+close it promptly.
+
 ## More than one server
 
 The queue is per server: a session waits in one server's line, and nothing on the server side
