@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.99 — 2026-12-19
+
 - **A session's preloaded Drama 3 voice is the one its jobs render on.** A queue session's `load-voice` starts the voice at the machine's `[tts.drama3]` settings; a job that asked for anything else in the engine's launch (on the PC, `stall_guard_s: 0` against the setting's 3.0) restarted it, so the voice loaded twice (1–2 min). A job now renders on the running engine when it can serve the job: a narrower `width`, a lower `context_length` floor, or another `stall_guard_s` (sent with the batch). Another engine, weights or `history_codes`, a wider width or a higher floor still restarts it.
 - **`GET /v1/queue/sessions` lists the open and queued queue sessions.** It answered `405`; it now lists the open one first (with `last_activity` and the `idle_deadline` it would close idle at) and the queued ones in line order, so a session whose client died can be found. A queued session's `waiting_for` names the open session holding the lane (`code: "session_open"`, its `session_id`, `client` and `act`), and `GET /v1/queue` carries it as `open_session`.
 
