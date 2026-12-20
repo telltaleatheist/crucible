@@ -21,11 +21,14 @@ def register(routers: Routers, ctx: AppContext) -> None:
     async def list_queue(request: Request) -> dict[str, Any]:
         """What waits for the lane, in the order it will be offered it: the open queue
         session's items first, then first come, first served. A queue session waiting
-        to open is a row of kind `session`.
+        to open is a row of kind `session`; the session open now, which holds the lane,
+        is `open_session` (GET /v1/queue/sessions lists them all).
         """
         line = ctx.line
         line.touch(client=client_agent(request))
-        return {"items": line.rows(), "depth": len(line), "limits": limits()}
+        current = ctx.sessions.current()
+        return {"items": line.rows(), "depth": len(line), "limits": limits(),
+                "open_session": None if current is None else ctx.sessions.state(current)}
 
     @private.delete("/queue/{job_id}", response_model=QueueRemoved, responses=NOT_FOUND)
     async def remove_from_queue(job_id: str) -> dict[str, Any]:

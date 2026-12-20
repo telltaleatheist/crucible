@@ -164,10 +164,16 @@ class QueueWaitingFor(_Open):
     `keeping_calls_together`: it would take a resident model that keeps its calls
     together off the card, so that model's queued calls run first; `details` names the
     `model`, how many go `ahead` (`ahead_ids`) and whether its `turn_taken` already fixed
-    them, and `next_check_at` is null. Either way it leaves the line `expired` when its
+    them, and `next_check_at` is null. `session_open` (a queued session only): another
+    queue session holds the lane; `details` names it (`session_id`, `client`, `act`,
+    `model`, `last_activity`, `idle_deadline`), `since` is when it opened, and
+    `next_check_at` is null. A session whose client died holds the lane until it idles
+    out; its owner closes it with DELETE /v1/queue/sessions/{id}, an operator with
+    DELETE /v1/queue/{id}. Either way it leaves the line `expired` when its
     `max_wait_s` runs out."""
 
-    code: Literal["accelerator_busy", "memory_busy", "keeping_calls_together"]
+    code: Literal["accelerator_busy", "memory_busy", "keeping_calls_together",
+                  "session_open"]
     message: str
     details: dict[str, Any] | None
     since: str
@@ -198,6 +204,11 @@ class QueueList(_Open):
     items: list[QueueItem]
     depth: int
     limits: dict[str, Any]
+    open_session: "SessionState | None" = Field(
+        default=None,
+        description="The queue session open now, which holds the lane (its items go "
+        "first), as GET /v1/queue/sessions/{id} answers; null when none is open. It is "
+        "not a row of `items` and not counted in `depth`.")
 
 
 class QueueRemoved(_Open):
@@ -418,6 +429,11 @@ class SessionState(_Open):
     max_wait_s: int
     created: str
     opened_at: str | None
+    last_activity: str | None = Field(
+        default=None,
+        description="When it was last heard from: an item arrived or ran, something of "
+        "its was in flight, or its client touched it; a queued one's, when its client last "
+        "followed, read or touched it in the line.")
     idle_deadline: str | None
     first_work_deadline: str | None = Field(
         description="When an open session that has sent no work and no touch yet closes "
@@ -433,6 +449,17 @@ class SessionState(_Open):
     reason: str | None
     message: str | None
     error: dict[str, Any] | None
+    waiting_for: QueueWaitingFor | None = Field(
+        default=None,
+        description="A queued session's: what holds it back beyond its turn (a held "
+        "card, or `session_open`: the open session holding the lane). Absent once open.")
+
+
+class SessionList(_Open):
+    """`GET /v1/queue/sessions`: every queue session open or queued, the open one first
+    (it holds the lane), then the queued ones in line order. Closed ones are not listed."""
+
+    sessions: list[SessionState]
 
 
 class ActivityChatRow(_Open):

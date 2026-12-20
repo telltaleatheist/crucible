@@ -355,6 +355,44 @@ def test_one_session_is_open_at_a_time_and_the_next_waits_its_turn(
     client.delete(f"/v1/queue/sessions/{second['session_id']}", headers=theirs)
 
 
+def test_an_open_session_whose_client_died_can_be_found_and_named_by_who_waits(
+    client: TestClient, auth: dict[str, str]
+) -> None:
+    """CRU-94: an orphaned open session held the lane, and only /v1/activity showed it."""
+    mine, theirs = as_client(auth, "briefcase"), as_client(auth, "contentstudio")
+    first = open_session(client, mine)["session_id"]
+    second = open_session(client, theirs)["session_id"]
+
+    listed = client.get("/v1/queue/sessions", headers=auth)
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["sessions"]
+    assert [(r["session_id"], r["status"]) for r in rows] == [
+        (first, "open"), (second, "queued")]
+    assert rows[0]["client"] == "briefcase" and rows[0]["act"] == "analysis"
+    assert rows[0]["opened_at"] and rows[0]["last_activity"] and rows[0]["idle_deadline"]
+    assert rows[1]["last_activity"] and rows[1]["created"]
+
+    held = rows[1]["waiting_for"]
+    assert held["code"] == "session_open", held
+    assert {k: held["details"][k] for k in ("session_id", "client", "act")} == {
+        "session_id": first, "client": "briefcase", "act": "analysis"}
+    assert held["details"]["idle_deadline"] == rows[0]["idle_deadline"]
+    assert state(client, auth, second)["waiting_for"]["code"] == "session_open"
+    queue = client.get("/v1/queue", headers=auth).json()
+    assert queue["open_session"]["session_id"] == first
+    assert queue["items"][0]["waiting_for"]["details"]["session_id"] == first
+
+    refused = client.delete(f"/v1/queue/sessions/{first}", headers=theirs)
+    assert refused.status_code != 200, "only its owner closes it by this door"
+    client.delete(f"/v1/queue/sessions/{first}", headers=mine)
+    wait_for(lambda: state(client, auth, second)["status"] == "open",
+             "the second session to open once the first closed")
+    assert client.get("/v1/queue", headers=auth).json()["open_session"]["session_id"] == second
+    client.delete(f"/v1/queue/sessions/{second}", headers=theirs)
+    assert client.get("/v1/queue/sessions", headers=auth).json() == {"sessions": []}
+    assert client.get("/v1/queue", headers=auth).json()["open_session"] is None
+
+
 def test_a_restart_closes_the_open_session(
     make_client: Callable[..., TestClient], auth: dict[str, str]
 ) -> None:

@@ -59,7 +59,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> list[FakeNarratorEngine]:
             context_length=None,
             stall_guard=stall_guard,
             voices=voices,
-            mlx_total_bytes=FAKE_TOTAL_BYTES,
+            mlx_total_bytes=None if narrator_engine == "drama3" else FAKE_TOTAL_BYTES,
+            # A Drama 3 voice (CRU-94's session test) starts the fake too: the real
+            # backends' files are never opened, the fake's own script stands in for them.
+            audiocpp_server=FAKE_NARRATOR if narrator_engine == "drama3" else None,
+            drama3_cache_dir=drama3_cache_dir,
         )
         built.append(engine)
         return engine

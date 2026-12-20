@@ -297,6 +297,7 @@ def _record_batch(message: dict) -> None:
                         "retake": message.get("retake"),
                         "band": message.get("band"),
                         "width": message.get("width"),
+                        "stallGuardS": message.get("stallGuardS"),
                         "keys": sorted(message),
                         "items": len(message.get("items") or []),
                     }

@@ -17,7 +17,7 @@ from ...queuesessions import CLIENT, CLOSED, OPEN, QUEUED, QueueSession, who
 from .. import sse
 from ..caller import client_agent
 from ..context import AppContext, Routers
-from ..responses import NOT_FOUND, SessionState, SessionTicket
+from ..responses import NOT_FOUND, SessionList, SessionState, SessionTicket
 from ..schemas import SessionOpen
 
 
@@ -147,7 +147,25 @@ def register(routers: Routers, ctx: AppContext) -> None:
         session = ctx.sessions.get(session_id)
         if session.status == QUEUED:
             ctx.line.touch(job_id=session.id)
-        return ctx.sessions.state(session)
+        return _state(session)
+
+    def _state(session: QueueSession) -> dict[str, Any]:
+        state = ctx.sessions.state(session)
+        waiting = ctx.line.get(session.id) if session.status == QUEUED else None
+        if waiting is not None:
+            state["last_activity"] = waiting.seen.isoformat()
+            state["waiting_for"] = waiting.waiting_for()
+        return state
+
+    @private.get("/queue/sessions", response_model=SessionList)
+    async def list_sessions() -> dict[str, Any]:
+        """Every queue session open or queued: the open one first (it holds the lane, and
+        its `idle_deadline` says when it would close idle), then the queued ones in line
+        order, each queued one's `waiting_for` naming what holds it back. For finding a
+        session whose client died: its owner closes it with DELETE
+        /v1/queue/sessions/{id}, an operator with DELETE /v1/queue/{id}. Reading the list
+        touches nothing."""
+        return {"sessions": [_state(session) for session in ctx.sessions.live()]}
 
     @private.get("/queue/sessions/{session_id}/events", responses=NOT_FOUND)
     async def session_events(request: Request, session_id: str) -> StreamingResponse:

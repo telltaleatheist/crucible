@@ -245,6 +245,18 @@ class WaitingSession(Waiting):
 
     load_job: str | None = None
     loads: int = 0
+    # CRU-94: who holds the lane while it waits (QueueSessions.holding_the_lane).
+    lane_holder: Callable[[], dict[str, Any] | None] | None = None
+
+    def waiting_for(self) -> dict[str, Any] | None:
+        """A held card first; else, while another session is open, that session."""
+        found = super().waiting_for()
+        if found is not None or self.lane_holder is None:
+            return found
+        holder = self.lane_holder()
+        if holder is None or holder["details"]["session_id"] == self.job.id:
+            return None
+        return holder
 
 
 class WaitingLine:
@@ -411,6 +423,7 @@ class WaitingLine:
         item = WaitingSession(
             job=session,  # type: ignore[arg-type]
             request=None, max_wait_s=session.max_wait_s, submitted=now, seen=now,
+            lane_holder=self._sessions.holding_the_lane,
         )
         self._items.append(item)
         self._client_seen[session.client] = now

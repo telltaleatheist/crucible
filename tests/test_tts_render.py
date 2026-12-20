@@ -1047,6 +1047,94 @@ def test_a_session_on_a_voice_refuses_the_fields_only_a_text_model_takes(
         assert answer.json()["error"]["code"] == "not_a_text_model"
 
 
+DRAMA3_VOICE = "ds-test"
+
+DRAMA3_MANIFEST = """
+[voice]
+id = "ds-test"
+display = "Drama 3 checkpoint"
+kind = "checkpoint"
+narrator_engine = "drama3"
+language = "en"
+sample_rate = 24000
+test = true
+
+[voice.pace]
+target_chars = 400
+
+[voice.backends.cuda-linux]
+path = "{path}"
+identity = "a6f588691a13"
+memory_bytes_estimate = 8_000_000_000
+estimate_basis = "declared"
+estimate_note = "a test voice"
+max_chars = 500
+sampling = {{ temperature = 1.0, top_p = 0.9, top_k = 4097 }}
+"""
+
+
+@pytest.fixture
+def drama3_voice(home: Path, tmp_path: Path, tts_recipes: Path) -> str:  # noqa: F811
+    """A Drama 3 checkpoint voice on the PC's sglang path (CRU-94), its engine the fake."""
+    weights_dir = tmp_path / "drama3-weights"
+    weights_dir.mkdir()
+    (weights_dir / "codec.pth").write_bytes(b"codec")
+    voices = home / "voices"
+    voices.mkdir(parents=True, exist_ok=True)
+    (voices / f"{DRAMA3_VOICE}.toml").write_text(
+        DRAMA3_MANIFEST.format(path=weights_dir.as_posix()), encoding="utf-8")
+    from .conftest import write_env_stamp
+    spec = jobenv.tts_env("drama3", FAKE_BACKEND.kind)
+    shutil.copyfile(tts_recipes / "tts" / f"higgs-v3-{FAKE_BACKEND.kind}.txt",
+                    tts_recipes / "tts" / f"{spec.recipe_name}.txt")
+    directory = jobenv.env_dir(home, spec)
+    (directory / "bin").mkdir(parents=True, exist_ok=True)
+    (directory / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    write_env_stamp(home, spec, FAKE_BACKEND.kind)
+    return DRAMA3_VOICE
+
+
+def test_a_session_preload_of_a_drama3_voice_is_the_engine_its_jobs_render_on(
+    drama3_voice: str,
+    tts_client: TestClient,  # noqa: F811
+    auth: dict[str, str],
+    idle_card: None,  # noqa: F811
+    narrator: list[Any],
+    batch_log: Callable[[], list[dict[str, Any]]],
+) -> None:
+    """CRU-94, 2026-12-19 on owens-pc: a session's load-voice started ds-9800, and its first
+    job (stall_guard_s 0, the preload's the machine's 3.0) started a second engine. A job at
+    the defaults, one asking a narrower width and another stall guard, and the same job
+    twice all render on the one engine the session loaded."""
+    answer = tts_client.post(
+        "/v1/queue/sessions", headers=auth, json={"act": "tts", "model": drama3_voice})
+    assert answer.status_code == 202, answer.text
+    session_id, state = answer.json()["session_id"], answer.json()
+    deadline = time.monotonic() + 20
+    while state["status"] != "open" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        state = tts_client.get(f"/v1/queue/sessions/{session_id}", headers=auth).json()
+    assert state["status"] == "open", json.dumps(state)
+    assert len(narrator) == 1, "the session's load-voice started the engine"
+
+    def render(**params: Any) -> dict[str, Any]:
+        body = {"language": "en", "take": 0, "chunks": CHUNKS, **params}
+        events = run_job(tts_client, auth, type="tts", model=drama3_voice, params=body)
+        assert terminal(events)["event"] == "done", terminal(events)
+        return terminal(events)["data"]
+
+    render()
+    render(width=2, stall_guard_s=0.0)
+    render(width=2, stall_guard_s=0.0)
+    assert len(narrator) == 1, "every job rendered on the session's preloaded engine"
+    batches = batch_log()
+    assert [(b["width"], b["stallGuardS"]) for b in batches] == [
+        (None, None), (2, 0.0), (2, 0.0)]
+
+    close_queue_session(tts_client, auth, session_id)
+    assert _resident_kind(tts_client, auth) is None
+
+
 def test_a_queue_session_refuses_every_other_client_s_job(
     tts_client: TestClient,  # noqa: F811
     auth: dict[str, str],

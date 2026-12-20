@@ -147,7 +147,43 @@ def test_a_resident_zeroshot_voice_stays_for_a_job_with_other_options() -> None:
         launch={"serving_env": "mlx", "max_num_seqs": 4, "context_length": 4096,
                 "overlay_bits": None})
     assert engine is residency.voice_engine and residency.unloaded == []
-    assert any("keeping the resident zeroshot" in line for line in ctx.lines)
+    assert any("keeping the resident drama3-zeroshot" in line for line in ctx.lines)
+
+
+SGL_LEVERS = {"serving_env": "sglang", "max_num_seqs": 4, "context_length": 8192,
+              "overlay_bits": None, "overlay_scope": None, "history_codes": "generated",
+              "stall_guard_s": 3.0, "mlx_weights": None}
+
+
+def test_a_resident_voice_serves_a_narrower_width_lower_floor_and_another_guard() -> None:
+    """CRU-94: 2026-12-19 a session's load-voice started ds-9800 at stall guard 3.0 and the
+    first job, asking 0.0, restarted it. What the engine serves itself keeps it."""
+    from types import SimpleNamespace
+
+    from crucible.jobs.tts.render import _inside_the_engine
+    residency = _Residency(dict(SGL_LEVERS))
+    manifest = SimpleNamespace(id="ds-9800", kind="checkpoint")
+    launch = {**SGL_LEVERS, "max_num_seqs": 2, "context_length": 4096, "stall_guard_s": 0.0}
+    ctx = _Ctx()
+    engine = _job_type(residency)._make_resident(ctx, manifest, None, None, None,
+                                                 launch=launch)
+    assert engine is residency.voice_engine and residency.unloaded == []
+    assert any("keeping the resident ds-9800" in line for line in ctx.lines)
+    assert _inside_the_engine(SGL_LEVERS, launch) == {"width": 2, "stallGuardS": 0.0}
+    assert _inside_the_engine(SGL_LEVERS, dict(SGL_LEVERS)) == {}
+
+
+@pytest.mark.parametrize("change", [{"max_num_seqs": 6}, {"context_length": 16384},
+                                    {"history_codes": "reencode"}])
+def test_what_the_running_engine_cannot_serve_still_reloads_it(change: dict) -> None:
+    from types import SimpleNamespace
+    residency = _Residency(dict(SGL_LEVERS))
+    manifest = SimpleNamespace(id="ds-9800", kind="checkpoint")
+    with pytest.raises(Exception):
+        # Unloaded, the reload goes on to the card guard, which this stub can't answer.
+        _job_type(residency)._make_resident(_Ctx(), manifest, None, None, None,
+                                            launch={**SGL_LEVERS, **change})
+    assert residency.unloaded == ["ds-9800"]
 
 
 def test_a_resident_zeroshot_voice_on_another_engine_is_refused_not_unloaded() -> None:

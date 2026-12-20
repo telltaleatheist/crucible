@@ -224,9 +224,14 @@ queue session; keeping calls together only reorders what is already waiting.
 ## The whole queue
 
 - `GET /v1/queue`: `{items: [{position, job_id, type, model, client, client_ref, submitted,
-  waited_s, max_wait_s, expires_at, session, kind, waiting_for}], depth, limits}`.
-  `waiting_for` says the front item waits for a held card (above), or that it waits behind
-  the queued calls of a model that keeps its calls together, else null. `kind` is `"job"`,
+  waited_s, max_wait_s, expires_at, session, kind, waiting_for}], depth, limits,
+  open_session}`. `open_session` is the queue session open now (as
+  `GET /v1/queue/sessions/{id}` answers), or null; it is not a row of `items`.
+  `waiting_for` says the front item waits for a held card (above), that it waits behind
+  the queued calls of a model that keeps its calls together, or (a queued session) that
+  another session holds the lane (`session_open`), else null.
+- `GET /v1/queue/sessions`: every queue session open or queued, the open one first
+  ("Finding the session that holds the lane", below). `kind` is `"job"`,
   `"call"` (a queued chat or decision) or `"session"` (a queue session waiting to open,
   `job_id` `ses-…`). `session` names the queue session an item belongs to, or is null.
 - `DELETE /v1/queue/{job_id}`: remove one (reason `operator`). Given the open session's
@@ -415,6 +420,25 @@ Nothing from any other client runs:
 There is no pre-emption. A person who wants the server back ends the session (the desktop
 app's Queue, or `DELETE /v1/queue/{id}`).
 
+**Finding the session that holds the lane** (from the release after 3.11.98). A client that
+dies leaves its open session holding the lane until `idle_s` runs out.
+`GET /v1/queue/sessions` lists every session open or queued, the open one first, then the
+queued ones in line order: `{sessions: [{session_id, status, act, client, model, created,
+opened_at, last_activity, idle_deadline, first_work_deadline, …}]}` (each row is what
+`GET /v1/queue/sessions/{id}` answers; `idle_deadline` is when the open one would close
+idle). `GET /v1/queue` carries the open one as `open_session` (null when none is), beside
+its `items`. A queued session's `waiting_for` names it:
+
+```
+{"code": "session_open", "message": "the lane is held by session ses-… of foundry@… for 'pages', open since …",
+ "details": {"session_id": "ses-…", "client": "foundry@…", "act": "pages", "model": "…",
+             "last_activity": "…", "idle_deadline": "…"},
+ "since": "<when it opened>", "next_check_at": null}
+```
+
+Its owner closes it with `DELETE /v1/queue/sessions/{id}` (another client is refused); an
+operator ends it with `DELETE /v1/queue/{id}`.
+
 ### How a session ends
 
 | reason | when |
@@ -570,6 +594,17 @@ so nothing can take the voice off the card between your jobs (see "Queue session
    attributed to it (the session's `load_job`), and opens once it is loaded. A failed load ends
    the session `load_failed`. `verb`, `max_params_b` and `context_tokens` apply only to text
    models; beside a voice they are refused `400 not_a_text_model`.
+
+   A Drama 3 voice is loaded at this machine's `[tts.drama3]` settings (`load-voice` takes no
+   render options), which is what a job that names none renders at. A job whose options
+   the running engine can serve renders on it: a narrower `width` (the batch runs that
+   wide), a lower `context_length` floor, and any `stall_guard_s` (sent with the batch).
+   Another `engine`, `mlx_weights` or `history_codes`, a wider `width` or a higher floor
+   restarts the voice for that job (its events say `reloading <voice> for this job's
+   Drama 3 options …`), so set those in `[tts.drama3]` before opening the session if every
+   job needs them (2026-12-19: a session's preload of ds-9800 ran at the stall guard 3.0,
+   its first job asked for 0.0, and the voice loaded twice; from the release after
+   3.11.98 the job renders on the preloaded engine).
 2. **Send every job with the header** `X-Crucible-Session: <session_id>`. Each job goes ahead of
    anything else waiting, and the session keeps the voice loaded between them. A session that
    names no `model` keeps a voice too: its first job loads it.

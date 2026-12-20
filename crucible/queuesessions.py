@@ -208,6 +208,38 @@ class QueueSessions:
     def queued(self) -> list[QueueSession]:
         return [session for session in self._sessions.values() if session.status == QUEUED]
 
+    def live(self) -> list[QueueSession]:
+        """The open session, then the queued ones in line order (GET /v1/queue/sessions)."""
+        waiting = sorted(self.queued(), key=lambda s: (s.position is None, s.position or 0,
+                                                       s.created))
+        return ([] if self._open is None else [self._open]) + waiting
+
+    def holding_the_lane(self) -> dict[str, Any] | None:
+        """CRU-94: a queued session's ``waiting_for`` while another session is open: which
+        one holds the lane (its id, client and act), so a client whose open session was
+        orphaned (its client died) can be found and closed. None when no session is open."""
+        session = self._open
+        if session is None or session.opened_at is None:
+            return None
+        idle = self.idle_deadline(session)
+        return {
+            "code": "session_open",
+            "message": (
+                f"the lane is held by {session.describe()}. It closes when its client "
+                "closes it (DELETE /v1/queue/sessions/{id}), an operator ends it "
+                "(DELETE /v1/queue/{id}), or it goes idle"
+                + ("" if idle is None else f" at {idle.isoformat()}")
+            ),
+            "details": {
+                "session_id": session.id, "client": session.client, "act": session.act,
+                "model": session.model,
+                "last_activity": None if session.seen is None else session.seen.isoformat(),
+                "idle_deadline": None if idle is None else idle.isoformat(),
+            },
+            "since": session.opened_at.isoformat(),
+            "next_check_at": None,
+        }
+
     def in_flight(self, session: QueueSession) -> list[dict[str, Any]]:
         return self._in_flight(session)
 
@@ -548,6 +580,7 @@ class QueueSessions:
             "max_wait_s": session.max_wait_s,
             "created": session.created.isoformat(),
             "opened_at": None if session.opened_at is None else session.opened_at.isoformat(),
+            "last_activity": None if session.seen is None else session.seen.isoformat(),
             "idle_deadline": None if idle is None else idle.isoformat(),
             "first_work_deadline": None if unused is None else unused.isoformat(),
             "max_hold_deadline": None if hold is None else hold.isoformat(),

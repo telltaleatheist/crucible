@@ -600,7 +600,9 @@ class Drama3Engine(HiggsV3Engine):
         temperature 0.8. The first take under the threshold wins; if none is, the take with
         the shortest longest pause. Retakes never carry the codes hook: it fired on the
         first take and the lane has moved on."""
-        limit = getattr(self.config, 'stall_guard_s', DEFAULT_STALL_GUARD_S)
+        limit = getattr(self, '_stall_guard_batch', None)
+        if limit is None:
+            limit = getattr(self.config, 'stall_guard_s', DEFAULT_STALL_GUARD_S)
         if not limit or limit <= 0:
             return audio
         longest = self._longest_interior_pause(audio)
@@ -638,6 +640,16 @@ class Drama3Engine(HiggsV3Engine):
             log(f'[DRAMA3] stall guard: chunk {index}: no retake beat the first take '
                 f'(longest pause {best_longest:.2f} s); kept it', flush=True)
         return best
+
+    def set_stall_guard(self, seconds) -> None:
+        """CRU-94: the next batch's stall guard (seconds, 0 off) over the one this engine
+        started with (`DRAMA3_STALL_GUARD_S`), so a job asking another guard renders on the
+        resident engine instead of restarting it. None goes back to the started one (the
+        worker clears it after every batch)."""
+        if seconds is not None and (isinstance(seconds, bool)
+                                    or not isinstance(seconds, (int, float)) or seconds < 0):
+            raise ValueError(f'stall guard {seconds!r} is a number of seconds, 0 for off')
+        self._stall_guard_batch = None if seconds is None else float(seconds)
 
     # ---- render history (CRU-62) -------------------------------------------------
 

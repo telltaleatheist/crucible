@@ -105,6 +105,19 @@ def test_threshold_zero_never_checks():
     assert len(server.requests) == 1 and len(audio) == len(STALLED)
 
 
+def test_a_batch_guard_overrides_the_started_one_until_cleared():
+    """CRU-94: a job's stall guard rides on its batch, so the resident engine serves it."""
+    built = _build(FakeServer(STALLED), stall_guard_s=3.0)
+    built.set_stall_guard(0)
+    _render(built)
+    assert len(built.server.requests) == 1, "guard 0 for this batch: never checked"
+    built.set_stall_guard(None)
+    _render(built)
+    assert len(built.server.requests) > 2, "cleared: the started guard 3.0 retakes again"
+    with pytest.raises(ValueError):
+        built.set_stall_guard(-1)
+
+
 def test_edge_silence_never_triggers():
     server = FakeServer(_clip(("s", 5.0), 1.0, ("s", 0.3), 1.0, ("s", 5.0)))
     _render(_build(server))

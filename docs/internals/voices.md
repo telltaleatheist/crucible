@@ -458,6 +458,18 @@ saved back as a home voice once lost it with no line in `not_carried`. Voice ids
 - `itemTake: true` on `ready` means this worker build reads per-item
   `sampling` and `take`. Without it a rung is silently dropped (measured
   2026-09-15: take 0 and take 1 were byte-identical).
+- **A Drama 3 job on a resident engine started otherwise** (CRU-63/94,
+  `jobs/tts/render.py`). The job's `Drama3Options.launch()` is compared with the
+  resident voice's `levers` (what `drama3_launch` started it with; a `load-voice`,
+  a session's preload included, starts at `[tts.drama3]`). `_served_inside` drops
+  what the running engine serves itself: `stall_guard_s` (sent as the batch's
+  `stallGuardS`; the worker's `_with_stall_guard` sets
+  `Drama3Engine.set_stall_guard` for that batch and clears it after), a narrower
+  `max_num_seqs` (the batch's `width`, narrator's `parse_width`) and a lower or
+  equal `context_length` floor. `_inside_the_engine` builds those batch fields,
+  empty when the engine was started as the job asks. Anything left (engine,
+  weights, history codes, a wider width, a higher floor) unloads and restarts the
+  voice; a zero-shot voice is never unloaded for it (CRU-68).
 
 ## The narrator voices document (`narratorvoices`)
 

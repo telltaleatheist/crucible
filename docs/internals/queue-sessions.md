@@ -33,14 +33,14 @@ them.
 
 | file | what |
 |---|---|
-| `crucible/queuesessions.py` | `QueueSession` (one session's state) and `QueueSessions` (the registry: the open one, the queued ones, the last 200 closed). Membership (`member`, `item`), refusals (`refuse_if_held` → `server_busy`, `refuse_call_if_held` → `session_open`), `due()` (idle, max hold, its stream gone), `state()`. **Every state change goes through `QueueSessions._say`**, which records the event on the session's own stream and wakes its followers: that is where a server-wide publish hook belongs. |
+| `crucible/queuesessions.py` | `QueueSession` (one session's state) and `QueueSessions` (the registry: the open one, the queued ones, the last 200 closed). Membership (`member`, `item`), refusals (`refuse_if_held` → `server_busy`, `refuse_call_if_held` → `session_open`), `due()` (idle, max hold, its stream gone), `state()`, `live()` (the open one, then the queued in line order: `GET /v1/queue/sessions`) and `holding_the_lane()` (a queued session's `waiting_for`, `session_open`, CRU-94). **Every state change goes through `QueueSessions._say`**, which records the event on the session's own stream and wakes its followers: that is where a server-wide publish hook belongs. |
 | `crucible/sessionqueue.py` | `admit_session` (the pump opening the session at the front, loading its model first) and `SessionCloser.end`, the one way an open session ends: its waiting items leave the line `session_closed`, a stream inside it closes, the card is settled. |
-| `crucible/jobs/line.py` | the line holds a waiting session as a `WaitingSession` (kind `session`); `ordered()` puts the open session's items first; every item knows its `session`. |
+| `crucible/jobs/line.py` | the line holds a waiting session as a `WaitingSession` (kind `session`), whose `waiting_for` falls back to `lane_holder` (`QueueSessions.holding_the_lane`) when no card wait is recorded; `ordered()` puts the open session's items first; every item knows its `session`. |
 | `crucible/queuepump.py` | each step expires the line, closes a session that is `due()`, then walks the line; while a session is open it offers only that session's items. Steps never overlap (`POST /v1/queue/sessions` takes a step of its own so an idle server answers `open` at once). |
 | `crucible/admission.py` | `JobRequest.session`; `refuse_if_held` names the open session for anyone else's job (a queued one waits); a session item waits only behind the session's own items. The job records its session (`job.session`). |
 | `crucible/callqueue.py` | queued chats and decisions carry their session; `take_a_turn` lets a session item past the line. |
 | `crucible/settle.py` | the open session is a holder (`Held("a session", …)`), checked right after "a job"; a waiting session whose model is resident counts like a waiting call. |
-| `crucible/api/routes/sessions.py` | the five routes. |
+| `crucible/api/routes/sessions.py` | the six routes (`GET /v1/queue/sessions` lists the live ones; `GET /v1/queue` carries the open one as `open_session`, routes/queue.py). |
 | `crucible/api/caller.py` | `queue_session(request, sessions)`: the session a request is an item of. |
 | `crucible/api/streamturn.py` | a TTS stream's turn: its session (opened for it if need be), then its voice (loaded in the session). |
 

@@ -2151,6 +2151,28 @@ class StreamServer:
             return
         self._generate_batch_rows(items, language, tracker, width, streaming)
 
+    def _with_stall_guard(self, seconds, items, run):
+        """CRU-94: a batch's `stallGuardS`, the job's Drama 3 stall guard when the engine
+        was started with another one (Crucible sends it only then), set for this batch and
+        cleared after it whatever happens. Absent, the batch runs as before."""
+        if seconds is None:
+            run()
+            return
+        setter = getattr(self.orph, 'set_stall_guard', None)
+        if setter is None:
+            self._refuse_batch(items, 'stallGuardS is the Drama 3 stall guard, and the '
+                                      'loaded engine has none')
+            return
+        try:
+            setter(seconds)
+        except ValueError as exc:
+            self._refuse_batch(items, f'stallGuardS: {exc}')
+            return
+        try:
+            run()
+        finally:
+            setter(None)
+
     def _generate_batch_rows(self, items, language, tracker, width, streaming=False):
         """generate_batch past its batch-level refusals (split out for CRU-62, so a
         history batch can be wrapped in set_history / clear)."""
@@ -2569,7 +2591,8 @@ class StreamServer:
                 # None-meaning-absent, then parsed - `parse_retake` refuses a
                 # non-boolean rather than coercing it, and `batch_tracker`
                 # refuses `retake` with no band by name.
-                self.generate_batch(
+                self._with_stall_guard(request.get('stallGuardS'), request.get('items', []),
+                                       lambda: self.generate_batch(
                     request.get('items', []),
                     language=request.get('language', 'en'),
                     retake=request.get('retake'),
@@ -2582,7 +2605,7 @@ class StreamServer:
                     lane_scope=request.get('laneScope'),
                     history_chunks=request.get('historyChunks'),
                     anchor_layout=request.get('anchorLayout'),
-                )
+                ))
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -
                 # whatever was in flight has seen it. Reaching it here means that work

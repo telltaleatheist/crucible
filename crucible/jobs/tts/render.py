@@ -155,7 +155,9 @@ class TtsParams(BaseModel):
         ge=1,
         description="How many chunks are in flight at once. Null sends none, and the "
         "engine renders at the width it was started at; on cuda-linux a width above "
-        "the voice's serving width is refused `width_over_serving`.",
+        "the voice's serving width is refused `width_over_serving`. A Drama 3 voice "
+        "resident at a wider width renders this job at this width without a restart; "
+        "a narrower one is restarted at this width.",
     )
     history: Literal["none", "previous", "anchor+previous", "anchor",
                      "anchor+recent"] | None = Field(
@@ -229,7 +231,8 @@ class TtsParams(BaseModel):
         description="Drama 3 stall guard: a chunk whose longest pause inside the speech "
         "(not the lead or tail silence) is over this many seconds is re-rendered, up to twice "
         "(a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. "
-        "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds.",
+        "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. A resident voice started "
+        "at another guard renders this job at this one, without a restart.",
     )
     mlx_weights: Literal["4bit", "8bit", "int4"] | None = Field(
         default=None,
@@ -762,6 +765,39 @@ def _require_item_take(engine: NarratorEngine, take: int, sampling: Any) -> None
         )
 
 
+def _served_inside(lever: str, started: Any, wanted: Any) -> bool:
+    """CRU-94: whether a Drama 3 engine started at `started` serves a job's `wanted` launch
+    lever without a restart. The stall guard is sent with the batch (`stallGuardS`); a
+    narrower width is the batch's own `width` (narrator's `parse_width`: at most the started
+    width); a context floor at or under the started one is already met (the engine grows
+    past its floor when a chunk needs it). Anything else (the engine, its weights, history
+    codes, a wider width, a higher floor) is the engine's own and still reloads it.
+    2026-12-19 on owens-pc: a session's load-voice started ds-9800 at the machine's stall
+    guard 3.0, the first job asked 0.0, and the voice loaded twice."""
+    if lever == "stall_guard_s":
+        return True
+    if lever in ("max_num_seqs", "context_length"):
+        return (isinstance(started, int) and isinstance(wanted, int)
+                and wanted <= started)
+    return False
+
+
+def _inside_the_engine(levers: dict[str, Any], launch: dict[str, Any] | None) -> dict[str, Any]:
+    """What a job running inside a resident Drama 3 engine started otherwise tells it on
+    the batch (CRU-94): its narrower `width` and its own `stallGuardS`. Empty when the
+    engine was started as the job asks, so such a batch is byte-identical to before."""
+    if launch is None:
+        return {}
+    told: dict[str, Any] = {}
+    started, wanted = levers.get("max_num_seqs"), launch.get("max_num_seqs")
+    if isinstance(started, int) and isinstance(wanted, int) and wanted < started:
+        told["width"] = wanted
+    guard = launch.get("stall_guard_s")
+    if guard is not None and guard != levers.get("stall_guard_s"):
+        told["stallGuardS"] = float(guard)
+    return told
+
+
 def _batch_request(
     params: TtsParams,
     sampling: Any,
@@ -1142,6 +1178,8 @@ class TtsJobType:
                 self._render(
                     ctx, params, engine, resident.sample_rate, ffmpeg,
                     manifest, spec, band, width, options,
+                    _inside_the_engine(resident.levers or {},
+                                       None if options is None else options.launch()),
                 )
             except EngineWouldNotStop as exc:
                 ctx.note(str(exc))
@@ -1166,6 +1204,14 @@ class TtsJobType:
             resident = self._residency.resident_voice
             levers = (resident.levers or {}) if resident is not None else {}
             differs = {k: (levers.get(k), v) for k, v in launch.items() if levers.get(k) != v}
+            # CRU-94: what the running engine serves itself (a narrower width, a lower
+            # context floor, another stall guard) is no reason to restart it.
+            served = {k: d for k, d in differs.items() if _served_inside(k, *d)}
+            if served:
+                ctx.warming(f"keeping the resident {manifest.id}; this job's "
+                            + ", ".join(f"{k} {b!r}" for k, (_, b) in served.items())
+                            + " run inside it")
+                differs = {k: d for k, d in differs.items() if k not in served}
             if differs and manifest.kind == "zeroshot":
                 # CRU-68: a zero-shot voice can't come back without load-voice's clip, so it
                 # is never unloaded for a job's options: a width or context floor runs inside
@@ -1248,6 +1294,7 @@ class TtsJobType:
         band: dict[str, float] | None,
         width: int | None,
         options: Any = None,
+        inside: dict[str, Any] | None = None,
     ) -> None:
         sampling = take_sampling(manifest, params.take)
         if options is not None and options.sampling:
@@ -1274,7 +1321,7 @@ class TtsJobType:
             None if options is None else options.lane_scope,
             None if options is None else options.history_chunks,
             manifest.effective_anchor_layout,
-        )
+        ) | (inside or {})
         for line in _history_notes(history, seeds, options, anchor_use):
             ctx.note(line)
 

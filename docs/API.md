@@ -122,6 +122,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `GET /v1/prompting/{name}.md` | One prompting guide as markdown, by guide name or by any model id it covers. |
 | `GET /v1/queue` | What waits for the lane, in the order it will be offered it: the open queue session's items first, then first come, first served. |
 | `GET /v1/queue/events` | Every change to the queue, for a dashboard: a `snapshot` first, then `added`, `moved`, `started` and `removed` as they happen. |
+| `GET /v1/queue/sessions` | Every queue session open or queued: the open one first (it holds the lane, and its `idle_deadline` says when it would close idle), then the queued ones in line order, each queued one's `waiting_for` naming what holds it back. |
 | `POST /v1/queue/sessions` | Ask for the server for a run of requests you cannot know in advance. |
 | `GET /v1/queue/sessions/{session_id}` | Where the session stands: queued (and where), open (what it has run and has in flight, when it would go idle), or closed and why. |
 | `DELETE /v1/queue/sessions/{session_id}` | End your session (reason `client`): an open one closes and the card is settled before this answers; a queued one leaves the line. |
@@ -598,7 +599,7 @@ Jobs, calls and queue sessions that find the server busy wait here (waiting is t
 
 ### `GET /v1/queue`
 
-What waits for the lane, in the order it will be offered it: the open queue session's items first, then first come, first served. A queue session waiting to open is a row of kind `session`.
+What waits for the lane, in the order it will be offered it: the open queue session's items first, then first come, first served. A queue session waiting to open is a row of kind `session`; the session open now, which holds the lane, is `open_session` (GET /v1/queue/sessions lists them all).
 
 *Door:* token + `X-Crucible-Api: 1`
 
@@ -611,6 +612,7 @@ What waits for the lane, in the order it will be offered it: the open queue sess
 | `items` | array of QueueItem | yes | — |  |
 | `depth` | integer | yes | — |  |
 | `limits` | object | yes | — |  |
+| `open_session` | SessionState or null | no | — | The queue session open now, which holds the lane (its items go first), as GET /v1/queue/sessions/{id} answers; null when none is open. It is not a row of `items` and not counted in `depth`. |
 
 ### `GET /v1/queue/events`
 
@@ -1140,6 +1142,20 @@ Store one file (multipart field `file`) for a later job. Answers a `blob_id`, it
 
 One client holding the server for a run of requests it cannot know in advance: it waits in the line, opens, runs its items back to back with nothing from anyone else in between, and closes. Not a TTS stream session. docs/QUEUE.md says how an app uses one.
 
+### `GET /v1/queue/sessions`
+
+Every queue session open or queued: the open one first (it holds the lane, and its `idle_deadline` says when it would close idle), then the queued ones in line order, each queued one's `waiting_for` naming what holds it back. For finding a session whose client died: its owner closes it with DELETE /v1/queue/sessions/{id}, an operator with DELETE /v1/queue/{id}. Reading the list touches nothing.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+*Answers:* `200` SessionList
+
+**Answer `200`** (`application/json`), the body:
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `sessions` | array of SessionState | yes | — |  |
+
 ### `POST /v1/queue/sessions`
 
 Ask for the server for a run of requests you cannot know in advance. It waits in the line like any queued item and answers at once with a ticket; follow `GET /v1/queue/sessions/{id}/events` for `opened`. While it is open, nothing from any other client runs. `max_params_b` in place of `model` opens with the model this server registered for `verb` (default: the `act` when it names a sized verb, else `generate`), capped at that size; the ticket's `model` names the one chosen. `model` may name a TTS voice (GET /v1/voices): it is loaded for the session by a load-voice job when it is not resident, and stays loaded between the session's `tts` jobs; `verb`, `max_params_b` and `context_tokens` are refused beside a voice (`not_a_text_model`). `act` is your own label for the run.
@@ -1197,6 +1213,7 @@ Where the session stands: queued (and where), open (what it has run and has in f
 | `max_wait_s` | integer | yes | — |  |
 | `created` | string | yes | — |  |
 | `opened_at` | string or null | yes | — |  |
+| `last_activity` | string or null | no | — | When it was last heard from: an item arrived or ran, something of its was in flight, or its client touched it; a queued one's, when its client last followed, read or touched it in the line. |
 | `idle_deadline` | string or null | yes | — |  |
 | `first_work_deadline` | string or null | yes | — | When an open session that has sent no work and no touch yet closes `unused` (90 s after it opened, whatever its idle_s); null once it has sent any or been touched, and while it is queued or closed. |
 | `max_hold_deadline` | string or null | yes | — |  |
@@ -1208,6 +1225,7 @@ Where the session stands: queued (and where), open (what it has run and has in f
 | `reason` | string or null | yes | — |  |
 | `message` | string or null | yes | — |  |
 | `error` | object or null | yes | — |  |
+| `waiting_for` | QueueWaitingFor or null | no | — | A queued session's: what holds it back beyond its turn (a held card, or `session_open`: the open session holding the lane). Absent once open. |
 
 ### `DELETE /v1/queue/sessions/{session_id}`
 
@@ -1236,6 +1254,7 @@ End your session (reason `client`): an open one closes and the card is settled b
 | `max_wait_s` | integer | yes | — |  |
 | `created` | string | yes | — |  |
 | `opened_at` | string or null | yes | — |  |
+| `last_activity` | string or null | no | — | When it was last heard from: an item arrived or ran, something of its was in flight, or its client touched it; a queued one's, when its client last followed, read or touched it in the line. |
 | `idle_deadline` | string or null | yes | — |  |
 | `first_work_deadline` | string or null | yes | — | When an open session that has sent no work and no touch yet closes `unused` (90 s after it opened, whatever its idle_s); null once it has sent any or been touched, and while it is queued or closed. |
 | `max_hold_deadline` | string or null | yes | — |  |
@@ -1247,6 +1266,7 @@ End your session (reason `client`): an open one closes and the card is settled b
 | `reason` | string or null | yes | — |  |
 | `message` | string or null | yes | — |  |
 | `error` | object or null | yes | — |  |
+| `waiting_for` | QueueWaitingFor or null | no | — | A queued session's: what holds it back beyond its turn (a held card, or `session_open`: the open session holding the lane). Absent once open. |
 
 ### `GET /v1/queue/sessions/{session_id}/events`
 
@@ -2045,7 +2065,7 @@ Renders a batch of text chunks with a TTS voice, one FLAC per chunk. It loads th
 | `chunks` | array of TtsChunk | yes | — | The text to render, one FLAC per chunk; at least one, indexes unique. |
 | `retake` | boolean | no | `False` | true renders through the guarded arm, which re-rolls a chunk whose pace falls outside `band`; it then needs `band` (`retake_without_band`). false renders bare. |
 | `band` | object or null | no | `null` | The pace band in characters per second: `pace_chars_per_sec`, `min_chars_per_sec`, `max_chars_per_sec`, all three, positive, min < pace < max (`band_malformed`). Never read off the voice: the caller states it. |
-| `width` | integer or null | no | `null` | How many chunks are in flight at once. Null sends none, and the engine renders at the width it was started at; on cuda-linux a width above the voice's serving width is refused `width_over_serving`. |
+| `width` | integer or null | no | `null` | How many chunks are in flight at once. Null sends none, and the engine renders at the width it was started at; on cuda-linux a width above the voice's serving width is refused `width_over_serving`. A Drama 3 voice resident at a wider width renders this job at this width without a restart; a narrower one is restarted at this width. |
 | `history` | `'none'` or `'previous'` or `'anchor+previous'` or `'anchor'` or `'anchor+recent'` or null | no | `null` | Render history (Drama 3): `previous` generates each chunk with its chapter's previous accepted take, text and audio; `anchor+previous` adds the chapter's first; `anchor` generates every chunk with REAL recordings of the narrator as its only earlier takes (`previous` seeds with role `anchor`, else the voice's stored anchor clips; neither is refused `anchor_missing`), no previous take, no lanes; `anchor+recent` feeds every chunk those real recordings and then the most recent `history_chunks` accepted takes of its run (lanes as anchor+previous, no anchor chunk); `none` renders each chunk alone. Null uses `[tts.drama3] history` (default none). A voice of another engine refuses anything but none (`history_unsupported`). |
 | `history_chunks` | integer or `'max'` or null | no | `null` | Drama 3 with `anchor+recent` (CRU-88): how many of the run's most recent accepted takes each chunk is fed after the anchors, 0 or more, or `max` (as many as fit, from the last 16). Where the context is fixed (sglang) the oldest are dropped until the chunk fits. Null uses `[tts.drama3] history_chunks`, else 3. |
 | `anchors` | integer or `'all'` or null | no | `null` | Drama 3 with `anchor` or `anchor+recent` (CRU-88): how many of the voice's anchors to feed, in manifest order (first = most preferred), 0 or more, or `all`; 0 under `anchor+recent` is history only (`anchor` needs 1). More than the voice has uses what it has (`done.history_use` says so). Null uses `[tts.drama3] anchors`, else 3. |
@@ -2055,7 +2075,7 @@ Renders a batch of text chunks with a TTS voice, one FLAC per chunk. It loads th
 | `overlay_bits` | `4` or `8` or `16` or null | no | `null` | Drama 3 on mlx, a fused fine-tune: the precision its overlay runs at, 8 (the default), 4, or 16 for bf16 as trained (slower). Null uses `[tts.drama3] overlay_bits`, else 8. A resident voice at another precision is reloaded. |
 | `overlay_scope` | `'backbone'` or `'all'` or null | no | `null` | Drama 3 on mlx: which overlay linears `overlay_bits` re-quantizes: `backbone` (the default; the tower, the fine acoustic detail, stays bf16) or `all`. Null uses `[tts.drama3] overlay_scope`, else backbone. |
 | `history_codes` | `'generated'` or `'reencode'` or null | no | `null` | Drama 3 on mlx with history: how earlier takes are fed back, as the codes they were generated from (`generated`, the default, faster) or their audio re-encoded (`reencode`, as audio.cpp does). Null uses `[tts.drama3] history_codes`, else generated. A resident voice started the other way is reloaded. |
-| `stall_guard_s` | number or null | no | `null` | Drama 3 stall guard: a chunk whose longest pause inside the speech (not the lead or tail silence) is over this many seconds is re-rendered, up to twice (a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. |
+| `stall_guard_s` | number or null | no | `null` | Drama 3 stall guard: a chunk whose longest pause inside the speech (not the lead or tail silence) is over this many seconds is re-rendered, up to twice (a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. A resident voice started at another guard renders this job at this one, without a restart. |
 | `mlx_weights` | `'4bit'` or `'8bit'` or `'int4'` or null | no | `null` | Drama 3 on mlx: which weights it runs, the 4-bit build (`4bit`, the default, 22 GB), the 8-bit (`8bit`, about 42 GB, pulled with `crucible install tts --narrator-engine drama3-mlx --mlx-weights 8bit`), or the 4-bit build with the PC's exact int4 dense and tower layers over it (`int4`, the trained base adapter voices already run on). Null uses `[tts.drama3] mlx_weights`, else 4bit. A resident voice running the other weights is reloaded (a zero-shot voice is refused: load it again with load-voice, which uses the machine's setting). Adapter voices run 4bit only. |
 | `lane_scope` | `'book'` or `'chapter'` or null | no | `null` | Drama 3 with anchor+previous: the lane plan. `book` (the default): one anchor, the job's first chunk, and `width` lanes over the whole job, balanced by characters, each seam moved to a chapter start within 10% of a lane, else a paragraph start; a lane's previous take carries across a chapter inside it. `chapter`: an anchor and its lanes per chapter. Null uses `[tts.drama3] lane_scope`, else book. |
 | `min_lane_chunks` | integer or null | no | `null` | Drama 3 with anchor+previous: the shortest lane a chapter is split into after its anchor. Null uses `[tts.drama3] min_lane_chunks` (default 3); lanes of 4 are preferred where they still fill the width. |
@@ -3604,6 +3624,7 @@ One job waiting in the server's queue.
 | `items` | array of QueueItem | yes | — |  |
 | `depth` | integer | yes | — |  |
 | `limits` | object | yes | — |  |
+| `open_session` | SessionState or null | no | — | The queue session open now, which holds the lane (its items go first), as GET /v1/queue/sessions/{id} answers; null when none is open. It is not a row of `items` and not counted in `depth`. |
 
 ### `QueueRemoved`
 
@@ -3625,11 +3646,11 @@ How long this request may wait in the server's line.
 
 ### `QueueWaitingFor`
 
-Why an item waits beyond its turn. `accelerator_busy`: it is at the front and the lane is free, but memory on the accelerator is held by a process this Crucible does not own; `message` is the guard's sentence naming the holder (pid, name and bytes, or the unattributed bytes), and the item is checked again at `next_check_at`. `memory_busy`: the same, for host memory: the model's measured footprint does not fit in what this machine has available until other programs let go. `keeping_calls_together`: it would take a resident model that keeps its calls together off the card, so that model's queued calls run first; `details` names the `model`, how many go `ahead` (`ahead_ids`) and whether its `turn_taken` already fixed them, and `next_check_at` is null. Either way it leaves the line `expired` when its `max_wait_s` runs out.
+Why an item waits beyond its turn. `accelerator_busy`: it is at the front and the lane is free, but memory on the accelerator is held by a process this Crucible does not own; `message` is the guard's sentence naming the holder (pid, name and bytes, or the unattributed bytes), and the item is checked again at `next_check_at`. `memory_busy`: the same, for host memory: the model's measured footprint does not fit in what this machine has available until other programs let go. `keeping_calls_together`: it would take a resident model that keeps its calls together off the card, so that model's queued calls run first; `details` names the `model`, how many go `ahead` (`ahead_ids`) and whether its `turn_taken` already fixed them, and `next_check_at` is null. `session_open` (a queued session only): another queue session holds the lane; `details` names it (`session_id`, `client`, `act`, `model`, `last_activity`, `idle_deadline`), `since` is when it opened, and `next_check_at` is null. A session whose client died holds the lane until it idles out; its owner closes it with DELETE /v1/queue/sessions/{id}, an operator with DELETE /v1/queue/{id}. Either way it leaves the line `expired` when its `max_wait_s` runs out.
 
 | field | type | required | default | what it is |
 | --- | --- | --- | --- | --- |
-| `code` | `'accelerator_busy'` or `'memory_busy'` or `'keeping_calls_together'` | yes | — |  |
+| `code` | `'accelerator_busy'` or `'memory_busy'` or `'keeping_calls_together'` or `'session_open'` | yes | — |  |
 | `message` | string | yes | — |  |
 | `details` | object or null | yes | — |  |
 | `since` | string | yes | — |  |
@@ -3767,6 +3788,14 @@ A command, typed on the server itself, that runs it as a machine service.
 | `status` | string | yes | — |  |
 | `since` | string | yes | — |  |
 
+### `SessionList`
+
+`GET /v1/queue/sessions`: every queue session open or queued, the open one first (it holds the lane), then the queued ones in line order. Closed ones are not listed.
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `sessions` | array of SessionState | yes | — |  |
+
 ### `SessionOpen`
 
 `POST /v1/queue/sessions`: ask for the server for a run of requests. `act` has no default.
@@ -3798,6 +3827,7 @@ A queue session: one client's claim on the server for a run of requests. Not a T
 | `max_wait_s` | integer | yes | — |  |
 | `created` | string | yes | — |  |
 | `opened_at` | string or null | yes | — |  |
+| `last_activity` | string or null | no | — | When it was last heard from: an item arrived or ran, something of its was in flight, or its client touched it; a queued one's, when its client last followed, read or touched it in the line. |
 | `idle_deadline` | string or null | yes | — |  |
 | `first_work_deadline` | string or null | yes | — | When an open session that has sent no work and no touch yet closes `unused` (90 s after it opened, whatever its idle_s); null once it has sent any or been touched, and while it is queued or closed. |
 | `max_hold_deadline` | string or null | yes | — |  |
@@ -3809,6 +3839,7 @@ A queue session: one client's claim on the server for a run of requests. Not a T
 | `reason` | string or null | yes | — |  |
 | `message` | string or null | yes | — |  |
 | `error` | object or null | yes | — |  |
+| `waiting_for` | QueueWaitingFor or null | no | — | A queued session's: what holds it back beyond its turn (a held card, or `session_open`: the open session holding the lane). Absent once open. |
 
 ### `SessionTicket`
 
