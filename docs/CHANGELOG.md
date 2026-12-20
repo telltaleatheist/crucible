@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.100 — 2026-12-19
+
 - **Drama 3 on the PC sends a chunk while the previous one's audio is still decoding.** On sglang each chunk spent ~2.7 s of its ~11 s after its codes existed, in the vocoder and the transfer, and its lane sent nothing meanwhile. With history `none`, `anchor`, or `anchor+recent` with `history_chunks: 0`, a chunk now goes out as soon as an earlier take's codes exist, never more than `width` generating at once (`[DRAMA3] lane N: sent chunk X on chunk Y's codes`). Every request is built as before, so the output doesn't change; modes that feed the previous take into the next chunk keep their strict order. A job's `vocoder_overlap: false` turns it off. The Mac is unchanged.
 
 ## 3.11.99 — 2026-12-19
