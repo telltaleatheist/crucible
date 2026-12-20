@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **Drama 3 on the PC sends a chunk while the previous one's audio is still decoding.** On sglang each chunk spent ~2.7 s of its ~11 s after its codes existed, in the vocoder and the transfer, and its lane sent nothing meanwhile. With history `none`, `anchor`, or `anchor+recent` with `history_chunks: 0`, a chunk now goes out as soon as an earlier take's codes exist, never more than `width` generating at once (`[DRAMA3] lane N: sent chunk X on chunk Y's codes`). Every request is built as before, so the output doesn't change; modes that feed the previous take into the next chunk keep their strict order. A job's `vocoder_overlap: false` turns it off. The Mac is unchanged.
+
 ## 3.11.99 — 2026-12-19
 
 - **A session's preloaded Drama 3 voice is the one its jobs render on.** A queue session's `load-voice` starts the voice at the machine's `[tts.drama3]` settings; a job that asked for anything else in the engine's launch (on the PC, `stall_guard_s: 0` against the setting's 3.0) restarted it, so the voice loaded twice (1–2 min). A job now renders on the running engine when it can serve the job: a narrower `width`, a lower `context_length` floor, or another `stall_guard_s` (sent with the batch). Another engine, weights or `history_codes`, a wider width or a higher floor still restarts it.

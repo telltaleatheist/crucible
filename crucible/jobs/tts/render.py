@@ -234,6 +234,14 @@ class TtsParams(BaseModel):
         "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. A resident voice started "
         "at another guard renders this job at this one, without a restart.",
     )
+    vocoder_overlap: bool | None = Field(
+        default=None,
+        description="Drama 3 on sglang (the PC): send a lane's next chunk as soon as the "
+        "current chunk's codes exist, while its audio is still being decoded. Only with "
+        "history none, anchor, or anchor+recent with history_chunks 0, where no request can "
+        "depend on whether an earlier take is kept; every request is built exactly as "
+        "without it. Null is on; false keeps every lane waiting for its audio.",
+    )
     mlx_weights: Literal["4bit", "8bit", "int4"] | None = Field(
         default=None,
         description="Drama 3 on mlx: which weights it runs, the 4-bit build (`4bit`, the "
@@ -435,7 +443,7 @@ def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
                                 "lane_scope",
                                 "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s",
-                                "mlx_weights", "history_chunks", "anchors")
+                                "mlx_weights", "history_chunks", "anchors", "vocoder_overlap")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -830,6 +838,8 @@ def _batch_request(
         # system block): a `history` voice's request is byte-identical to before.
         **({} if history not in ("anchor", "anchor+recent") or anchor_layout != "references"
            else {"anchorLayout": anchor_layout}),
+        # Vocoder overlap is on unless the job turns it off: a default batch is unchanged.
+        **({"vocoderOverlap": False} if params.vocoder_overlap is False else {}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
             | ({} if sampling is None else {"sampling": sampling})

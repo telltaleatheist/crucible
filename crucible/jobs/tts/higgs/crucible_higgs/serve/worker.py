@@ -2173,6 +2173,32 @@ class StreamServer:
         finally:
             setter(None)
 
+    def _with_vocoder_overlap(self, on, items, run):
+        """A batch's `vocoderOverlap` (Drama 3 on sglang): false keeps every lane waiting for
+        its take's audio before it sends the next chunk; Crucible sends it only then. Set for
+        this batch and cleared after it whatever happens. Absent, the batch runs as before
+        (overlap where the engine finds it safe)."""
+        if on is None:
+            run()
+            return
+        setter = getattr(self.orph, 'set_vocoder_overlap', None)
+        if setter is None:
+            if on is False:
+                run()                   # an engine without overlap never overlaps
+                return
+            self._refuse_batch(items, 'vocoderOverlap is Drama 3\'s, and the loaded engine '
+                                      'has none')
+            return
+        try:
+            setter(on)
+        except ValueError as exc:
+            self._refuse_batch(items, f'vocoderOverlap: {exc}')
+            return
+        try:
+            run()
+        finally:
+            setter(None)
+
     def _generate_batch_rows(self, items, language, tracker, width, streaming=False):
         """generate_batch past its batch-level refusals (split out for CRU-62, so a
         history batch can be wrapped in set_history / clear)."""
@@ -2592,7 +2618,9 @@ class StreamServer:
                 # non-boolean rather than coercing it, and `batch_tracker`
                 # refuses `retake` with no band by name.
                 self._with_stall_guard(request.get('stallGuardS'), request.get('items', []),
-                                       lambda: self.generate_batch(
+                                       lambda: self._with_vocoder_overlap(
+                    request.get('vocoderOverlap'), request.get('items', []),
+                    lambda: self.generate_batch(
                     request.get('items', []),
                     language=request.get('language', 'en'),
                     retake=request.get('retake'),
@@ -2605,7 +2633,7 @@ class StreamServer:
                     lane_scope=request.get('laneScope'),
                     history_chunks=request.get('historyChunks'),
                     anchor_layout=request.get('anchorLayout'),
-                ))
+                )))
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -
                 # whatever was in flight has seen it. Reaching it here means that work

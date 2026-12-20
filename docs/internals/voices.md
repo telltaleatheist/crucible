@@ -470,6 +470,21 @@ saved back as a home voice once lost it with no line in `not_carried`. Voice ids
   empty when the engine was started as the job asks. Anything left (engine,
   weights, history codes, a wider width, a higher floor) unloads and restarts the
   voice; a zero-shot voice is never unloaded for it (CRU-68).
+- **Drama 3 vocoder overlap on sglang** (`engine/drama3/overlap.py`,
+  `Drama3Engine._overlap_mode`). sgl-omni writes a request's codes (the drama3-codes-key
+  patch, renamed into place whole) before its vocoder stage decodes them (~2.7 s a chunk on
+  owens-pc). With history none or anchor, the render pool runs twice the width of requests
+  and a `GenerationGate` keeps `width` of them generating: a request takes a slot before
+  it is sent and gives it back on its codes or its answer, once. With anchor+recent and
+  `history_chunks` 0, a lane sends its next chunk on the current take's codes while the run
+  holds no recent take (a lane primed by a resume seed renders its first chunk in order).
+  Modes that feed the previous take (previous, anchor+previous, anchor+recent with recent
+  takes) keep their strict order. Requests are built exactly as without overlap; the only
+  body difference is the codes-key reference, which the server drops before the prompt.
+  A job's `vocoder_overlap: false` (the batch's `vocoderOverlap`, `_with_vocoder_overlap`)
+  turns it off; a stopped batch cancels the gate, so no waiting request is sent. The log
+  says `[DRAMA3] lane N: sent chunk X on chunk Y's codes` and a summary per batch. MLX and
+  audio.cpp are untouched (no `SUPPORTS_VOCODER_OVERLAP`).
 
 ## The narrator voices document (`narratorvoices`)
 

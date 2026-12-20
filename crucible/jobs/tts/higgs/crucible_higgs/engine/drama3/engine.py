@@ -524,9 +524,8 @@ class Drama3Engine(HiggsV3Engine):
             # in the system block, the rest stay turns. The system block is the reused prefix
             # then (MLX), so no turn is an anchor turn.
             history_kwargs.update(reference_count=references, history_anchor=False)
-        audio, _rate = self.server.speak(request, text_chunk_size=len(clean) + 1,
-                                         **history_kwargs,
-                                         **({'on_codes': hook} if hook is not None else {}))
+        audio, _rate = self._speak(request, index, hook, text_chunk_size=len(clean) + 1,
+                                   **history_kwargs)
         audio = self._stall_guarded(audio, request, clean, index, seed, take,
                                     history_kwargs, hook is not None)
         frames = len(audio) // served.SAMPLES_PER_FRAME
@@ -623,8 +622,8 @@ class Drama3Engine(HiggsV3Engine):
                 max_new_tokens=request.max_new_tokens,
                 seed=self._request_seed(seed, index, STALL_TAKE_BASE + 2 * take + n - 1),
                 sampling=sampling)
-            again, _rate = self.server.speak(retake, text_chunk_size=len(clean) + 1,
-                                             **history_kwargs)
+            again, _rate = self._speak(retake, index, None, text_chunk_size=len(clean) + 1,
+                                       **history_kwargs)
             longest = self._longest_interior_pause(again)
             if longest < best_longest:
                 best, best_longest, best_n = again, longest, n
@@ -650,6 +649,58 @@ class Drama3Engine(HiggsV3Engine):
                                     or not isinstance(seconds, (int, float)) or seconds < 0):
             raise ValueError(f'stall guard {seconds!r} is a number of seconds, 0 for off')
         self._stall_guard_batch = None if seconds is None else float(seconds)
+
+    # ---- vocoder overlap (overlap.py) ----------------------------------------------
+
+    def _speak(self, request, index, hook=None, **kwargs):
+        """One request to the backend. Under a batch's generation gate (vocoder overlap) it
+        waits for a slot first and gives the slot back on its codes or its answer, whichever
+        is first; the request itself is built exactly as without the gate. `hook` is a
+        lane's send-on-codes callback (`_lane_on_codes`), passed on unchanged."""
+        gate = getattr(self, '_gate', None)
+        if gate is None:
+            return self.server.speak(request, **kwargs,
+                                     **({'on_codes': hook} if hook is not None else {}))
+        ticket = gate.enter(index)
+
+        def on_codes(codes, ticket=ticket, hook=hook):
+            ticket.on_codes()
+            if hook is not None:
+                hook(codes)
+
+        try:
+            return self.server.speak(request, on_codes=on_codes, **kwargs)
+        finally:
+            ticket.done()
+
+    def set_vocoder_overlap(self, on) -> None:
+        """The next batch's vocoder overlap: None (the default) is on wherever it is safe
+        (`_overlap_mode`), False keeps every lane waiting for its audio. The worker clears it
+        after every batch."""
+        if on is not None and not isinstance(on, bool):
+            raise ValueError(f'vocoder overlap {on!r} is true or false')
+        self._vocoder_overlap_batch = on
+
+    def _overlap_mode(self, history, width) -> Optional[str]:
+        """'pool' (history none or anchor: the shared render pool, slots as lanes), 'lanes'
+        (anchor+recent with history_chunks 0: each lane may run one chunk ahead) or None
+        (strict order). Only on a backend that reports a take's codes before its audio and
+        decodes in a separate stage (sglang, SUPPORTS_VOCODER_OVERLAP) with history from the
+        generated codes (the drama3-codes-key patch writes them then). Never where the next
+        request could depend on whether the current take is kept: previous, anchor+previous
+        and anchor+recent with recent takes keep their order."""
+        if getattr(self, '_vocoder_overlap_batch', None) is False:
+            return None
+        server = getattr(self, 'server', None)
+        if (not getattr(server, 'SUPPORTS_VOCODER_OVERLAP', False)
+                or getattr(server, 'history_codes', None) != 'generated'
+                or int(width) < 1):
+            return None
+        if history is None or history.mode == ANCHOR:
+            return 'pool'
+        if history.mode == ANCHOR_RECENT and history.recent == 0:
+            return 'lanes'
+        return None
 
     # ---- render history (CRU-62) -------------------------------------------------
 
@@ -760,12 +811,47 @@ class Drama3Engine(HiggsV3Engine):
             yield out
 
     def _render_rows(self, rows, in_flight, sampling_by_index, take_by_index, tracker, width):
+        """The batch's driver, under a generation gate when vocoder overlap applies
+        (`_overlap_mode`, overlap.py); otherwise exactly as before."""
+        history = getattr(self, '_history', None)
+        workers = int(width or self.BATCH_SIZE or 1)
+        mode = self._overlap_mode(history, workers)
+        if mode is None:
+            self._gate = None
+            yield from self._render_rows_inner(rows, in_flight, sampling_by_index,
+                                               take_by_index, tracker, width)
+            return
+        from .overlap import GenerationGate
+        gate = GenerationGate(workers, announce=mode == 'pool', log=log)
+        self._gate = gate
+        log(f'[DRAMA3] vocoder overlap on ({mode}): a chunk is sent as soon as an earlier '
+            f"take's codes exist, at most {workers} generating", flush=True)
+        finished = False
+        try:
+            yield from self._render_rows_inner(rows, in_flight, sampling_by_index,
+                                               take_by_index, tracker, width, overlap=mode)
+            finished = True
+        finally:
+            # A stop or a dead server: every request still waiting for a slot is refused,
+            # never sent. The cancelled gate stays in place for any thread still winding
+            # down; a finished batch has joined every thread, so it is cleared.
+            gate.cancel()
+            log(f'[DRAMA3] vocoder overlap: {gate.summary()}', flush=True)
+            if finished:
+                self._gate = None
+
+    def _render_rows_inner(self, rows, in_flight, sampling_by_index, take_by_index, tracker,
+                           width, overlap=None):
         history = getattr(self, '_history', None)
         self.last_lane_layout = None
+        # Vocoder overlap in the shared pool: twice the width of requests may be out, the
+        # gate keeps `width` of them generating; the rest are in the vocoder stage.
+        pool_width = (2 * int(width or self.BATCH_SIZE or 1) if overlap == 'pool'
+                      else width)
         if history is None:
             yield from super().render_many(
                 rows, in_flight, sampling_by_index, take_by_index,
-                tracker=tracker, width=width)
+                tracker=tracker, width=pool_width)
             return
         parent = super()
         if history.mode == ANCHOR:
@@ -774,7 +860,7 @@ class Drama3Engine(HiggsV3Engine):
             # are no lanes, and the rows run as wide as `width` allows, as with none.
             yield from parent.render_many(
                 rows, in_flight, sampling_by_index, take_by_index,
-                tracker=tracker, width=width)
+                tracker=tracker, width=pool_width)
             return
         texts = {int(index): text for index, text in rows}
 
@@ -793,6 +879,11 @@ class Drama3Engine(HiggsV3Engine):
                         yield index, None, None, None
                     return
                 indices = indices[1:]
+            if overlap == 'lanes':
+                yield from self._lane_overlapped(chapter, lane, indices, texts, history,
+                                                 parent, in_flight, sampling_by_index,
+                                                 take_by_index, tracker)
+                return
             if self._sends_on_codes(tracker):
                 yield from self._lane_on_codes(chapter, lane, indices, texts, history, parent,
                                                in_flight, sampling_by_index, take_by_index,
@@ -966,6 +1057,76 @@ class Drama3Engine(HiggsV3Engine):
                 yield from settle(pending.pop(0))
         for item in pending:
             yield from settle(item)
+
+    def _lane_overlapped(self, chapter, lane, indices, texts, history, parent, in_flight,
+                         sampling_by_index, take_by_index, tracker):
+        """Vocoder overlap in a lane (anchor+recent with history_chunks 0): the lane's next
+        chunk is sent once the current take's codes exist, while its audio is still being
+        decoded, and only when the next request cannot depend on that take: the run holds
+        no recent take now, and keeping or failing the current one leaves it holding none
+        (history_chunks 0 keeps none). A lane primed with a resume seed therefore renders its
+        first chunk in strict order. Takes are accepted, and outputs yielded, in the lane's
+        order, as the strict loop does; at most one chunk runs ahead of the oldest open one."""
+        import threading
+        gate = self._gate
+        where = f'lane {lane}' if lane is not None else f'chapter {chapter!r}'
+
+        def independent():
+            return history.recent == 0 and history.recent_kept(chapter, lane) == 0
+
+        def run_one(row, holder):
+            try:
+                holder['outs'] = list(parent.render_many(
+                    [row], in_flight, sampling_by_index, take_by_index,
+                    tracker=tracker, width=1))
+            except BaseException as exc:      # noqa: BLE001 - re-raised by the lane
+                holder['error'] = exc
+
+        def settle(item):
+            index, thread, holder = item
+            thread.join()
+            if 'error' in holder:
+                raise holder['error']
+            for out in holder.get('outs', ()):
+                audio = out[1]
+                if out[0] == index and audio is not None and len(audio):
+                    path = history.accept(chapter, index, texts[index], audio, lane=lane)
+                    note = getattr(self.server, 'note_take', None)
+                    if note is not None:
+                        note(path, audio)
+                yield out
+
+        pending = None
+        for index in indices:
+            if pending is not None and not independent():
+                yield from settle(pending)
+                pending = None
+            row = (index, texts[index])
+            history.lanes[index] = lane
+            codes = gate.codes_event(index)
+            holder = {}
+            thread = threading.Thread(target=run_one, args=(row, holder),
+                                      name='drama3-lane-chunk', daemon=True)
+            if pending is not None and pending[1].is_alive():
+                log(f"[DRAMA3] {where}: sent chunk {index} on chunk {pending[0]}'s codes",
+                    flush=True)
+            thread.start()
+            while True:
+                if pending is not None and not pending[1].is_alive():
+                    yield from settle(pending)
+                    pending = None
+                if codes.is_set() or not thread.is_alive():
+                    break
+                codes.wait(0.05)
+            if pending is not None:
+                yield from settle(pending)         # one chunk ahead at most
+                pending = None
+            if thread.is_alive() and independent():
+                pending = (index, thread, holder)
+            else:
+                yield from settle((index, thread, holder))
+        if pending is not None:
+            yield from settle(pending)
 
     def _gap_lanes(self, rows, texts, history, run_outputs, workers, parent, in_flight,
                    sampling_by_index, take_by_index, tracker):

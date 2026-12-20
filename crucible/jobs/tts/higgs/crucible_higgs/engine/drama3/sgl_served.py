@@ -27,6 +27,10 @@ fishaudio_drama3, 0.2.0):
             patch) and the history sends those back as `vq_codes`, so no take is
             re-encoded (~35 s a chunk on the CPU, owens-pc); `reencode` sends the audio.
   prefix    no reuse: Drama 3 runs with the radix cache off (engine_builder.py).
+  overlap   a chunk may be sent on an earlier take's codes while that take's audio is
+            still in the vocoder stage, where no request depends on the take (history
+            none, anchor, anchor+recent with history_chunks 0): engine.py _overlap_mode,
+            overlap.py.
 """
 from __future__ import annotations
 
@@ -500,6 +504,14 @@ class SglServedBackend:
     #: writes them (the drama3-codes-key patch), before the vocoder's audio comes back.
     SUPPORTS_EARLY_CODES = True
 
+    #: Vocoder overlap (engine.py `_overlap_mode`, overlap.py): the codes exist when the
+    #: engine stage finishes a request, which frees its max_running_requests slot, and the
+    #: vocoder decodes them in a stage of its own; a request sent then generates while the
+    #: earlier one's audio is decoded. The key file is renamed into place whole
+    #: (drama3-codes-out's writer: `.part`, then os.replace), so `_watch_codes`, which looks
+    #: for the exact `key-<key>.npy` name, never sees half of one.
+    SUPPORTS_VOCODER_OVERLAP = True
+
     #: anchor_layout `references`: the anchors ride unmarked references (system block).
     SUPPORTS_ANCHOR_REFERENCES = True
 
@@ -554,12 +566,15 @@ class SglServedBackend:
                 raise Drama3ServerDown(
                     f'sgl-omni at {self.base_url} does not answer: {exc}') from None
             raise Drama3ServerError(f'Drama 3 request failed: {exc}') from None
+        finally:
+            if watcher is not None:
+                # The answer (or the failure) is here; stop looking. A failed request no
+                # longer leaves its watch polling for a file that may never come.
+                watcher.set()
         audio, rate = decode_wav(payload)
         if rate != SAMPLE_RATE:
             raise Drama3ServerError(
                 f'Drama 3 returned {rate} Hz audio; this engine renders at {SAMPLE_RATE}.')
-        if watcher is not None:
-            watcher.set()                       # the response is here; stop looking
         codes = self._take_codes(request_id)
         if codes is not None:
             with self._codes_lock:
