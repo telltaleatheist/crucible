@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A decide over a long text no longer swells the Mac's engine by 15 GB.** Each of its reads (the state's steps, every item's forward) left its scratch in MLX's buffer cache at a size the next couldn't reuse, until the request ended. Briefcase's 60 items over a 13k-token state took qwen3.5-9b from 18 to 42 GB. Each step now gives its scratch back. Answers are unchanged.
+
 - **The API reference's Throughput table now says how to get the speed Crucible already has.** New rows cover: decide with `items` (one request per text; the kept state as a prefix; `cached_tokens`; requests take turns on mlx-lm), keeping a model loaded across a run of jobs (a queue session or a lease; wait for `opened` before sending items), and Drama 3 (send no `width`; the PC's vocoder overlap).
 
 ## 3.11.100 — 2026-12-19

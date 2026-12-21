@@ -23,7 +23,10 @@ ROW_BYTES = 512 << 20
 row of the batch is the shared state's cache repeated, so this bounds the rows
 per forward: a 300-token state on qwen3.5-9b is ~50 MB a row (24 linear-
 attention layers of float32 recurrent state, 2 MiB each, plus 8 layers of KV),
-so ~10 rows; a 32k-token state is ~1 GB a row, so one."""
+so ~10 rows; a 32k-token state is ~1 GB a row, so one. Raising it does not help
+long items: Briefcase's ~700-token items (2026-12-20) are past the 620-token
+step on the 9B, so each is its own forward whatever this allows, and a forward
+costs what its tokens cost."""
 
 MAX_ROWS = 32
 
@@ -831,6 +834,10 @@ def read_rows(
         rows, lasts = padded([split.suffixes[index] for index in group])
         for index, top in zip(group, top_of(head, rows_pass(cache, rows, lasts), k)):
             tops[index] = top
+        # Each group's copy of the state's cache grows by its own tail length, a size
+        # the buffer cache rarely reuses: kept, 60 items over a 13k-token state on the
+        # 9B grew the engine from 27 to 42 GB (owens-mac-studio, 2026-12-20).
+        mx.clear_cache()
     mx.clear_cache()
     read = [top for top in tops if top is not None]
     assert len(read) == len(tops)
@@ -981,6 +988,10 @@ class MlxLmShared:
         for start in range(0, len(tokens), self.step):
             self.inner(ids[None, start:start + self.step], cache=cache)
             mx.eval([entry.state for entry in cache])
+            # Each step's attention reads a longer cache, so its scratch is a new size
+            # the buffer cache can't reuse: kept, a 13k-token state on the 9B grew the
+            # engine by ~11 GB (Briefcase, owens-mac-studio, 2026-12-20). Give it back.
+            mx.clear_cache()
 
     def _rows_forward(self, own: list[Any], rows: list[list[int]]) -> Any:
         """Equal-length rows read over `own` in pieces of at most `step` tokens
@@ -997,6 +1008,7 @@ class MlxLmShared:
         for start in range(0, len(rows[0]), width):
             hidden = self.inner(ids[:, start:start + width], cache=own)
             mx.eval(hidden, [entry.state for entry in own])
+            mx.clear_cache()
             pieces.append(hidden)
         return mx.concatenate(pieces, axis=1)
 
@@ -1043,6 +1055,7 @@ class MlxLmShared:
         for start in range(0, len(tail), self.step):
             hidden = self.inner(ids[None, start:start + self.step], cache=own)
             mx.eval([entry.state for entry in own])
+            mx.clear_cache()
         steps = len(tail) - 1 - (len(tail) - 1) // self.step * self.step
         return own, hidden[0, steps:steps + 1]
 
