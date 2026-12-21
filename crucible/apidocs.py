@@ -393,6 +393,41 @@ THROUGHPUT: tuple[tuple[str, str], ...] = (
         "503 `chat_queue_full` at no cost.",
     ),
     (
+        "Decide (`/v1/decide` with `items`)",
+        "Send every question about one text as the `items` of ONE request, not one request "
+        "per question: the shared state (the messages every item shares) is read once and "
+        "the items' tails go as rows of batched forwards over it (on mlx-lm and mlx-vlm). "
+        "The engine also keeps the last 4 states it read (1 GiB together), and a later "
+        "request whose state STARTS with a kept one skips that part of the reading: the "
+        "reply's `cached_tokens` says how many tokens it skipped. So when several passes "
+        "read the same long text (a transcript, a chapter), put that text first and each "
+        "pass's own instructions after it, and send the passes over one text back to back. "
+        "Reading a long state is usually most of a request, so this is the larger "
+        "saving. On mlx-lm a decide request "
+        "runs on the engine's generation thread: requests take turns with each other and "
+        "with chats, so sending them at once does not run them at once.",
+    ),
+    (
+        "Keeping a model loaded across jobs",
+        "A model a job loads is unloaded when nothing holds it, so a run of jobs, one "
+        "after another, can pay a load each. Hold it for the run instead: open a queue "
+        "session with the model (`POST /v1/queue/sessions`, docs/QUEUE.md \"Queue "
+        "sessions\") and send each job with `X-Crucible-Session`, or take a lease (`POST "
+        "/v1/holds`), which keeps it and steps aside when someone else needs the card. "
+        "A session opens only when it reaches the front of the line: follow its events "
+        "until `opened` before sending items, or they are refused 409 "
+        "`session_not_open`. Close it (or end the lease) when the run is done.",
+    ),
+    (
+        "Drama 3 (`tts`)",
+        "Send no `width`: the machine's setting applies (`max_num_seqs`; 8 on "
+        "owens-mac-studio, where a sweep measured 8 faster than 12 and 16). On the PC with history none, `anchor`, or `anchor+recent` "
+        "with `history_chunks` 0, each chunk is sent while the previous one's audio is "
+        "still being decoded (`vocoder_overlap`, on by default), about 10x realtime with "
+        "1 anchor and no history. Send a book or chapter as one job, not a job per "
+        "chunk.",
+    ),
+    (
         "`asr` (Qwen3-ASR)",
         "One job is one file, cut into pieces server-side; send a long recording whole "
         "rather than pre-cut. On cuda-linux (vLLM) the pieces decode `max_batch` (8) at a "
