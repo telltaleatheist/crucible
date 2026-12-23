@@ -187,7 +187,7 @@ first, then a smaller model.
   are skipped unless the class wants that form (`decide` may carry images).
   An asr alias is a different engine, so it stays a candidate.
 - `pages` concurrency comes from `pages.PAGE_CONCURRENCY` (12). Both apps
-  send twelve, and `models/dots-ocr.toml`'s KV note is sized against that
+  send twelve, and `models/dots-mocr.toml`'s KV note is sized against that
   number.
 - asr order is Qwen3-ASR, whisper turbo, whisper tiny. This is also the
   catalog's size order on both machines, and `tests/test_asr_lineup.py`
@@ -404,7 +404,7 @@ the next night.
   number is a `ManifestError` that names the model and its manifest file.
 - `fits` is vLLM's own one-full-context-request check, asked before the engine
   starts.
-- Not planned: `dots-ocr` on cuda-linux (its 0.5× estimate is a deliberate
+- Not planned: `dots-mocr` on cuda-linux (its 0.5× estimate is a deliberate
   budget) and every `llama-windows` block.
 - Capability must never use this module. It works from free memory, and
   capability works from total memory.

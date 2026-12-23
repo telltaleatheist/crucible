@@ -2379,7 +2379,7 @@ def test_the_capability_block_is_the_ENGINES_read_through_and_never_cached(
             "owner": "wsl-unit",
         }
         engine.info_document["capabilities"] = [
-            {"job_type": "llm", "models": [{"id": "qwen3.5-9b"}, {"id": "dots-ocr"}]}
+            {"job_type": "llm", "models": [{"id": "qwen3.5-9b"}, {"id": "dots-mocr"}]}
         ]
         assert host.info()["capabilities"] == engine.info_document["capabilities"]
 

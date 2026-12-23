@@ -94,7 +94,7 @@ def test_foundry_asks_for_the_classes_owens_ruling_names() -> None:
     ]
     assert document["subjects"] == []
     assert "qwen3" not in json.dumps(document)
-    assert "dots-ocr" not in json.dumps(document)
+    assert "dots-mocr" not in json.dumps(document)
 
 
 def test_b_sides_installs_the_envs_its_separator_and_its_songs_run_in() -> None:
@@ -152,7 +152,7 @@ def test_the_text_classes_do_not_resolve_to_a_9b_floor() -> None:
 
 
 def test_a_class_with_one_candidate_resolves_to_it() -> None:
-    assert modules.resolve_class("pages", None) == "dots-ocr"
+    assert modules.resolve_class("pages", None) == "dots-mocr"
 
 
 def test_generate_reaches_the_small_tiers_and_needs_its_model_named() -> None:
@@ -171,7 +171,7 @@ def test_a_class_with_several_candidates_and_no_floor_is_refused() -> None:
 def test_a_named_model_is_checked_against_the_class_it_was_named_for() -> None:
     assert modules.resolve_class("generate", "qwen3.8-27b-4bit") == "qwen3.8-27b-4bit"
     with pytest.raises(ModuleError, match="does not serve"):
-        modules.resolve_class("generate", "dots-ocr")
+        modules.resolve_class("generate", "dots-mocr")
 
 
 def test_the_9b_serves_both_text_verbs() -> None:

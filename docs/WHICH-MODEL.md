@@ -17,7 +17,7 @@ least as fast as the 9b dense then we should switch because its smarter".
 | Claude Code on a local model | **qwen4-35b-a3b** | the same, plus its context: 200K on the PC, 1M on the Mac |
 | `decide` (cleanup triage, analysis ranking) | **qwen3.5-9b** | 11.3 questions/s against Qwen4's 3.5 and the 27B's 2.2; a decide question is prompt reading, and the 9B on vLLM answers a request's questions together |
 | Big parallel batches (8–16 chats at once) | **qwen3.5-9b** until vLLM runs Qwen4 | at 16 at once the 9B on vLLM wrote 527 tok/s against Qwen4's 290 |
-| Page reading (`pages`) | **dots-ocr** | Owen, 2026-12-05: "lets keep dots". Nobody has published Qwen4 document-parsing scores; general Qwen VLMs score far below dots.ocr at separating running heads and footers (olmOCR-bench 34–49 against 94) |
+| Page reading (`pages`) | **dots-mocr** | Owen, 2026-12-22: "yes, replace current dots with the new one", after a 29-page test: fewer wrong characters than dots.ocr on German books and a 1932 newspaper, at the same speed (/v1/prompting/dots-mocr.md). Nobody has published Qwen4 document-parsing scores; general Qwen VLMs score far below dots.ocr and dots.mocr at separating running heads and footers (olmOCR-bench 34–49 against 94) |
 | `embed`, `rerank` | Qwen3-Embedding-8B, Qwen3-Reranker-8B | unchanged; Qwen4 writes no embeddings |
 | Machines that cannot hold Qwen4 (Victoria's 3070, Kylie's 1660) | the next largest that fits | the same 'largest' request falls through by size there; Qwen4 needs ~22.8 GB of a card or ~40 GB of a Mac at its served context |
 
@@ -77,4 +77,4 @@ and each block's or form's `[backends.<kind>.card]`) and `GET /v1/models` and
 - Qwen4 with four slots on the Mac.
 - The PC above 204,800: Crucible's arithmetic says the card affords about 350K with one slot,
   unmeasured.
-- Qwen4 on real book pages against dots.ocr, if page reading is ever reconsidered.
+- Qwen4 on real book pages against dots.mocr, if page reading is ever reconsidered.

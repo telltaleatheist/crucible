@@ -978,16 +978,20 @@ and structured output (`mlx-lm-structured-output` on `server.py`,
   the 9B). Neither fits the 3090 Ti: the 9B-vl leaves 1,700 tokens of KV, and the
   27B-vl has no KV room at all. No mlx block exists. On llama-windows they apply
   only on machines without WSL.
-- **dots-ocr** (the page reader):
-  - The repo was renamed to `dots-studio/dots.ocr`; the old name redirects. A page
-    at 200 dpi is about 3,450 image tokens, hence the 32768 context.
+- **dots-mocr** (the page reader; it replaced dots.ocr in 3.11.103):
+  - `dots-ocr` is an alias (`weights_of`), so an app that names the old id gets the
+    new model. A book page at 200 dpi is about 3,450 image tokens and the largest page
+    14,400; with a 16,384-token answer that is the 32768 context.
   - cuda-linux is declared at a 0.5 utilisation budget (12,878,610,432 B). Both
     apps reserve this; a larger reservation once OOM-killed the host under WSL,
     because reserved VRAM is also committed host RAM. A measurement is owed.
-  - The GGUF pair is `ggml-org/dots.ocr-GGUF` Q8_0 plus its Q8_0 mmproj. The
-    anthonym21 projector lacks `clip.vision.projector.scale_factor`, which upstream
+  - The GGUF pair is `prithivMLmods/dots.mocr-GGUF` Q8_0 plus its Q8_0 mmproj
+    (ggml-org has published none). Its projector was checked on 2026-12-22 for the
+    key the anthonym21 dots.ocr one lacks: `clip.vision.projector.scale_factor`, which
     llama.cpp requires. The F16 projector is the next pin if Q8 reads worse.
-  - mlx (measured 2026-09-21): `--width 12` equals `PAGE_CONCURRENCY`. Width 2 is
+  - mlx: the env has no torch, so `mlx_vlm_serve.py` hands mlx-vlm the image
+    processor that works without it (`let_dots_load_without_torch`).
+  - mlx (measured 2026-09-21 on dots.ocr): `--width 12` equals `PAGE_CONCURRENCY`. Width 2 is
     reproducibly slower than serial. A peak of 13,963,861,086 B was measured on
     twelve 1300×2232 pages. The engine embeds one image at a time (the Metal
     watchdog kills twelve large pages in one call) and keeps prefill equal to the

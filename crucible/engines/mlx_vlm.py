@@ -87,7 +87,7 @@ class MlxVlmEngine(SubprocessEngine):
             raise EngineError(
                 f"{self.name} was started without {WIDTH_FLAG}: the manifest's "
                 f"[backends.mlx-darwin] engine_args must state how many pages "
-                "one batch carries (models/dots-ocr.toml cites the measurement). "
+                "one batch carries (models/dots-mocr.toml cites the measurement). "
                 "This engine does not default it"
             )
         return [

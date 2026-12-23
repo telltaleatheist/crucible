@@ -133,7 +133,7 @@ def test_the_shipped_maxima_are_the_computed_ones() -> None:
     assert found[("qwen3.8-27b-4bit", "llama-windows")] == 65536
     assert found[("qwen3.5-9b-vl", "cuda-linux")] == 16384
     assert found[("qwen3.8-27b-4bit-vl", "cuda-linux")] == 16384
-    assert found[("dots-ocr", "cuda-linux")] == 32768
+    assert found[("dots-mocr", "cuda-linux")] == 32768
 
 
 def test_the_8bit_mac_terms_count_kv_once() -> None:
@@ -291,13 +291,13 @@ def test_an_unknown_model_id_names_what_is_shipped(tmp_path: Path) -> None:
 
 
 SHIPPED = [
-    "dots-ocr", "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
+    "dots-mocr", "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
     "qwen3.5-9b", "qwen3.8-27b-4bit", "qwen3.8-27b-8bit", "qwen4-35b-a3b",
 ]
-ALIASES = ["qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl"]
+ALIASES = ["dots-ocr", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl"]
 
 CONTEXTS = {
-    "dots-ocr": 32768,
+    "dots-mocr": 32768,
     "qwen3-embedding-8b": 8192,
     "qwen3-reranker-8b": 8192,
     "qwen3.5-9b": 16384,
@@ -312,7 +312,7 @@ CONTEXTS = {
 }
 
 BACKENDS = {
-    "dots-ocr": ["cuda-linux", "llama-windows", "mlx-darwin"],
+    "dots-mocr": ["cuda-linux", "llama-windows", "mlx-darwin"],
     # The retrieval package: the 8B at bf16 on the PC and the Mac only (Owen, 2026-10-10).
     "qwen3-embedding-8b": ["cuda-linux", "mlx-darwin"],
     "qwen3-reranker-8b": ["cuda-linux", "mlx-darwin"],
@@ -335,7 +335,6 @@ BACKENDS = {
 BACKEND_CONTEXTS = {
     ("qwen3.8-27b-4bit", "cuda-linux"): 16384,
     ("qwen3.8-27b-4bit", "llama-windows"): 16384,
-    ("dots-ocr", "llama-windows"): 16384,
     ("qwen4-35b-a3b", "mlx-darwin"): 1048576,
 }
 
@@ -389,8 +388,8 @@ def test_the_engine_table_is_one_per_backend_and_family() -> None:
 def test_the_family_is_read_off_modalities_and_is_not_a_key() -> None:
     assert class_family(["text"]) == "text"
     assert class_family(["text", "image"]) == "pages"
-    assert load_manifest("dots-ocr").modalities == ("text", "image")
-    assert class_family(load_manifest("dots-ocr").modalities) == "pages"
+    assert load_manifest("dots-mocr").modalities == ("text", "image")
+    assert class_family(load_manifest("dots-mocr").modalities) == "pages"
     assert class_family(load_manifest("qwen3.5-9b").modalities) == "text"
 
 
@@ -459,7 +458,7 @@ def test_the_text_models_are_served_language_model_only() -> None:
 
 
 def test_the_page_reader_is_never_language_model_only() -> None:
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     assert "image" in manifest.modalities
     assert "--language-model-only" not in manifest.spec("cuda-linux").engine_args
 
@@ -701,7 +700,7 @@ def test_a_local_table_that_is_not_a_table_is_refused() -> None:
 
 
 LOCAL_KINDS_SHIPPED = {
-    "dots-ocr": "gguf",
+    "dots-mocr": "gguf",
     "qwen3.5-0.8b": "ollama",
     "qwen3.5-2b": "ollama",
     "qwen3.5-4b": "ollama",
@@ -742,13 +741,13 @@ def test_the_27b_local_form_is_the_ollama_tag() -> None:
 
 
 def test_the_page_reader_is_a_gguf_pair_at_a_pinned_sha() -> None:
-    local = load_manifest("dots-ocr").local
+    local = load_manifest("dots-mocr").local
     assert isinstance(local, GgufLocal)
-    assert local.hf_repo == "ggml-org/dots.ocr-GGUF"
-    assert local.revision == "2c093a32ca360a396bc6d87d60408636130b9d9b"
-    assert local.file == "dots.ocr-Q8_0.gguf"
-    assert local.mmproj == "mmproj-dots.ocr-Q8_0.gguf"
-    assert local.download_bytes == 1_894_530_272 + 1_344_068_512
+    assert local.hf_repo == "prithivMLmods/dots.mocr-GGUF"
+    assert local.revision == "5cd9f01392968881af86dfde7bc60b9cb412f87a"
+    assert local.file == "dots.mocr.Q8_0.gguf"
+    assert local.mmproj == "dots.mocr.mmproj-q8_0.gguf"
+    assert local.download_bytes == 1_894_530_336 + 1_344_068_544
 
 
 def test_a_model_id_with_a_slash_is_refused_by_name() -> None:

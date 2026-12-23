@@ -1,0 +1,51 @@
+[model]
+id = "dots-mocr"
+family = "dots"
+params_b = 3
+architecture = "dense"
+context_default = 32768
+
+trained_context = 131072
+modalities = ["text", "image"]
+display = "dots.mocr"
+description = "The page reader, the successor to dots.ocr: a 3B vision-language model that turns a rasterised page into its text and layout. Two files on a machine without Crucible — the text tower and its vision projector."
+
+[local]
+kind = "gguf"
+hf_repo = "prithivMLmods/dots.mocr-GGUF"
+revision = "5cd9f01392968881af86dfde7bc60b9cb412f87a"
+file = "dots.mocr.Q8_0.gguf"
+mmproj = "dots.mocr.mmproj-q8_0.gguf"
+download_bytes = 3_238_598_880
+needs_bytes = 4_738_598_880
+needs_basis = "declared"
+
+[backends.cuda-linux]
+engine = "vllm"
+hf_repo = "dots-studio/dots.mocr"
+revision = "7c53434cd403d2e7f5f1d745eb2a2467a6473423"
+memory_bytes_estimate = 12_878_610_432
+engine_args = [
+    "--trust-remote-code",
+    "--max-model-len", "32768",
+    "--gpu-memory-utilization", "0.5",
+    "--max-num-seqs", "16",
+]
+
+[backends.mlx-darwin]
+engine = "mlx-vlm"
+hf_repo = "mlx-community/dots.mocr-bf16"
+revision = "90fe26b4ffe84d415beec352281c9994d4b6f000"
+memory_bytes_estimate = 13_963_861_086
+context_default = 32768
+engine_args = ["--width", "12"]
+
+[backends.llama-windows]
+engine = "llama-server"
+hf_repo = "prithivMLmods/dots.mocr-GGUF"
+revision = "5cd9f01392968881af86dfde7bc60b9cb412f87a"
+file = "dots.mocr.Q8_0.gguf"
+mmproj = "dots.mocr.mmproj-q8_0.gguf"
+memory_bytes_estimate = 4_738_598_880
+context_default = 32768
+engine_args = ["--parallel", "1", "--image-max-tokens", "14400"]

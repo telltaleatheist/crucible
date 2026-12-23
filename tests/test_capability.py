@@ -221,8 +221,8 @@ def test_a_class_with_nothing_on_this_backend_still_says_which_it_is() -> None:
 def test_pages_on_the_mac_is_enabled_since_the_block_landed() -> None:
     verdict = _decide("pages", "mlx-darwin", STUDIO, MAC_RESERVE, vendor="apple")
     assert verdict.enabled is True
-    assert verdict.selected == "dots-ocr"
-    assert verdict.summary == "can read pages, using dots-ocr"
+    assert verdict.selected == "dots-mocr"
+    assert verdict.summary == "can read pages, using dots-mocr"
 
 
 def test_echo_needs_no_accelerator_and_is_never_disabled_by_a_card() -> None:

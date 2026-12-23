@@ -7,6 +7,9 @@ notes.
 
 ## Unreleased
 
+- **The page reader is now dots.mocr, the successor to dots.ocr.** On 29 test pages (German books, Fraktur and Hungarian newspapers, two to six columns) it got fewer characters wrong than dots.ocr (0.04% against 0.21% on transcribed German pages, 1.0% against 2.3% on an article in a full 1932 newspaper page), skipped less, and ran at the same speed. Its id is `dots-mocr`. `dots-ocr` still works and gets the same model. Each machine downloads it once (about 6 GB; 3.2 GB on Windows without WSL), and the old model's folder can then be removed.
+- **A page may be 16,384 tokens long, up from 8,192.** Full newspaper pages took up to 11,500 and were cut off. Apps that read the limit from `pages_engine` follow on their own. On Windows without WSL the page reader's context is 32,768, up from 16,384, to hold it.
+
 ## 3.11.102 — 2026-12-20
 
 - **A decide over a long text no longer swells the Mac's engine by 15 GB.** Each of its reads (the state's steps, every item's forward) left its scratch in MLX's buffer cache at a size the next couldn't reuse, until the request ended. Briefcase's 60 items over a 13k-token state took qwen3.5-9b from 18 to 42 GB. Each step now gives its scratch back. Answers are unchanged.

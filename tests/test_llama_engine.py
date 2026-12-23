@@ -298,18 +298,18 @@ def test_dots_ocr_with_the_text_tower_and_no_mmproj_is_NOT_installed(
     tmp_path: Path, monkeypatch
 ) -> None:
     config = _config(tmp_path / "home")
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     spec = manifest.spec(LLAMA_WINDOWS)
-    assert spec.files == ("dots.ocr-Q8_0.gguf", "mmproj-dots.ocr-Q8_0.gguf")
+    assert spec.files == ("dots.mocr.Q8_0.gguf", "dots.mocr.mmproj-q8_0.gguf")
 
     hub = FakeHub(chunks=1)
-    hub.absent = {"mmproj-dots.ocr-Q8_0.gguf"}
+    hub.absent = {"dots.mocr.mmproj-q8_0.gguf"}
     monkeypatch.setattr(
         "huggingface_hub.snapshot_download", hub.snapshot_download, raising=False
     )
     with pytest.raises(WeightsError) as caught:
         weights.pull(config, manifest, spec)
-    assert "mmproj-dots.ocr-Q8_0.gguf" in str(caught.value)
+    assert "dots.mocr.mmproj-q8_0.gguf" in str(caught.value)
     assert weights.installed(config, manifest, spec) is None
 
 
@@ -317,7 +317,7 @@ def test_a_named_file_deleted_after_the_pull_makes_the_subject_not_installed(
     tmp_path: Path, monkeypatch
 ) -> None:
     config = _config(tmp_path / "home")
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     spec = manifest.spec(LLAMA_WINDOWS)
     hub = FakeHub(chunks=1)
     monkeypatch.setattr(
@@ -326,11 +326,11 @@ def test_a_named_file_deleted_after_the_pull_makes_the_subject_not_installed(
     found = weights.pull(config, manifest, spec)
     assert weights.installed(config, manifest, spec) is not None
 
-    (found.path / "mmproj-dots.ocr-Q8_0.gguf").unlink()
+    (found.path / "dots.mocr.mmproj-q8_0.gguf").unlink()
     assert weights.installed(config, manifest, spec) is None
     with pytest.raises(WeightsError) as caught:
         weights.require_installed(config, manifest, spec)
-    assert "mmproj-dots.ocr-Q8_0.gguf" in str(caught.value)
+    assert "dots.mocr.mmproj-q8_0.gguf" in str(caught.value)
     assert "now pins" not in str(caught.value)
 
 
@@ -400,30 +400,30 @@ def test_the_catalog_subject_pulls_and_reports_installed(
 
 def test_llama_server_is_in_the_engine_table_and_names_the_crucible_id() -> None:
     assert ENGINES["llama-server"] is LlamaServerEngine
-    assert engine_model_name("llama-server", Path("/anywhere"), "dots-ocr") == "dots-ocr"
+    assert engine_model_name("llama-server", Path("/anywhere"), "dots-mocr") == "dots-mocr"
 
 
 def test_the_spawn_line_is_facts_3_and_the_alias_decision(tmp_path: Path) -> None:
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     spec = manifest.spec(LLAMA_WINDOWS)
     weights_dir = tmp_path / "dots"
     args = engine_load_args(
         manifest, spec, weights_dir, None, context=manifest.context_for(LLAMA_WINDOWS)
     )
-    assert args[:2] == ["-m", str(weights_dir / "dots.ocr-Q8_0.gguf")]
+    assert args[:2] == ["-m", str(weights_dir / "dots.mocr.Q8_0.gguf")]
     assert "--mmproj" in args
     assert args[args.index("--mmproj") + 1] == str(
-        weights_dir / "mmproj-dots.ocr-Q8_0.gguf"
+        weights_dir / "dots.mocr.mmproj-q8_0.gguf"
     )
-    assert args[args.index("-c") + 1] == "16384"
+    assert args[args.index("-c") + 1] == "32768"
     assert "--parallel" in args and args[args.index("--parallel") + 1] == "1"
 
     engine = LlamaServerEngine(
         python=tmp_path / "llama-server.exe", log_path=tmp_path / "log"
     )
-    command = engine.command(weights_dir, "dots-ocr", 51234, args)
+    command = engine.command(weights_dir, "dots-mocr", 51234, args)
     assert command[0].endswith("llama-server.exe")
-    assert command[command.index("--alias") + 1] == "dots-ocr"
+    assert command[command.index("--alias") + 1] == "dots-mocr"
     assert command[command.index("--host") + 1] == "127.0.0.1"
     assert command[command.index("--port") + 1] == "51234"
     assert "8000" not in command
@@ -458,7 +458,7 @@ def test_a_fatal_line_in_the_log_raises_before_the_probe(tmp_path: Path) -> None
     )
     engine = LlamaServerEngine(python=tmp_path / "llama-server.exe", log_path=log)
     engine._port = 51234
-    engine._served_name = "dots-ocr"
+    engine._served_name = "dots-mocr"
     with pytest.raises(Exception) as caught:
         engine.announced_ready()
     assert PAGES_ENGINE_FAILED in str(caught.value)
@@ -472,7 +472,7 @@ def test_a_taken_port_is_port_in_use_and_never_an_invitation_to_adopt(
     log.write_text("server: bind: address already in use\n", encoding="utf-8")
     engine = LlamaServerEngine(python=tmp_path / "llama-server.exe", log_path=log)
     engine._port = 51234
-    engine._served_name = "dots-ocr"
+    engine._served_name = "dots-mocr"
     with pytest.raises(Exception) as caught:
         engine.announced_ready()
     said = str(caught.value)
@@ -507,7 +507,7 @@ def test_a_missing_llama_server_names_the_install_that_pulls_it(
         python=tmp_path / "llama-server.exe", log_path=tmp_path / "log"
     )
     with pytest.raises(Exception) as caught:
-        engine.start(tmp_path, "dots-ocr", 51234, [])
+        engine.start(tmp_path, "dots-mocr", 51234, [])
     said = str(caught.value)
     assert "`crucible install llm`" in said
     assert "interpreter" not in said
@@ -535,7 +535,7 @@ def test_the_guard_reads_a_llama_windows_card_instead_of_denying_the_backend(
     _fake_card(monkeypatch, free=20 * GIB, total=24 * GIB)
     state = accelerator.guard(
         LLAMA_WINDOWS,
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=6 * GIB,
         desktop_allowance_bytes=3 * GIB,
     )
@@ -583,7 +583,7 @@ def test_a_windows_driver_that_will_not_answer_is_unreadable_and_never_ram(
     )
     with pytest.raises(ApiError) as caught:
         accelerator.guard(
-            LLAMA_WINDOWS, model_id="dots-ocr", need_bytes=6 * GIB
+            LLAMA_WINDOWS, model_id="dots-mocr", need_bytes=6 * GIB
         )
     assert caught.value.code == "accelerator_unreadable"
     assert "driver/library mismatch" in caught.value.message
@@ -601,7 +601,7 @@ def test_a_full_windows_card_is_refused_for_the_room_and_not_for_the_company(
     )
     with pytest.raises(ApiError) as caught:
         accelerator.guard(
-            LLAMA_WINDOWS, model_id="dots-ocr", need_bytes=6 * GIB
+            LLAMA_WINDOWS, model_id="dots-mocr", need_bytes=6 * GIB
         )
     assert caught.value.code == "insufficient_memory"
     assert "needs 6.0 GiB" in caught.value.message
@@ -626,7 +626,7 @@ def test_a_windows_card_with_room_beside_the_desktop_loads(monkeypatch) -> None:
     )
     state = accelerator.guard(
         LLAMA_WINDOWS,
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=6 * GIB,
         desktop_allowance_bytes=3 * GIB,
     )
@@ -653,7 +653,7 @@ def test_a_llama_server_of_ours_that_outlived_its_run_is_accelerator_busy(
     )
     with pytest.raises(ApiError) as caught:
         accelerator.guard(
-            LLAMA_WINDOWS, model_id="dots-ocr", need_bytes=6 * GIB
+            LLAMA_WINDOWS, model_id="dots-mocr", need_bytes=6 * GIB
         )
     assert caught.value.code == "accelerator_busy"
     assert "pid 31337" in caught.value.message
@@ -671,7 +671,7 @@ def test_a_load_preflight_passes_on_a_fake_llama_windows_accelerator(
     config, release = _stage(tmp_path, monkeypatch, payloads)
     llamacpp.pull(config, llamacpp.CUDA_BUILD, fetch=release.fetch)
 
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     hub = FakeHub(chunks=1)
     monkeypatch.setattr(
         "huggingface_hub.snapshot_download", hub.snapshot_download, raising=False
@@ -682,7 +682,7 @@ def test_a_load_preflight_passes_on_a_fake_llama_windows_accelerator(
     backend = _windows_backend()
     job_type = LoadModelJobType(config, backend, Residency(config))
     assert job_type.check(backend).ready
-    job_type.preflight("dots-ocr", {})
+    job_type.preflight("dots-mocr", {})
 
 
 def test_a_loads_context_is_llama_servers_c(tmp_path: Path) -> None:

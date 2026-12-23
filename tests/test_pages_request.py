@@ -40,17 +40,17 @@ def test_the_prompt_is_the_model_card_s_BYTE_FOR_BYTE() -> None:
 def test_the_four_numbers_are_foundry_s(  ) -> None:
     assert pages.DPI == 200
     assert pages.MAX_PIXELS == 11_289_600
-    assert pages.MAX_TOKENS == 8192
+    assert pages.MAX_TOKENS == 16384
     assert pages.TEMPERATURE == 0.0
     assert pages.DIALECT == "dots-json"
-    assert pages.MODEL_ID == "dots-ocr"
+    assert pages.MODEL_ID == "dots-mocr"
 
 
 def test_the_body_is_one_image_part_then_the_prompt() -> None:
     body = pages.request_body("data:image/png;base64,AAA")
-    assert body["model"] == "dots-ocr"
+    assert body["model"] == "dots-mocr"
     assert body["temperature"] == 0.0
-    assert body["max_tokens"] == 8192
+    assert body["max_tokens"] == 16384
     (message,) = body["messages"]
     assert message["role"] == "user"
     first, second = message["content"]
@@ -62,7 +62,7 @@ def test_the_body_is_one_image_part_then_the_prompt() -> None:
 
 def test_a_per_page_cap_is_honoured_and_the_ceiling_is_a_ceiling() -> None:
     assert pages.request_body("d", max_tokens=1200)["max_tokens"] == 1200
-    assert pages.request_body("d", max_tokens=99_999)["max_tokens"] == 8192
+    assert pages.request_body("d", max_tokens=99_999)["max_tokens"] == 16384
     with pytest.raises(ValueError):
         pages.request_body("d", max_tokens=0)
 
@@ -111,7 +111,7 @@ def test_a_backend_whose_weights_are_not_pulled_names_the_engine_and_the_pull(
         block = mac.get("/v1/info", headers=auth).json()["pages_engine"]
     assert block["engine"] == "mlx-vlm"
     assert block["installed"] is False
-    assert "crucible models pull dots-ocr" in block["detail"]
+    assert "crucible models pull dots-mocr" in block["detail"]
     assert block["request"] == pages.request_shape()
 
 
@@ -146,10 +146,10 @@ def test_a_backend_with_no_page_block_says_so_and_still_publishes_the_request(
 def test_the_pulled_case_names_the_pin(
     client: TestClient, auth: dict[str, str], fake_weights
 ) -> None:
-    fake_weights("dots-ocr")
+    fake_weights("dots-mocr")
     block = client.get("/v1/info", headers=auth).json()["pages_engine"]
     assert block["installed"] is True
-    assert "dots-studio/dots.ocr" in block["detail"]
+    assert "dots-studio/dots.mocr" in block["detail"]
 
 
 def test_the_block_is_json_serialisable_and_carries_no_bytes(

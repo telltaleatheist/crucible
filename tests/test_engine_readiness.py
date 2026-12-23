@@ -225,11 +225,11 @@ def test_the_two_mlx_engines_name_a_model_differently_and_that_is_measured(
 ) -> None:
     unresolved = tmp_path / "weights" / ".." / "weights"
     (tmp_path / "weights").mkdir()
-    assert engine_model_name("mlx-vlm", unresolved, "dots-ocr") == str(unresolved)
-    assert engine_model_name("mlx-lm", unresolved, "dots-ocr") == str(
+    assert engine_model_name("mlx-vlm", unresolved, "dots-mocr") == str(unresolved)
+    assert engine_model_name("mlx-lm", unresolved, "dots-mocr") == str(
         unresolved.resolve()
     )
-    assert engine_model_name("vllm", unresolved, "dots-ocr") == "dots-ocr"
+    assert engine_model_name("vllm", unresolved, "dots-mocr") == "dots-mocr"
 
 
 def test_this_build_has_four_engine_classes_for_three_backends() -> None:
@@ -297,11 +297,11 @@ def test_missing_weights_name_the_pull_for_that_subject(tmp_path: Path) -> None:
         vllm.start(tmp_path / "absent", "qwen", 0, ["--max-num-seqs", "1"])
     assert "`crucible models pull qwen`" in str(caught.value)
 
-    unpulled = tmp_path / "models" / "dots-ocr" / "mlx-darwin"
+    unpulled = tmp_path / "models" / "dots-mocr" / "mlx-darwin"
     vlm = MlxVlmEngine(python=Path(sys.executable), log_path=tmp_path / "m.log")
     with pytest.raises(EngineError) as caught:
         vlm.start(unpulled, str(unpulled), 0, ["--width", "1"])
-    assert "`crucible models pull dots-ocr`" in str(caught.value)
+    assert "`crucible models pull dots-mocr`" in str(caught.value)
 
 
 def test_the_engine_protocol_nobody_implemented_is_gone() -> None:

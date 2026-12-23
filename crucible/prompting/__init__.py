@@ -38,7 +38,7 @@ GUIDES: dict[str, tuple[str, ...]] = {
     "qwen3.8-27b": ("qwen3.8-27b-4bit", "qwen3.8-27b-4bit-vl", "qwen3.8-27b-8bit"),
     "qwen3-embedding-8b": ("qwen3-embedding-8b",),
     "qwen3-reranker-8b": ("qwen3-reranker-8b",),
-    "dots-ocr": ("dots-ocr",),
+    "dots-mocr": ("dots-mocr", "dots-ocr"),
     "qwen3-asr": (
         "qwen3-asr-0.6b",
         "qwen3-asr-0.6b-mlx",
@@ -54,7 +54,7 @@ GUIDES: dict[str, tuple[str, ...]] = {
 # prompt directly. tests/test_prompting_guides.py holds both to what the build has.
 _LLM = ("qwen3.5", "qwen3.8-27b")
 JOB_TYPE_GUIDES: dict[str, tuple[str, ...]] = {
-    "load-model": (*_LLM, "dots-ocr", "qwen3-embedding-8b", "qwen3-reranker-8b"),
+    "load-model": (*_LLM, "dots-mocr", "qwen3-embedding-8b", "qwen3-reranker-8b"),
     "load-voice": (HIGGS_V3, DRAMA3),
     "tts": (HIGGS_V3, DRAMA3),
     "asr": ("qwen3-asr", "whisper"),
@@ -64,8 +64,8 @@ JOB_TYPE_GUIDES: dict[str, tuple[str, ...]] = {
     "video": ("ltx-2.5-distilled", "ltx-2.3-dubit"),
 }
 ROUTE_GUIDES: dict[str, tuple[str, ...]] = {
-    "/v1/openai/chat/completions": (*_LLM, "dots-ocr"),
-    "/openai/v1/chat/completions": (*_LLM, "dots-ocr"),
+    "/v1/openai/chat/completions": (*_LLM, "dots-mocr"),
+    "/openai/v1/chat/completions": (*_LLM, "dots-mocr"),
     "/v1/decide": _LLM,
     "/v1/embed": ("qwen3-embedding-8b",),
     "/v1/openai/embeddings": ("qwen3-embedding-8b",),

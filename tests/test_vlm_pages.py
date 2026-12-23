@@ -28,7 +28,7 @@ from .conftest import FAKE_MAC_BACKEND
 from .fake_engine import ANSWER, FakeEngine
 from .test_llm_api import llm_client, run_job  # noqa: F401 - a fixture this module uses
 
-PAGE_MODEL = "dots-ocr"
+PAGE_MODEL = "dots-mocr"
 TEXT_MODEL = "qwen3.5-9b"
 CUDA_ONLY_VISION_MODEL = "qwen3.8-27b-4bit-vl"
 
@@ -247,8 +247,8 @@ def test_the_page_manifest_meets_all_four_hard_requirements() -> None:
 
 def test_the_page_manifest_pins_a_revision_and_not_a_branch() -> None:
     spec = load_manifest(PAGE_MODEL).spec("cuda-linux")
-    assert spec.hf_repo == "dots-studio/dots.ocr"
-    assert spec.revision == "c0111ce6bc07803dbc267932ffef0ae3a51dc951"
+    assert spec.hf_repo == "dots-studio/dots.mocr"
+    assert spec.revision == "7c53434cd403d2e7f5f1d745eb2a2467a6473423"
 
 
 def test_the_page_manifest_serves_every_backend_and_the_mac_on_mlx_vlm() -> None:

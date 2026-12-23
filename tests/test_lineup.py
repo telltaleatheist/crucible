@@ -19,16 +19,16 @@ SCRIPT = REPO_ROOT / "scripts" / "gen-foundry-lineup.py"
 CHECKED_IN = REPO_ROOT / lineup.FILE_NAME
 
 WITH_LOCAL = [
-    "dots-ocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
+    "dots-mocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
     "qwen3.8-27b-4bit",
 ]
 WITHOUT_LOCAL = [
-    "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl", "qwen3.8-27b-8bit",
+    "dots-ocr", "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl", "qwen3.8-27b-8bit",
     "qwen4-35b-a3b",
 ]
 
 CLASSES = {
-    "dots-ocr": ["pages"],
+    "dots-mocr": ["pages"],
     # every text verb runs down to the small tiers (docs/VERB-SIZING.md rule 1)
     # and rerank reads any decide model (docs/VERB-SIZING.md section 9)
     "qwen3.5-0.8b": ["generate", "decide", "rerank"],
@@ -127,7 +127,7 @@ def test_the_generator_writes_a_file_its_own_check_accepts(tmp_path: Path) -> No
     wrote = _run("--verbose", "--output", str(target))
     assert wrote.returncode == 0, wrote.stderr
     assert "omitted qwen3.8-27b-8bit: no [local] table" in wrote.stdout
-    assert "6 model(s) with a local form, 8 omitted" in wrote.stdout
+    assert "6 model(s) with a local form, 9 omitted" in wrote.stdout
     assert lineup.content(json.loads(target.read_text(encoding="utf-8"))) == (
         lineup.content(_checked_in())
     )
@@ -161,16 +161,16 @@ def test_every_row_has_exactly_the_keys_foundry_reads(model_id: str) -> None:
 def test_the_first_row_is_the_page_reader_as_a_gguf_pair() -> None:
     row = _checked_in()["models"][0]
     assert row == {
-        "id": "dots-ocr",
+        "id": "dots-mocr",
         "classes": ["pages"],
-        "label": "dots.ocr",
-        "description": load_manifest("dots-ocr").description,
+        "label": "dots.mocr",
+        "description": load_manifest("dots-mocr").description,
         "local": {
             "kind": "gguf",
-            "hf_repo": "ggml-org/dots.ocr-GGUF",
-            "revision": "2c093a32ca360a396bc6d87d60408636130b9d9b",
-            "file": "dots.ocr-Q8_0.gguf",
-            "mmproj": "mmproj-dots.ocr-Q8_0.gguf",
+            "hf_repo": "prithivMLmods/dots.mocr-GGUF",
+            "revision": "5cd9f01392968881af86dfde7bc60b9cb412f87a",
+            "file": "dots.mocr.Q8_0.gguf",
+            "mmproj": "dots.mocr.mmproj-q8_0.gguf",
             "downloadGB": 3.24,
             "needsGB": {"value": 4.74, "basis": "declared"},
         },

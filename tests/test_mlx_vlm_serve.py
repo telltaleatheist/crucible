@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,6 +21,7 @@ from crucible import decide as decide_core
 from crucible import pages
 from crucible.engines import EngineError, find_free_port, mlx_vlm_serve
 from crucible.engines.mlx_vlm import SERVE_SCRIPT, MlxVlmEngine
+from crucible.manifests import load_manifest
 
 FAKE = Path(__file__).resolve().parent / "fake_mlx_vlm"
 
@@ -102,7 +104,7 @@ def test_a_manifest_that_forgot_the_width_is_refused_before_a_spawn(tmp_path: Pa
     with pytest.raises(EngineError) as caught:
         engine.command(tmp_path, str(tmp_path), 1, [])
     assert "--width" in str(caught.value)
-    assert "models/dots-ocr.toml" in str(caught.value)
+    assert "models/dots-mocr.toml" in str(caught.value)
 
 
 def test_ready_means_loaded_and_the_name_is_verbatim(served, tmp_path: Path) -> None:
@@ -766,3 +768,31 @@ def test_a_model_without_think_tags_answers_every_token_as_content(thinker) -> N
     message = document["choices"][0]["message"]
     assert "reasoning" not in message
     assert message["content"].startswith("Hm") and message["content"].endswith("A")
+
+
+@pytest.mark.parametrize(
+    ("model_type", "torch", "swapped"),
+    [("dots_ocr", False, True), ("dots_ocr", True, False), ("qwen3_5", False, False)],
+)
+def test_dots_gets_the_working_image_processor_only_where_there_is_no_torch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_type: str, torch: bool, swapped: bool
+) -> None:
+    placeholder, working = object(), object()
+    names = ("transformers", "transformers.utils", "transformers.models", "transformers.models.auto",
+             "transformers.models.auto.image_processing_auto")
+    fakes = {name: types.ModuleType(name) for name in names}
+    fakes["transformers"].AutoImageProcessor = placeholder  # type: ignore[attr-defined]
+    fakes["transformers.utils"].is_torch_available = lambda: torch  # type: ignore[attr-defined]
+    fakes[names[-1]].AutoImageProcessor = working  # type: ignore[attr-defined]
+    for name, module in fakes.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": model_type}), encoding="utf-8")
+
+    assert mlx_vlm_serve.let_dots_load_without_torch(str(tmp_path)) is swapped
+    assert fakes["transformers"].AutoImageProcessor is (working if swapped else placeholder)  # type: ignore[attr-defined]
+
+
+def test_the_old_page_reader_id_is_the_new_model_on_the_same_download() -> None:
+    old = load_manifest("dots-ocr")
+    assert old.weights_base is not None and old.weights_base.id == pages.MODEL_ID == "dots-mocr"
+    assert set(old.backends) == set(load_manifest("dots-mocr").backends)

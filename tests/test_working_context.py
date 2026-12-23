@@ -117,7 +117,7 @@ def test_the_card_still_decides_every_llm_class_on_owens_pc() -> None:
     }
     assert decisions["decide"].selected == "qwen3.5-9b"
     assert decisions["generate"].selected == "qwen4-35b-a3b"
-    assert decisions["pages"].selected == "dots-ocr"
+    assert decisions["pages"].selected == "dots-mocr"
     for name in ("decide", "generate", "pages"):
         assert decisions[name].enabled, name
 
@@ -223,8 +223,8 @@ def test_a_model_the_card_cannot_hold_affords_no_context_at_all(pc: Backend) -> 
 
 
 def test_a_block_with_no_terms_publishes_no_ceiling(pc: Backend) -> None:
-    assert rows_for(pc)["dots-ocr"]["max_context"] is None
-    assert rows_for(pc)["dots-ocr"]["memory_terms"] is None
+    assert rows_for(pc)["dots-mocr"]["max_context"] is None
+    assert rows_for(pc)["dots-mocr"]["memory_terms"] is None
 
 
 def test_the_trained_context_is_published_even_where_the_backend_is_not(

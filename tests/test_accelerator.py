@@ -315,7 +315,7 @@ def test_dots_ocr_loads_beside_a_game_the_driver_will_not_name(
     fake_cuda(monkeypatch, apps=[], free_bytes=int(18.3 * GIB))
     guard(
         "cuda-linux",
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=DOTS_NEEDS,
         desktop_allowance_bytes=3 * GIB,
     )
@@ -526,7 +526,7 @@ def test_a_windows_desktop_is_not_a_holder_and_the_load_proceeds(
     fake_windows(monkeypatch, apps=WINDOWS_DESKTOP, free_bytes=20 * GIB)
     state = guard(
         "llama-windows",
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=DOTS_NEEDS,
         desktop_allowance_bytes=3 * GIB,
     )
@@ -542,7 +542,7 @@ def test_no_room_on_windows_is_refused_by_name_with_both_figures(
     with pytest.raises(ApiError) as caught:
         guard(
             "llama-windows",
-            model_id="dots-ocr",
+            model_id="dots-mocr",
             need_bytes=DOTS_NEEDS,
             desktop_allowance_bytes=3 * GIB,
         )
@@ -577,7 +577,7 @@ def test_a_stray_llama_server_on_windows_is_accelerator_busy(
     with pytest.raises(ApiError) as caught:
         guard(
             "llama-windows",
-            model_id="dots-ocr",
+            model_id="dots-mocr",
             need_bytes=DOTS_NEEDS,
             desktop_allowance_bytes=3 * GIB,
         )
@@ -602,7 +602,7 @@ def test_crucibles_own_llama_server_child_is_not_a_stray(
     fake_windows(monkeypatch, apps=[*WINDOWS_DESKTOP, mine], free_bytes=3 * GIB)
     guard(
         "llama-windows",
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=DOTS_NEEDS,
         owned_pids=frozenset({4242}),
         desktop_allowance_bytes=3 * GIB,
@@ -616,7 +616,7 @@ def test_the_same_desktop_under_cuda_linux_leaves_room_and_the_load_proceeds(
     fake_cuda(monkeypatch, apps=WINDOWS_DESKTOP, free_bytes=20 * GIB)
     guard(
         "cuda-linux",
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         need_bytes=DOTS_NEEDS,
         desktop_allowance_bytes=3 * GIB,
     )

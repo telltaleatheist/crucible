@@ -83,7 +83,7 @@ def test_an_allowance_larger_than_the_card_is_zero_and_not_negative():
 
 def test_a_block_with_no_terms_is_left_exactly_as_its_manifest_states():
     plan = plan_vllm_memory(
-        model_id="dots-ocr",
+        model_id="dots-mocr",
         spec=spec(memory=None),
         context=32768,
         card=card(21_300),

@@ -316,9 +316,9 @@ CLASSES: tuple[CapabilityClass, ...] = (
             tokens=32768,
             concurrency=PAGE_CONCURRENCY,
             source=(
-                "models/dots-ocr.toml: context_default 32768 on cuda-linux, and "
-                "its own note that one page is ~3450 image tokens plus up to "
-                f"8192 of answer, at the {PAGE_CONCURRENCY} pages in flight "
+                "models/dots-mocr.toml: context_default 32768 on cuda-linux, and "
+                "one page is 3,450 (a book) to 14,400 (the largest) image tokens plus up to "
+                f"16384 of answer, at the {PAGE_CONCURRENCY} pages in flight "
                 "crucible/pages.py publishes to clients"
             ),
         ),

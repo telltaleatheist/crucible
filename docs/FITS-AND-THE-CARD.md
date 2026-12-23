@@ -64,7 +64,7 @@ What landed:
   at or under `weights_allow`).
 
 The four blocks WITHOUT terms are not an oversight and each says why in place:
-`dots-ocr`'s cuda-linux estimate is a budget rather than a sum, its
+`dots-mocr`'s cuda-linux estimate is a budget rather than a sum, its
 llama-windows block has no cited KV rate, and the 27B-4bit on MLX has a residual
 nothing measured says is flat or rising. A candidate with no terms answers every
 question with its collapsed estimate, exactly as before.
@@ -251,7 +251,7 @@ already carry it twice for two different reasons (`crucible/jobs/llm/__init__.py
   absent, which is how an unclamped request becomes a 400.
 
 Measured on the PC today: `qwen3.5-9b` 16384, `qwen3.8-27b-4bit` 16384,
-`dots-ocr` 32768. (`qwen3.8-27b-8bit` read 12288 here until 2026-09-23, when its
+`dots-mocr` 32768. (`qwen3.8-27b-8bit` read 12288 here until 2026-09-23, when its
 cuda-linux block was removed — it is Mac only, by Owen's ruling, because its
 weights alone exceed the card.) So an app never has to guess a chunk
 size — it reads the ceiling off the server it is about to talk to. Owen's

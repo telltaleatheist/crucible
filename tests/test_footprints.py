@@ -27,13 +27,13 @@ def _run(n: int, card: int | None, ram: int | None) -> Run:
 
 
 def test_nothing_is_known_before_a_served_run(tmp_path: Path) -> None:
-    assert footprints.read(tmp_path, "dots-ocr", 12 * GIB) is None
+    assert footprints.read(tmp_path, "dots-mocr", 12 * GIB) is None
 
 
 def test_the_largest_of_the_last_runs_is_the_figure(tmp_path: Path) -> None:
-    footprints.record(tmp_path, "dots-ocr", 12 * GIB, _run(1, 11 * GIB, 6 * GIB))
-    footprints.record(tmp_path, "dots-ocr", 12 * GIB, _run(2, 9 * GIB, 7 * GIB))
-    kept = footprints.read(tmp_path, "dots-ocr", 12 * GIB)
+    footprints.record(tmp_path, "dots-mocr", 12 * GIB, _run(1, 11 * GIB, 6 * GIB))
+    footprints.record(tmp_path, "dots-mocr", 12 * GIB, _run(2, 9 * GIB, 7 * GIB))
+    kept = footprints.read(tmp_path, "dots-mocr", 12 * GIB)
     assert kept is not None
     assert (kept.card_bytes, kept.ram_bytes) == (11 * GIB, 7 * GIB)
 
@@ -106,7 +106,7 @@ def _watch(
     proc = _proc(tmp_path, {77: ram_kb})
     return Watch(
         home=tmp_path,
-        model="dots-ocr",
+        model="dots-mocr",
         estimate_bytes=12 * GIB,
         card_before=1 * GIB,
         card_used=card,
@@ -123,7 +123,7 @@ def test_an_idle_residency_keeps_nothing(tmp_path: Path) -> None:
     watch = _watch(tmp_path, _Card([13 * GIB]), 1_000_000, [False], said)
     watch.start()
     assert watch.finish() is None
-    assert footprints.read(tmp_path, "dots-ocr", 12 * GIB) is None
+    assert footprints.read(tmp_path, "dots-mocr", 12 * GIB) is None
 
 
 def test_a_served_residency_keeps_its_peak_rise_and_its_host_memory(tmp_path: Path) -> None:
@@ -180,7 +180,7 @@ def test_before_any_measurement_the_card_is_weighed_by_the_estimate_and_memory_n
 ) -> None:
     asked = _guarded(monkeypatch)
     monkeypatch.setattr(procmemory, "host_memory", lambda: (0, 1))  # would refuse if read
-    template.card_guard(_config(tmp_path), model="dots-ocr", need_bytes=12 * GIB,
+    template.card_guard(_config(tmp_path), model="dots-mocr", need_bytes=12 * GIB,
                         owned_pids=frozenset())
     assert asked[0]["need_bytes"] == 12 * GIB and asked[0]["need_basis"] == ""
 
@@ -188,10 +188,10 @@ def test_before_any_measurement_the_card_is_weighed_by_the_estimate_and_memory_n
 def test_a_measured_model_is_weighed_by_what_it_took_even_below_its_estimate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    footprints.record(tmp_path, "dots-ocr", 12 * GIB, _run(1, 11 * GIB, 6 * GIB))
+    footprints.record(tmp_path, "dots-mocr", 12 * GIB, _run(1, 11 * GIB, 6 * GIB))
     asked = _guarded(monkeypatch)
     monkeypatch.setattr(procmemory, "host_memory", lambda: (8 * GIB, 13 * GIB))
-    template.card_guard(_config(tmp_path), model="dots-ocr", need_bytes=12 * GIB,
+    template.card_guard(_config(tmp_path), model="dots-mocr", need_bytes=12 * GIB,
                         owned_pids=frozenset())
     assert asked[0]["need_bytes"] == 11 * GIB
     assert asked[0]["need_basis"] == template.MEASURED
@@ -200,17 +200,17 @@ def test_a_measured_model_is_weighed_by_what_it_took_even_below_its_estimate(
 def test_short_of_host_memory_the_load_waits_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    footprints.record(tmp_path, "dots-ocr", 12 * GIB, _run(1, 11 * GIB, 7 * GIB))
+    footprints.record(tmp_path, "dots-mocr", 12 * GIB, _run(1, 11 * GIB, 7 * GIB))
     _guarded(monkeypatch)
     monkeypatch.setattr(procmemory, "host_memory", lambda: (4 * GIB, 13 * GIB))
     with pytest.raises(ApiError) as caught:
-        template.card_guard(_config(tmp_path), model="dots-ocr", need_bytes=12 * GIB,
+        template.card_guard(_config(tmp_path), model="dots-mocr", need_bytes=12 * GIB,
                             owned_pids=frozenset(), reclaimable_ram_bytes=2 * GIB)
     error = caught.value
     assert error.code == accelerator.MEMORY_BUSY
     assert error.code in accelerator.WAITS_FOR_THE_CARD
     assert error.message.startswith(
-        "dots-ocr needs 7.0 GiB of memory (the most its last loads here took) and "
+        "dots-mocr needs 7.0 GiB of memory (the most its last loads here took) and "
         "Crucible's Linux (WSL's share of this PC) has 6.0 GiB available of 13.0 GiB "
         "(counting the 2.0 GiB the resident model gives back)."
     )
@@ -219,10 +219,10 @@ def test_short_of_host_memory_the_load_waits_and_says_so(
 def test_what_the_resident_gives_back_makes_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    footprints.record(tmp_path, "dots-ocr", 12 * GIB, _run(1, 11 * GIB, 7 * GIB))
+    footprints.record(tmp_path, "dots-mocr", 12 * GIB, _run(1, 11 * GIB, 7 * GIB))
     _guarded(monkeypatch)
     monkeypatch.setattr(procmemory, "host_memory", lambda: (4 * GIB, 13 * GIB))
-    template.card_guard(_config(tmp_path), model="dots-ocr", need_bytes=12 * GIB,
+    template.card_guard(_config(tmp_path), model="dots-mocr", need_bytes=12 * GIB,
                         owned_pids=frozenset(), reclaimable_ram_bytes=3 * GIB)
 
 
@@ -256,11 +256,11 @@ def test_on_a_mac_the_measured_footprint_is_the_one_pool_s_figure(
 def test_on_windows_the_card_and_host_memory_are_weighed_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    footprints.record(tmp_path, "dots-ocr", 5 * GIB, _run(1, 4 * GIB, 3 * GIB))
+    footprints.record(tmp_path, "dots-mocr", 5 * GIB, _run(1, 4 * GIB, 3 * GIB))
     asked = _guarded(monkeypatch)
     monkeypatch.setattr(procmemory, "host_memory", lambda: (2 * GIB, 32 * GIB))
     with pytest.raises(ApiError) as caught:
-        template.card_guard(_config(tmp_path, "llama-windows"), model="dots-ocr",
+        template.card_guard(_config(tmp_path, "llama-windows"), model="dots-mocr",
                             need_bytes=5 * GIB, owned_pids=frozenset())
     assert asked[0]["need_bytes"] == 4 * GIB
     assert caught.value.code == accelerator.MEMORY_BUSY

@@ -35,7 +35,9 @@ DPI = 200
 
 MAX_PIXELS = 11_289_600
 
-MAX_TOKENS = 8192
+# Full newspaper pages took 5,500 to 11,500 tokens (2026-12-22, 29 pages). With the
+# largest image (14,400 tokens) and the prompt this still fits the 32,768 context.
+MAX_TOKENS = 16384
 
 TEMPERATURE = 0.0
 
@@ -43,7 +45,7 @@ PAGE_CONCURRENCY = 12
 
 DIALECT = "dots-json"
 
-MODEL_ID = "dots-ocr"
+MODEL_ID = "dots-mocr"
 
 TRUNCATED_FINISH_REASON = "length"
 

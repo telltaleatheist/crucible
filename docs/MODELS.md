@@ -14,9 +14,12 @@ Each value carries its basis in brackets: `measured` (taken on a machine), `comp
 | `qwen3.5-2b` | - | cuda-linux | dense | 2B | 16 | 7.8 GiB (computed) | 12,288 B (computed, from vLLM blocks) | 131,072 (trained 262,144) | - | - | - | - |
 | `qwen3.5-2b` | - | mlx-darwin | dense | 2B | 16 | 5.6 GiB (computed) | 12,288 B (computed) | 131,072 (trained 262,144) | - | - | - | - |
 | `qwen3.5-2b` | - | llama-windows | dense | 2B | 16 | 5.5 GiB (declared) | 12,288 B (declared) | 131,072 (trained 262,144) | - | - | - | - |
+| `dots-mocr` | - | cuda-linux | dense | 3B | - | 12.0 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
+| `dots-mocr` | - | mlx-darwin | dense | 3B | - | 13.0 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
+| `dots-mocr` | - | llama-windows | dense | 3B | - | 4.4 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
 | `dots-ocr` | - | cuda-linux | dense | 3B | - | 12.0 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
 | `dots-ocr` | - | mlx-darwin | dense | 3B | - | 13.0 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
-| `dots-ocr` | - | llama-windows | dense | 3B | - | 4.4 GiB (estimate) | - | 16,384 (trained 131,072) | - | - | - | - |
+| `dots-ocr` | - | llama-windows | dense | 3B | - | 4.4 GiB (estimate) | - | 32,768 (trained 131,072) | - | - | - | - |
 | `qwen3.5-4b` | - | llama-windows | dense | 4B | 8 | 6.2 GiB (declared) | 32,768 B (declared) | 131,072 (trained 262,144) | - | - | - | - |
 | `qwen3.5-4b-8bit` | - | cuda-linux | dense | 4B | 8 | 5.9 GiB (measured) | 32,768 B (measured, from vLLM blocks) | 32,768 (trained 262,144) | - | - | - | - |
 | `qwen3.5-4b-bside` | q8_0 | cuda-linux | dense | 4B | 8 | 5.5 GiB (computed) | 32,768 B (computed) | 131,072 (trained 262,144) | - | - | - | - |

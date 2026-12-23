@@ -162,12 +162,40 @@ def token_entry(text: str, logprob: float) -> dict[str, Any]:
     return {"token": text, "logprob": float(logprob), "bytes": list(text.encode("utf-8"))}
 
 
+DOTS_MODEL_TYPE = "dots_ocr"
+
+
+def let_dots_load_without_torch(model_dir: str) -> bool:
+    # This env has no torch, and there `transformers.AutoImageProcessor` is a placeholder
+    # that raises. mlx-vlm 0.7.1's own dots processor imports that name, swallows the
+    # error and falls back to the processor in the weights folder; dots.mocr's asks for
+    # a video processor, which needs torch, so the load failed. The working class is in
+    # the module below. Checked on the Mac Studio 2026-12-22 (transformers 5.17.0): the
+    # same prompt, ids and pixels as the folder's processor gives without its video part.
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as handle:
+            model_type = json.load(handle).get("model_type")
+    except (OSError, ValueError):
+        return False
+    if model_type != DOTS_MODEL_TYPE:
+        return False
+    import transformers
+    from transformers.models.auto.image_processing_auto import AutoImageProcessor
+    from transformers.utils import is_torch_available
+
+    if is_torch_available():
+        return False
+    transformers.AutoImageProcessor = AutoImageProcessor
+    return True
+
+
 class Reader:
     def __init__(self, model_dir: str) -> None:
         import mlx_vlm
 
         self._mlx_vlm = mlx_vlm
         self._check_upstream()
+        let_dots_load_without_torch(model_dir)
         self.model, self.processor = mlx_vlm.load(model_dir)
         self._vision_features: Any = None
 
@@ -1025,7 +1053,7 @@ class _Handler(BaseHTTPRequestHandler):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Crucible's own mlx-vlm server for mlx-darwin, in process: dots.ocr "
+            "Crucible's own mlx-vlm server for mlx-darwin, in process: dots.mocr "
             "pages, and the decision door's questions with their top logprobs."
         )
     )

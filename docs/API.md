@@ -52,7 +52,7 @@ What each model's trainers and users say it expects, every claim cited and marke
 | Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it | `qwen3.8-27b-4bit`, `qwen3.8-27b-4bit-vl`, `qwen3.8-27b-8bit` | [/v1/prompting/qwen3.8-27b.md](/v1/prompting/qwen3.8-27b.md) |
 | Qwen3 Embedding 8B: how to use it | `qwen3-embedding-8b` | [/v1/prompting/qwen3-embedding-8b.md](/v1/prompting/qwen3-embedding-8b.md) |
 | Qwen3 Reranker 8B: how to use it | `qwen3-reranker-8b` | [/v1/prompting/qwen3-reranker-8b.md](/v1/prompting/qwen3-reranker-8b.md) |
-| dots.ocr: how to use it | `dots-ocr` | [/v1/prompting/dots-ocr.md](/v1/prompting/dots-ocr.md) |
+| dots.mocr: how to use it | `dots-mocr`, `dots-ocr` | [/v1/prompting/dots-mocr.md](/v1/prompting/dots-mocr.md) |
 | Qwen3-ASR (0.6B, 1.7B): how to use it | `qwen3-asr-0.6b`, `qwen3-asr-0.6b-mlx`, `qwen3-asr-1.7b`, `qwen3-asr-1.7b-mlx` | [/v1/prompting/qwen3-asr.md](/v1/prompting/qwen3-asr.md) |
 | Whisper (large-v3-turbo, tiny): how to use it | `whisper-large-v3-turbo`, `whisper-tiny` | [/v1/prompting/whisper.md](/v1/prompting/whisper.md) |
 | SAM 2.1 Hiera Large: how to use it | `sam2.1-hiera-large` | [/v1/prompting/sam2.1-hiera-large.md](/v1/prompting/sam2.1-hiera-large.md) |
@@ -1305,7 +1305,7 @@ An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/
 
 *Door:* token + `X-Crucible-Api: 1`
 
-**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.ocr: how to use it](/v1/prompting/dots-ocr.md).
+**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.mocr: how to use it](/v1/prompting/dots-mocr.md).
 
 **Body** (`application/json`)
 
@@ -1391,7 +1391,7 @@ An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/
 
 *Door:* token + `X-Crucible-Api: 1`
 
-**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.ocr: how to use it](/v1/prompting/dots-ocr.md).
+**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.mocr: how to use it](/v1/prompting/dots-mocr.md).
 
 **Body** (`application/json`)
 
@@ -1937,7 +1937,7 @@ Starts an LLM engine for a model and leaves it resident, so the chat door (POST 
 
 *Model:* An LLM id (GET /v1/catalog, or GET /v1/models for the ones this server holds), e.g. `qwen3.5-9b`.
 
-**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.ocr: how to use it](/v1/prompting/dots-ocr.md); [Qwen3 Embedding 8B: how to use it](/v1/prompting/qwen3-embedding-8b.md); [Qwen3 Reranker 8B: how to use it](/v1/prompting/qwen3-reranker-8b.md).
+**How to prompt it:** [Qwen 3.5 (0.8B, 2B, 4B, 4B 8-bit, 9B, 9B with vision): how to prompt it](/v1/prompting/qwen3.5.md); [Qwen 3.8 27B (4-bit, 4-bit with vision, 8-bit): how to prompt it](/v1/prompting/qwen3.8-27b.md); [dots.mocr: how to use it](/v1/prompting/dots-mocr.md); [Qwen3 Embedding 8B: how to use it](/v1/prompting/qwen3-embedding-8b.md); [Qwen3 Reranker 8B: how to use it](/v1/prompting/qwen3-reranker-8b.md).
 
 **Params**
 

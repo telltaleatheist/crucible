@@ -113,15 +113,15 @@ def test_the_three_published_ggufs_are_named_and_the_fourth_is_absent() -> None:
         if manifest.supports(LLAMA_WINDOWS)
     }
     assert served == {
-        "dots-ocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
+        "dots-mocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
         "qwen3.8-27b-4bit",
-        "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl",
+        "dots-ocr", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl",
     }
 
 
 def test_every_llama_windows_row_names_the_one_file_it_is() -> None:
     for model_id in (
-        "dots-ocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
+        "dots-mocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
         "qwen3.8-27b-4bit",
     ):
         spec = load_manifest(model_id).spec(LLAMA_WINDOWS)
@@ -131,9 +131,9 @@ def test_every_llama_windows_row_names_the_one_file_it_is() -> None:
 
 
 def test_the_page_reader_names_its_projector_and_the_text_models_do_not() -> None:
-    dots = load_manifest("dots-ocr").spec(LLAMA_WINDOWS)
-    assert dots.mmproj == "mmproj-dots.ocr-Q8_0.gguf"
-    assert dots.files == ("dots.ocr-Q8_0.gguf", "mmproj-dots.ocr-Q8_0.gguf")
+    dots = load_manifest("dots-mocr").spec(LLAMA_WINDOWS)
+    assert dots.mmproj == "dots.mocr.mmproj-q8_0.gguf"
+    assert dots.files == ("dots.mocr.Q8_0.gguf", "dots.mocr.mmproj-q8_0.gguf")
     for model_id in ("qwen3.5-9b", "qwen3.8-27b-4bit"):
         spec = load_manifest(model_id).spec(LLAMA_WINDOWS)
         assert spec.mmproj is None, model_id
@@ -141,7 +141,7 @@ def test_the_page_reader_names_its_projector_and_the_text_models_do_not() -> Non
 
 
 def test_the_page_reader_pins_the_same_pair_the_local_form_names() -> None:
-    manifest = load_manifest("dots-ocr")
+    manifest = load_manifest("dots-mocr")
     spec = manifest.spec(LLAMA_WINDOWS)
     local = manifest.local
     assert local is not None
@@ -151,12 +151,16 @@ def test_the_page_reader_pins_the_same_pair_the_local_form_names() -> None:
     assert spec.mmproj == local.mmproj
 
 
-def test_the_projector_comes_from_the_same_project_as_the_binary() -> None:
-    spec = load_manifest("dots-ocr").spec(LLAMA_WINDOWS)
-    assert spec.hf_repo.split("/")[0] == "ggml-org", (
-        f"the page reader's GGUFs come from {spec.hf_repo}, but the engine is "
-        "ggml-org/llama.cpp; a third party's conversion may not carry the keys "
-        "this build requires"
+def test_the_page_readers_pair_is_one_whose_projector_was_checked() -> None:
+    """ggml-org publishes no dots.mocr GGUF, and another project's conversion may lack
+    keys llama.cpp requires (anthonym21's dots.ocr one lacked
+    clip.vision.projector.scale_factor). This pin's projector carries that key and read
+    29 pages through llama-server on 2026-12-22: look at a new file before moving it."""
+    spec = load_manifest("dots-mocr").spec(LLAMA_WINDOWS)
+    assert (spec.hf_repo, spec.revision, spec.mmproj) == (
+        "prithivMLmods/dots.mocr-GGUF",
+        "5cd9f01392968881af86dfde7bc60b9cb412f87a",
+        "dots.mocr.mmproj-q8_0.gguf",
     )
 
 
@@ -248,7 +252,7 @@ def test_the_llm_classes_and_pages_answer_from_the_gguf_table() -> None:
     }
     assert verdicts["decide"].selected == "qwen3.5-9b"
     assert verdicts["generate"].selected == "qwen3.8-27b-4bit"
-    assert verdicts["pages"].selected == "dots-ocr"
+    assert verdicts["pages"].selected == "dots-mocr"
     for name, verdict in verdicts.items():
         assert verdict.enabled is True, name
         assert "card" in verdict.reason, name
