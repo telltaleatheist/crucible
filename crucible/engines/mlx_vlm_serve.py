@@ -165,6 +165,14 @@ def token_entry(text: str, logprob: float) -> dict[str, Any]:
 DOTS_MODEL_TYPE = "dots_ocr"
 
 
+def model_type_of(model_dir: str) -> str | None:
+    try:
+        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as handle:
+            return json.load(handle).get("model_type")
+    except (OSError, ValueError):
+        return None
+
+
 def let_dots_load_without_torch(model_dir: str) -> bool:
     # This env has no torch, and there `transformers.AutoImageProcessor` is a placeholder
     # that raises. mlx-vlm 0.7.1's own dots processor imports that name, swallows the
@@ -172,12 +180,7 @@ def let_dots_load_without_torch(model_dir: str) -> bool:
     # a video processor, which needs torch, so the load failed. The working class is in
     # the module below. Checked on the Mac Studio 2026-12-22 (transformers 5.17.0): the
     # same prompt, ids and pixels as the folder's processor gives without its video part.
-    try:
-        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as handle:
-            model_type = json.load(handle).get("model_type")
-    except (OSError, ValueError):
-        return False
-    if model_type != DOTS_MODEL_TYPE:
+    if model_type_of(model_dir) != DOTS_MODEL_TYPE:
         return False
     import transformers
     from transformers.models.auto.image_processing_auto import AutoImageProcessor
@@ -189,6 +192,67 @@ def let_dots_load_without_torch(model_dir: str) -> bool:
     return True
 
 
+# The Mac draws its screen with the GPU this server computes on, and drawing waits for
+# every piece of compute already queued. dots queued a page's whole picture step at once,
+# so the screen froze for 11.7 s a page (M1 Ultra, 2026-12-22, a 1400x2128 page). Evaluating
+# the same arithmetic in pieces leaves a gap after each. A piece is this many patch pairs
+# (about 40 ms), this many rows of the feed-forward, or one text layer over the prompt.
+SCREEN_ATTENTION_PAIRS = 32_000_000
+SCREEN_FEED_ROWS = 8192
+# Between a prompt's layers a bare gap was not always enough: drawing still missed them.
+SCREEN_PAUSE_S = 0.002
+
+
+def leave_the_screen_room(model: Any) -> None:
+    import mlx.core as mx
+    from mlx_vlm.models.dots_ocr import vision
+
+    def attention(self: Any, hidden_states: Any, cu_seqlens: Any, rotary_pos_emb: Any) -> Any:
+        count = hidden_states.shape[0]
+        qkv = self.qkv(hidden_states).reshape(count, 3, self.num_heads, -1)
+        q, k, v = mx.split(qkv.transpose(1, 0, 2, 3), 3)
+        q = vision.apply_rotary_pos_emb_vision(mx.expand_dims(q, 0), rotary_pos_emb)[0]
+        k = vision.apply_rotary_pos_emb_vision(mx.expand_dims(k, 0), rotary_pos_emb)[0]
+        q, k, v = (x.transpose(0, 2, 1, 3) for x in (q, k, v))
+        mx.eval(q, k, v)
+        cuts = cu_seqlens[1:-1].tolist()
+        outputs = []
+        for one_q, one_k, one_v in zip(*(mx.split(x, cuts, axis=2) for x in (q, k, v))):
+            step = max(1, SCREEN_ATTENTION_PAIRS // one_k.shape[2])
+            for start in range(0, one_q.shape[2], step):
+                piece = mx.fast.scaled_dot_product_attention(
+                    one_q[:, :, start : start + step], one_k, one_v, scale=self.scale
+                )
+                mx.eval(piece)
+                outputs.append(piece)
+        joined = mx.concatenate(outputs, axis=2)
+        return self.proj(joined.transpose(0, 2, 1, 3).reshape(count, -1))
+
+    whole_feed = vision.DotsSwiGLUFFN.__call__
+
+    def feed(self: Any, x: Any) -> Any:
+        pieces = []
+        for start in range(0, x.shape[0], SCREEN_FEED_ROWS):
+            pieces.append(whole_feed(self, x[start : start + SCREEN_FEED_ROWS]))
+            mx.eval(pieces[-1])
+        return mx.concatenate(pieces, axis=0)
+
+    vision.VisionAttention.__call__ = attention
+    vision.DotsSwiGLUFFN.__call__ = feed
+
+    layer_type = type(model.language_model.model.layers[0])
+    whole_layer = layer_type.__call__
+
+    def layer(self: Any, x: Any, *args: Any, **kwargs: Any) -> Any:
+        out = whole_layer(self, x, *args, **kwargs)
+        if x.shape[1] > 1:
+            mx.eval(out)
+            time.sleep(SCREEN_PAUSE_S)
+        return out
+
+    layer_type.__call__ = layer
+
+
 class Reader:
     def __init__(self, model_dir: str) -> None:
         import mlx_vlm
@@ -197,6 +261,9 @@ class Reader:
         self._check_upstream()
         let_dots_load_without_torch(model_dir)
         self.model, self.processor = mlx_vlm.load(model_dir)
+        self._shares_the_screen = model_type_of(model_dir) == DOTS_MODEL_TYPE
+        if self._shares_the_screen:
+            leave_the_screen_room(self.model)
         self._vision_features: Any = None
 
     def grid_of(self, image: Any) -> tuple[int, ...]:
@@ -325,6 +392,8 @@ class Reader:
             finish: dict[int, str] = {}
             while generator.has_work:
                 _prompt_stats, responses = generator.next()
+                if self._shares_the_screen:
+                    mx.synchronize()
                 for response in responses:
                     if response.finish_reason != "stop":
                         tokens[response.uid].append(response.token)
