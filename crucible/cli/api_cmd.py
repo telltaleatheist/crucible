@@ -424,6 +424,20 @@ def cmd_resolve(connection: Connection, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_ocr(connection: Connection, args: argparse.Namespace) -> int:
+    path = Path(args.image)
+    if not path.is_file():
+        raise ClientRefusal(f"ocr_needs_image: {path} is not a file")
+    body: dict[str, Any] = {"image": base64.b64encode(path.read_bytes()).decode("ascii")}
+    for key in ("model", "max_tokens"):
+        value = getattr(args, key)
+        if value is not None:
+            body[key] = value
+    with_queue(body, args)
+    emit(call(connection, "POST", "/v1/ocr", json_body=body))
+    return EXIT_OK
+
+
 def cmd_embed(connection: Connection, args: argparse.Namespace) -> int:
     texts = [read_text_argument(raw, "--input") for raw in args.inputs]
     if not texts:
@@ -1214,6 +1228,12 @@ API_VERBS = (
         arg("--dimensions", type=int, default=None, help="a Matryoshka prefix length"),
         arg("--encoding-format", choices=("float", "base64", "base64_float16"), default=None),
         arg("--fingerprint", default=None, help="refuse unless this server writes this identity"),
+        *QUEUE_ARGS,
+    )),
+    Verb("ocr", "read a page image: its regions, in reading order", cmd_ocr, (
+        arg("--image", required=True, help="a PNG or JPEG file of one page"),
+        arg("--max-tokens", type=int, default=None, help="a lower limit than the server's"),
+        arg("--model", default=None, help="omitted: the page reader this server registered"),
         *QUEUE_ARGS,
     )),
     Verb("rerank", "a relevance probability per document for one query", cmd_rerank, (

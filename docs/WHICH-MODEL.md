@@ -32,6 +32,12 @@ requests the biggest".
   largest text model that fits the machine: Qwen4-35B-A3B on the PC and the Mac, the next
   largest that fits elsewhere. In the SDK that is `maxParamsB: 'largest'` (or nothing); raw
   HTTP sends no `max_params_b` (or `"largest"`). A number still caps the pick.
+- **To read a page, ask for `ocr`, never a model.** `POST /v1/ocr` (`client.ocr({ image })`)
+  is served by whatever page reader the server registered. Owen, 2026-12-22: "we should
+  probably have an ocr verb that calls the model, whatever model happens to be the
+  definitive ocr model. and, as usual, they can call models by name if they choose, but i
+  dont want that to be normal practice in my apps". An app that builds the page chat itself
+  takes the model from `GET /v1/info` `pages_engine.request.model`.
 - **Read the context limit and size the work to it.** `GET /v1/resolve?verb=generate`
   (`client.resolve({ maxParamsB: 'largest' })`) answers the model it would pick and its
   `context`: `tokens` (the most you may use here), `starts_at`, `limited_by`, `basis`. Owen:

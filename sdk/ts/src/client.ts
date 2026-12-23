@@ -137,6 +137,8 @@ import {
   type EmbedInputType,
   type EmbedOptions,
   type EmbedRequest,
+  type OcrRequest,
+  type OcrResponse,
   type EmbedResponse,
   type ModelEmbedInfo,
   type ModelRerankInfo,
@@ -1785,6 +1787,23 @@ export class CrucibleClient {
     const init: RequestInit = { method: 'POST', headers, body: JSON.stringify(body) };
     if (options.signal !== undefined) init.signal = options.signal;
     return this.#json(path, init, what);
+  }
+
+  /**
+   * `POST /v1/ocr` — a page image's regions in reading order, read by whatever page reader the
+   * server registered. A page that was cut off or came back malformed resolves with `regions` null
+   * and `problem` saying why. Hold a queue session (`verb: 'ocr'`) across a book.
+   */
+  async ocr(request: OcrRequest, options: VerbOptions = {}): Promise<OcrResponse> {
+    const given = request as Partial<OcrRequest> | undefined;
+    if (given === undefined || given === null) {
+      throw new CrucibleConfigError('request', 'ocr(...) needs {image}');
+    }
+    const payload: Record<string, unknown> = { image: requireText(given.image, 'image') };
+    if (given.maxTokens !== undefined) payload['max_tokens'] = requireCount(given.maxTokens, 'maxTokens');
+    if (given.model !== undefined) payload['model'] = requireText(given.model, 'model');
+    if (given.form !== undefined) payload['form'] = requireText(given.form, 'form');
+    return readOcrResponse(await this.#postVerb('/v1/ocr', payload, options, 'ocr'));
   }
 
   /**
@@ -5415,6 +5434,30 @@ function numArray(body: Json, key: string, where: string): number[] {
 function readVerbTiming(body: Json, where: string): VerbTiming {
   const timing = objectField(body, 'timing_ms', where);
   return { total: num(timing, 'total', `${where}.timing_ms`), queued: nullableNum(timing, 'queued', `${where}.timing_ms`) };
+}
+
+function readOcrResponse(body: Json): OcrResponse {
+  const where = 'ocr';
+  const regions = body['regions'] === null ? null : arrayField(body, 'regions', where).map((entry, index) => {
+    const at = `${where}.regions[${index}]`;
+    const region = asObject(entry, at);
+    const box = numArray(region, 'box', at);
+    if (box.length !== 4) throw new CrucibleProtocolError(`${at}.box holds ${box.length} numbers, not 4`);
+    return {
+      category: str(region, 'category', at),
+      box: box as [number, number, number, number],
+      text: nullableStr(region, 'text', at),
+    };
+  });
+  return {
+    model: str(body, 'model', where),
+    width: num(body, 'width', where),
+    height: num(body, 'height', where),
+    regions,
+    problem: nullableStr(body, 'problem', where),
+    truncated: bool(body, 'truncated', where),
+    raw: str(body, 'raw', where),
+  };
 }
 
 function readEmbedResponse(body: Json, asked: number): EmbedResponse {

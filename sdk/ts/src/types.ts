@@ -1579,6 +1579,40 @@ export type EmbedEncoding = 'float' | 'base64' | 'base64_float16';
  * same `fingerprint`: store {@link EmbedModelInfo.fingerprint} beside them and send it back here on
  * every later call, and a server that would write anything else refuses `409 fingerprint_mismatch`.
  */
+export interface OcrRequest {
+  /** The page: a PNG or JPEG file, base64. */
+  readonly image: string;
+  /** A lower limit on the answer than the server's own. */
+  readonly maxTokens?: number;
+  /** A Crucible model id. Leave it out: the server serves its page reader. */
+  readonly model?: string;
+  readonly form?: string;
+}
+
+export interface OcrRegion {
+  /** `Title`, `Section-header`, `Text`, `List-item`, `Table`, `Formula`, `Picture`, `Caption`,
+   * `Footnote`, `Page-header` or `Page-footer`. */
+  readonly category: string;
+  /** `[x1, y1, x2, y2]` in pixels of the image sent. */
+  readonly box: readonly [number, number, number, number];
+  /** Markdown; a Table is HTML and a Formula LaTeX. Null for a Picture. */
+  readonly text: string | null;
+}
+
+export interface OcrResponse {
+  /** The model that read the page. */
+  readonly model: string;
+  readonly width: number;
+  readonly height: number;
+  /** In reading order; null when the answer could not be read as regions (`problem`). */
+  readonly regions: readonly OcrRegion[] | null;
+  readonly problem: string | null;
+  /** The answer reached its token limit, so the page is incomplete. */
+  readonly truncated: boolean;
+  /** The model's answer as written, boxes in the model's own frame. */
+  readonly raw: string;
+}
+
 export interface EmbedRequest {
   /** The texts, in order; 1 to 256, each non-empty. */
   readonly inputs: readonly string[];

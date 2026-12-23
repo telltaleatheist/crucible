@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import Query
 
 from ... import jobs as jobs_module
-from ... import measure, playground, rerank, upstreamrecord, verbmodel
+from ... import measure, ocr, playground, rerank, upstreamrecord, verbmodel
 from ...capabilityclasses import BY_NAME
 from ...classnames import CHAT_VERBS, DEFAULT_CHAT_VERB
 from ...decide import check_image_count
@@ -35,7 +35,7 @@ from .openai import refuse_unservable
 
 IMAGE = image_job.JOB_TYPE
 
-PREVIEWED: tuple[str, ...] = (*CHAT_VERBS, "decide", "embed", "rerank", IMAGE)
+PREVIEWED: tuple[str, ...] = (*CHAT_VERBS, "decide", "embed", "rerank", ocr.VERB, IMAGE)
 """The verbs the preview answers for: every one whose door chooses a model."""
 
 DOORS: dict[str, str] = {
@@ -43,6 +43,7 @@ DOORS: dict[str, str] = {
     "decide": "POST /v1/decide",
     "embed": "POST /v1/embed",
     "rerank": "POST /v1/rerank",
+    ocr.VERB: "POST /v1/ocr",
     IMAGE: "POST /v1/jobs (type image)",
 }
 
@@ -126,6 +127,12 @@ def _choose(
             manifest = load_manifest(chosen.model)
             engine = manifest.spec(backend.kind).engine
             rerank.refuse_unscorable(chosen.model, manifest, engine, likelihood_reading(engine))
+        return chosen.model, verbmodel.source_of(chosen, verb, config)
+    if verb == ocr.VERB:
+        chosen = verbmodel.resolve(
+            verb, config, backend, model=model, form=form, max_params_b=ceiling,
+            resident=resident_id,
+        )
         return chosen.model, verbmodel.source_of(chosen, verb, config)
     if verb == "decide":
         picked = decide_model(config, backend, model, form, images, ceiling)
@@ -305,7 +312,7 @@ def register(routers: Routers, ctx: AppContext) -> None:
     async def resolve_preview(
         verb: str | None = Query(None, description=(
             "The verb whose door is previewed: `generate` (the default: a chat), "
-            "`decide`, `embed`, `rerank`, `image`.")),
+            "`decide`, `embed`, `rerank`, `ocr`, `image`.")),
         model: str | None = Query(None, description="As the request's `model`."),
         max_params_b: str | None = Query(None, description=(
             "As the request's `max_params_b`, read the same way (a number above 0, or "
@@ -318,7 +325,7 @@ def register(routers: Routers, ctx: AppContext) -> None:
     ) -> dict[str, Any]:
         """Which model a request would be served by, without sending it: nothing is
         loaded, reserved or queued. The query is the request's own choosing fields:
-        `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `image`),
+        `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `ocr`, `image`),
         `model`, `max_params_b`,
         `form`, and for `decide` `images` (how many the decision carries). The answer
         names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its

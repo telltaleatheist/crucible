@@ -770,6 +770,7 @@ COVERED: dict[str, str] = {
     "POST /openai/v1/chat/completions": "api chat (the same handler, OpenAI's path)",
     "POST /v1/decide": "api decide",
     "POST /v1/embed": "api embed",
+    "POST /v1/ocr": "api ocr",
     "POST /v1/rerank": "api rerank",
     "POST /v1/uploads": "api upload",
     "POST /v1/jobs": "api job submit",

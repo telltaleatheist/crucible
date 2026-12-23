@@ -55,6 +55,33 @@ SIZED_VERBS: tuple[str, ...] = tuple(
 """The verbs a request may address by name instead of a model, and cap with
 `max_params_b`: every class with a size goal (docs/VERB-SIZING.md rule 2)."""
 
+UNSIZED_CLASS: dict[str, str] = {"ocr": "pages"}
+"""Verbs a request may address that take no ceiling, and the capability class whose
+registered model serves each (`ocr`: the page reader, crucible/ocr.py)."""
+
+ADDRESSED_VERBS: tuple[str, ...] = (*SIZED_VERBS, *UNSIZED_CLASS)
+"""Every verb a request, a session or a load may name instead of a model."""
+
+
+def class_of(verb: str) -> str:
+    """The capability class that serves a verb: its own name, but for UNSIZED_CLASS."""
+    return UNSIZED_CLASS.get(verb, verb)
+
+
+def _one_name(model: str, resident: str | None) -> str:
+    """An old model name read as the model it stands for (`dots-ocr` is `dots-mocr`), or
+    as the resident model when that is the same weights, so neither name reloads them."""
+
+    def base(name: str) -> str:
+        try:
+            return load_manifest(name).weights_of or name
+        except ManifestError:
+            return name
+
+    if resident is not None and base(resident) == base(model):
+        return resident
+    return base(model)
+
 
 VERB_KEY = "verb"
 
@@ -100,8 +127,9 @@ def take_ceiling(body: dict[str, Any]) -> float | None:
 
 
 def refuse_unsized_verb(verb: str, where: str) -> None:
-    """A verb a request names to be served by must be one of SIZED_VERBS."""
-    if verb in SIZED_VERBS:
+    """A verb a request names to be served by must be one of ADDRESSED_VERBS (`resolve`
+    refuses a ceiling beside one that has no size goal)."""
+    if verb in ADDRESSED_VERBS:
         return
     if verb in BY_NAME:
         raise ApiError(
@@ -109,16 +137,17 @@ def refuse_unsized_verb(verb: str, where: str) -> None:
             "verb_not_sized",
             f"{where} names {verb!r}, which has no size goal, so there is nothing for a "
             f"verb or a ceiling to choose among; the verbs that have one are "
-            f"{list(SIZED_VERBS)}. Name a `model` instead",
+            f"{list(SIZED_VERBS)}. Name a `model` instead"
+            + (" (to read pages, name the verb 'ocr')" if verb == "pages" else ""),
             {"verb": verb, "verbs": list(SIZED_VERBS)},
         )
-    _refuse_retired_verb(verb, where, list(SIZED_VERBS))
+    _refuse_retired_verb(verb, where, list(ADDRESSED_VERBS))
     raise ApiError(
         400,
         "unknown_verb",
         f"{where} names {verb!r}, which is not a verb this server knows; the verbs a "
-        f"request may name are {list(SIZED_VERBS)}",
-        {"verb": verb, "verbs": list(SIZED_VERBS)},
+        f"request may name are {list(ADDRESSED_VERBS)}",
+        {"verb": verb, "verbs": list(ADDRESSED_VERBS)},
     )
 
 
@@ -371,8 +400,20 @@ def resolve(
 ) -> VerbModel:
     """The model this request is served by, every refusal made before anything waits.
     `resident` is the model on the card now: one that is loaded is held, whatever its
-    estimate says. `verb` is one of SIZED_VERBS (refuse_unsized_verb, at the door)."""
-    entry = BY_NAME[verb]
+    estimate says. `verb` is one of ADDRESSED_VERBS (refuse_unsized_verb, at the door)."""
+    entry = BY_NAME[class_of(verb)]
+    if verb in UNSIZED_CLASS:
+        if max_params_b is not None:
+            raise ApiError(
+                400,
+                "verb_not_sized",
+                f"{verb!r} has no size goal, so `max_params_b` has nothing to choose "
+                f"among: send neither it nor a model to be served by this server's own "
+                "choice, or name a `model`",
+                {"verb": verb, "max_params_b": max_params_b},
+            )
+        if model is not None:
+            model = _one_name(model, resident)
     if model is not None and max_params_b is not None:
         raise ApiError(
             400,
@@ -407,6 +448,8 @@ def resolve(
         _refuse_uninstalled_package(entry, config, picked)
         return VerbModel(model=picked, form=None, chosen_by=CEILING)
     picked = _registered(entry, config)
+    if verb in UNSIZED_CLASS:
+        picked = _one_name(picked, resident)
     _refuse_uninstalled_package(entry, config, picked)
     return VerbModel(model=picked, form=None, chosen_by=REGISTERED)
 
@@ -447,13 +490,13 @@ def source_of(chosen: VerbModel, verb: str, config: Any) -> str:
     pick), `settings` (the verb's Settings choice) or `auto` (Crucible's own pick)."""
     if chosen.chosen_by != REGISTERED:
         return chosen.chosen_by
-    return SETTINGS if config.local_model(verb) == chosen.model else AUTO
+    return SETTINGS if config.local_model(class_of(verb)) == chosen.model else AUTO
 
 
 def fit_of(verb: str, config: Any, backend: Any, model: str, form: str | None) -> dict[str, Any] | None:
     """Whether `model` fits this card for `verb`'s working context, with the numbers the
     pick and `model_does_not_fit` use; None for a model this backend has no block for."""
-    entry = BY_NAME[verb]
+    entry = BY_NAME[class_of(verb)]
     try:
         manifest = load_manifest(model)
     except ManifestError:
@@ -473,6 +516,7 @@ def fit_of(verb: str, config: Any, backend: Any, model: str, form: str | None) -
 
 
 __all__ = [
+    "ADDRESSED_VERBS",
     "AUTO",
     "CEILING",
     "MODEL",
@@ -481,6 +525,7 @@ __all__ = [
     "SIZED_VERBS",
     "VerbModel",
     "VERB_KEY",
+    "class_of",
     "chat_model",
     "fit_of",
     "refuse_unchattable_verb",

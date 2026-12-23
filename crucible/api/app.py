@@ -77,6 +77,7 @@ from .routes import (
     info,
     jobs,
     measurements,
+    ocr,
     openai,
     pairing,
     peer,
@@ -127,6 +128,7 @@ ROUTE_MODULES = (
     decide,
     embed,
     rerank,
+    ocr,
     resolve,
 )
 
@@ -249,7 +251,7 @@ def _model_for_act(act: str, config: Config) -> str | None:
     registered for that verb (verbmodel.registered), or None for an act that is no verb,
     or a verb this server has nothing registered for - a session waiting on nothing in
     particular holds no model."""
-    if act not in verbmodel.SIZED_VERBS:
+    if act not in verbmodel.ADDRESSED_VERBS:
         return None
     try:
         return verbmodel.registered(act, config)

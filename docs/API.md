@@ -102,6 +102,7 @@ Every route this server answers and every job type it runs, one line each. The s
 | `DELETE /v1/jobs/{job_id}/hold` | The chain is complete: release the hold and remove the job now. |
 | `GET /v1/measurements` | This machine's measured table (CRU-27): one row per model and form on this backend, ranked by what Crucible computes each needs at its served context, with its `status`: `fits` (measured here), `does not fit` (a guard stopped it), `fits (inferred)` (its computed need is at most the measured total of the largest model that fit; `inferred_from` names it) or `untested`. |
 | `GET /v1/models` | Every model this build has a manifest for, and where it stands here. |
+| `POST /v1/ocr` | Read one page image: its regions in reading order, each with a category (heading, text, footer, table...), a box in pixels of the image sent, and its text. |
 | `POST /v1/openai/chat/completions` | An OpenAI chat completion, proxied to the resident engine or, for a `<upstream>/<id>` model, forwarded to that upstream. |
 | `POST /v1/openai/embeddings` | OpenAI's embeddings: `{object: "list", data: [{embedding, index}], model, usage}`, unit-length vectors, with what wrote them under `crucible` (its `model.fingerprint` is what to store beside them; docs/internals/api.md "Embed"). |
 | `GET /v1/openai/models` | The resident model in OpenAI's list shape, then every model each configured upstream serves, as `<upstream>/<id>` (the id a chat sends to reach it). |
@@ -1784,6 +1785,39 @@ This machine's measured table (CRU-27): one row per model and form on this backe
 
 *Answers:* `200`
 
+### `POST /v1/ocr`
+
+Read one page image: its regions in reading order, each with a category (heading, text, footer, table...), a box in pixels of the image sent, and its text. Name no model: the server serves the page reader it registered, and the answer's `model` says which. The prompt, sampling and token limit are the server's too. A page whose answer was cut off, or was not a layout, answers 200 with `regions` null and `problem` saying why; `raw` is what the model wrote. Send a book's pages together, up to `pages_engine.request.concurrency` at once, inside a queue session opened with `"verb": "ocr"`, so the model stays loaded between them. A request whose model is not resident waits in the server's line; with `"queue": false` it is refused at once instead.
+
+*Door:* token + `X-Crucible-Api: 1`
+
+**Body** (`application/json`)
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `image` | string | yes | — | The page: a PNG or JPEG file, base64. Render a PDF page at 200 dpi (`dpi` in `GET /v1/info` `pages_engine.request`). |
+| `max_tokens` | integer or null | no | — | A lower limit on the answer than the server's own. Absent: the server's. |
+| `model` | string or null | no | — | A Crucible model id. Leave it out: the server serves its page reader. |
+| `form` | string or null | no | — | Which form of the named `model`. |
+| `queue` | QueueRequest or `False` | no | — |  |
+
+*Answers:* `200` OcrResponse, `422` HTTPValidationError
+
+**Answer `200`** (`application/json`), the body:
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `object` | `'crucible.ocr'` | no | `'crucible.ocr'` |  |
+| `model` | string | yes | — |  |
+| `width` | integer | yes | — |  |
+| `height` | integer | yes | — | The sent image's size, the frame of every `box`. |
+| `regions` | array of OcrRegion or null | yes | — | Null when the answer could not be read as regions; `problem` says why. |
+| `problem` | string or null | yes | — | Why `regions` is null: the answer was cut off, or was not the layout asked for. |
+| `truncated` | boolean | yes | — | Whether the answer reached its token limit, so the page is incomplete. |
+| `raw` | string | yes | — | The model's answer as written, boxes in the model's own frame. |
+| `tokens` | OcrTokens | yes | — |  |
+| `timing_ms` | OcrTiming | yes | — |  |
+
 ### `POST /v1/rerank`
 
 A relevance probability per document for one query: P(yes) normalised against P(no) under the model's prompt (how to use it, with examples: docs/RETRIEVAL.md in the server's repo), so the same model's scores compare across calls and a fixed cutoff means the same thing every time. `scores` are in document order; `results` the same, most relevant first. The prompt is Crucible's: a dedicated reranker's own (its manifest's [rerank]), or for any decide model Crucible's general template; the instruction and the query are read once and shared by every document where the engine keeps a cache (llama-server, mlx-lm). The model is the request's `model`, else what this server registered for rerank, capped by `max_params_b` (kept at or below it, else the biggest that fits under it); the dedicated rerankers are the optional retrieval package (`crucible install retrieval`, refused `package_not_installed` where it is not installed), and a decide model named in the request reranks wherever it decides. A request whose model is not resident waits in the server's line and the model is loaded for it; with `"queue": false` it is refused at once instead.
@@ -1820,13 +1854,13 @@ A relevance probability per document for one query: P(yes) normalised against P(
 
 ### `GET /v1/resolve`
 
-Which model a request would be served by, without sending it: nothing is loaded, reserved or queued. The query is the request's own choosing fields: `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `image`), `model`, `max_params_b`, `form`, and for `decide` `images` (how many the decision carries). The answer names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its `params_b`, `architecture` (`dense` or `moe`), `active_params_b` (an MoE's parameters read a token, else null), `card` (what was measured of this form on this backend: writing alone and 4 at once, reading, recall, each with basis, machine and date; null where none), `bits`, `engine` and `form`, whether it is `installed` and `resident`, its `fit` for the verb's working context (`need_bytes`, `available_bytes`), its `context` on this machine (`tokens`, the most an app may use; `starts_at`, what it loads with; `limited_by`; `basis`: size the work to `context.tokens`), and its `facts`: a text model's GET /v1/models row, an image model's playground facts (native size, `quality_min_side`, defaults, negative prompt). A request the door would refuse while choosing answers 200 with `refused` holding the same `status`, `code`, `message` and `details` the door would send, and `model` null. It reads what the door reads before anything waits; what a door refuses later, about the body itself (a schema, a prefill), it does not.
+Which model a request would be served by, without sending it: nothing is loaded, reserved or queued. The query is the request's own choosing fields: `verb` (default `generate`, a chat; also `decide`, `embed`, `rerank`, `ocr`, `image`), `model`, `max_params_b`, `form`, and for `decide` `images` (how many the decision carries). The answer names the `model`, its `source` (`model`, `max_params_b`, `settings`, `auto`), its `params_b`, `architecture` (`dense` or `moe`), `active_params_b` (an MoE's parameters read a token, else null), `card` (what was measured of this form on this backend: writing alone and 4 at once, reading, recall, each with basis, machine and date; null where none), `bits`, `engine` and `form`, whether it is `installed` and `resident`, its `fit` for the verb's working context (`need_bytes`, `available_bytes`), its `context` on this machine (`tokens`, the most an app may use; `starts_at`, what it loads with; `limited_by`; `basis`: size the work to `context.tokens`), and its `facts`: a text model's GET /v1/models row, an image model's playground facts (native size, `quality_min_side`, defaults, negative prompt). A request the door would refuse while choosing answers 200 with `refused` holding the same `status`, `code`, `message` and `details` the door would send, and `model` null. It reads what the door reads before anything waits; what a door refuses later, about the body itself (a schema, a prefill), it does not.
 
 *Door:* token + `X-Crucible-Api: 1`
 
 | parameter | in | required | type | what it is |
 | --- | --- | --- | --- | --- |
-| `verb` | query | no | string or null | The verb whose door is previewed: `generate` (the default: a chat), `decide`, `embed`, `rerank`, `image`. |
+| `verb` | query | no | string or null | The verb whose door is previewed: `generate` (the default: a chat), `decide`, `embed`, `rerank`, `ocr`, `image`. |
 | `model` | query | no | string or null | As the request's `model`. |
 | `max_params_b` | query | no | string or null | As the request's `max_params_b`, read the same way (a number above 0, or `largest` for none: the largest model that fits); `decide` and `image` take none. |
 | `form` | query | no | string or null | As the request's `form`. |
@@ -1947,7 +1981,7 @@ Starts an LLM engine for a model and leaves it resident, so the chat door (POST 
 | `context` | integer or null | no | `null` | The context length in tokens to start the engine at, at least 2048; null uses the model's own default, or the most this card affords below it (the load's done `context` and the session's `context` say which). Above this host's ceiling a stated context is refused `context_over_limit`; loading the resident model at a new context is a reload. |
 | `min_context` | integer or null | no | `null` | In place of `context`: the least context in tokens this load may start at. The engine starts at the model's default, or at this when it is more, or at the most the card affords below that, but never under this (nor under 2048). A card that cannot give this much is refused `insufficient_kv_cache`, naming it; above this host's ceiling it is refused `context_over_limit`. Beside a `context`: `invalid_params`. |
 | `form` | string or null | no | `null` | Which form of the model to load, for a model whose block on this backend states more than one (GET /v1/models lists them under `forms`); null loads the one this host's card takes (the row's `form`). A name the model does not have is refused `unknown_form`. |
-| `verb` | string or null | no | `null` | In place of `model`: load the model this server registered for this verb (one with a size goal: generate, decide, embed, rerank; GET /v1/capability), capped by `max_params_b`; the job's `model` names the one chosen. Beside a `model`, that model is held to the verb's rules (`model_not_for_verb`, `model_does_not_fit`). Unknown: `unknown_verb`; a verb with no goal: `verb_not_sized`. |
+| `verb` | string or null | no | `null` | In place of `model`: load the model this server registered for this verb (generate, decide, embed, rerank, ocr; GET /v1/capability), capped by `max_params_b` (`ocr` takes no cap); the job's `model` names the one chosen. Beside a `model`, that model is held to the verb's rules (`model_not_for_verb`, `model_does_not_fit`). Unknown: `unknown_verb`; a verb with no goal: `verb_not_sized`. |
 | `max_params_b` | number or null | no | `null` | In place of `model`: a ceiling, in billions of parameters, on the verb's model (`verb`, default `generate`). This server's own pick for the verb is kept when it is at or below the ceiling; a pick above it is replaced by the biggest that fits this card at or below it. Beside a `model`: `model_with_ceiling`; nothing at or below it: `nothing_fits_ceiling`. |
 
 *Inputs:* None.
@@ -2946,6 +2980,7 @@ Puts a score model on the card and leaves it there, so the first job that uses i
 | `jobs.hold` | `hold` on a submit and /v1/jobs/{id}/hold: a job's artifacts are kept until the client lets go of them. |
 | `jobs.resume` | `params.resume` and /v1/resumable: a resumable job continues the journal an earlier run left (docs/RESUMABLE-JOBS.md). |
 | `models.forms` | A model may come in more than one form (precision) of the same weights; each server serves the best form its card holds, GET /v1/models lists them, and `form` on a chat, a decision or `load-model` names one (docs/FITS-AND-THE-CARD.md section 8). |
+| `ocr` | POST /v1/ocr: a page image to its regions in reading order (category, box, text), read by the page reader this server registered; no model is named. `ocr` is also a `verb` for GET /v1/resolve, a queue session and `load-model`. |
 | `packages` | Optional packages (`crucible install retrieval`): GET /v1/models rows carry `package` and `package_installed`, GET /v1/info `verbs`. |
 | `playground` | GET /v1/playground: the pages the operator page's playground draws. |
 | `queue.calls` | A chat or a decision is held open in the same line until the resident model has a slot (docs/QUEUE.md). |
@@ -3559,6 +3594,57 @@ The weights that made the decision, as an artifact sidecar names them.
 | `id` | string | yes | — | The Crucible model id. |
 | `revision` | string | yes | — | The revision the resident engine was started on. |
 | `fingerprint` | string | yes | — | `<id>@<revision>`. |
+
+### `OcrRegion`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `category` | string | yes | — | `Title`, `Section-header`, `Text`, `List-item`, `Table`, `Formula`, `Picture`, `Caption`, `Footnote`, `Page-header` or `Page-footer`. |
+| `box` | array of number | yes | — | `[x1, y1, x2, y2]` in pixels of the image sent. |
+| `text` | string or null | yes | — | Markdown; a Table is HTML and a Formula LaTeX. Null for a Picture. |
+
+### `OcrRequest`
+
+`POST /v1/ocr`: one page image to its regions.
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `image` | string | yes | — | The page: a PNG or JPEG file, base64. Render a PDF page at 200 dpi (`dpi` in `GET /v1/info` `pages_engine.request`). |
+| `max_tokens` | integer or null | no | — | A lower limit on the answer than the server's own. Absent: the server's. |
+| `model` | string or null | no | — | A Crucible model id. Leave it out: the server serves its page reader. |
+| `form` | string or null | no | — | Which form of the named `model`. |
+| `queue` | QueueRequest or `False` | no | — |  |
+
+### `OcrResponse`
+
+One page's regions, in reading order, and the model that read them.
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `object` | `'crucible.ocr'` | no | `'crucible.ocr'` |  |
+| `model` | string | yes | — |  |
+| `width` | integer | yes | — |  |
+| `height` | integer | yes | — | The sent image's size, the frame of every `box`. |
+| `regions` | array of OcrRegion or null | yes | — | Null when the answer could not be read as regions; `problem` says why. |
+| `problem` | string or null | yes | — | Why `regions` is null: the answer was cut off, or was not the layout asked for. |
+| `truncated` | boolean | yes | — | Whether the answer reached its token limit, so the page is incomplete. |
+| `raw` | string | yes | — | The model's answer as written, boxes in the model's own frame. |
+| `tokens` | OcrTokens | yes | — |  |
+| `timing_ms` | OcrTiming | yes | — |  |
+
+### `OcrTiming`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `total` | number | yes | — | The run, ms, from leaving the server's line to the answer. |
+| `queued` | number or null | no | — | Ms the request waited in the server's line (a model loading, the engine busy). |
+
+### `OcrTokens`
+
+| field | type | required | default | what it is |
+| --- | --- | --- | --- | --- |
+| `prompt` | integer or null | yes | — |  |
+| `completion` | integer or null | yes | — |  |
 
 ### `OpenAIEmbeddingRequest`
 

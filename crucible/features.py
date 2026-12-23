@@ -68,6 +68,9 @@ FEATURES: dict[str, str] = {
     "decide model.",
     "rerank.compat": "POST /v1/openai/rerank and /openai/v1/rerank: the same, "
     "Cohere/Jina-shaped (`results` with `index` and `relevance_score`, `top_n`).",
+    "ocr": "POST /v1/ocr: a page image to its regions in reading order (category, box, "
+    "text), read by the page reader this server registered; no model is named. `ocr` is "
+    "also a `verb` for GET /v1/resolve, a queue session and `load-model`.",
     "packages": "Optional packages (`crucible install retrieval`): GET /v1/models rows "
     "carry `package` and `package_installed`, GET /v1/info `verbs`.",
     "models.forms": "A model may come in more than one form (precision) of the same "

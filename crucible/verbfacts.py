@@ -10,9 +10,11 @@ from typing import Any
 from .capabilityclasses import BY_NAME, models_by_class
 from .classnames import CHAT_VERBS
 from .embed import MAX_EMBED_INPUTS
+from .pages import MAX_TOKENS, PAGE_CONCURRENCY
 from .rerank import GENERAL_INSTRUCTION, GENERAL_TEMPLATE, MAX_DOCUMENTS
+from .verbmodel import class_of
 
-VERBS: tuple[str, ...] = ("embed", "rerank", *CHAT_VERBS)
+VERBS: tuple[str, ...] = ("embed", "rerank", "ocr", *CHAT_VERBS)
 
 CHAT_ROUTE = "POST /v1/openai/chat/completions"
 
@@ -68,9 +70,9 @@ def info(config: Any, backend_kind: str) -> dict[str, Any]:
     record = config.capability
     found: dict[str, Any] = {}
     for verb in VERBS:
-        entry = BY_NAME[verb]
+        entry = BY_NAME[class_of(verb)]
         assert entry.candidates is not None
-        row = None if record is None else record.row(verb)
+        row = None if record is None else record.row(entry.name)
         found[verb] = {
             "route": CHAT_ROUTE if verb in CHAT_VERBS else f"POST /v1/{verb}",
             "available": bool(row is not None and row.enabled),
@@ -89,6 +91,8 @@ def _limits(verb: str) -> dict[str, int]:
         return {"max_inputs": MAX_EMBED_INPUTS}
     if verb == "rerank":
         return {"max_documents": MAX_DOCUMENTS}
+    if verb == "ocr":
+        return {"max_tokens": MAX_TOKENS, "concurrency": PAGE_CONCURRENCY}
     return {}
 
 
