@@ -234,6 +234,16 @@ class TtsParams(BaseModel):
         "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. A resident voice started "
         "at another guard renders this job at this one, without a restart.",
     )
+    truncation_guard: bool | None = Field(
+        default=None,
+        description="Drama 3 truncation guard: a chunk (40 characters or more) read over "
+        "1.3 times faster than the voice's own pace stopped early, so it is rendered again, "
+        "up to three times (two new seeds, then a cooler temperature); the first take long "
+        "enough is kept, else the longest. The pace is the voice's anchors', then the "
+        "running median of what it has spoken. It judges length, not words. The `done` "
+        "event's `truncation` lists the chunks rendered again. Null is on; false renders "
+        "every chunk once, as the model gives it.",
+    )
     vocoder_overlap: bool | None = Field(
         default=None,
         description="Drama 3 on sglang (the PC): send a lane's next chunk as soon as the "
@@ -443,7 +453,8 @@ def _drama3_only(manifest: VoiceManifest, params: TtsParams) -> None:
     stated = [name for name in ("engine", "sampling", "context_length", "min_lane_chunks",
                                 "lane_scope",
                                 "overlay_bits", "overlay_scope", "history_codes", "stall_guard_s",
-                                "mlx_weights", "history_chunks", "anchors", "vocoder_overlap")
+                                "mlx_weights", "history_chunks", "anchors", "vocoder_overlap",
+                                "truncation_guard")
               if getattr(params, name) is not None]
     if stated and manifest.narrator_engine != DRAMA3:
         raise ApiError(
@@ -818,6 +829,7 @@ def _batch_request(
     lane_scope: str | None = None,
     history_chunks: int | str | None = None,
     anchor_layout: str | None = None,
+    truncation_guard: bool = False,
 ) -> dict[str, Any]:
     on = history != "none"
     return {
@@ -839,6 +851,7 @@ def _batch_request(
         **({} if history not in ("anchor", "anchor+recent") or anchor_layout != "references"
            else {"anchorLayout": anchor_layout}),
         # Vocoder overlap is on unless the job turns it off: a default batch is unchanged.
+        **({"truncationGuard": True} if truncation_guard else {}),
         **({"vocoderOverlap": False} if params.vocoder_overlap is False else {}),
         "items": [
             {"i": chunk.index, "text": chunk.text, "take": params.take}
@@ -1324,6 +1337,8 @@ class TtsJobType:
         by_index = {chunk.index: chunk for chunk in params.chunks}
         lanes = None
         history_use = None
+        guarded = manifest.narrator_engine == DRAMA3 and params.truncation_guard is not False
+        retaken: list[dict[str, Any]] = []
         tally = _BatchTally(expected=set(by_index), total=len(params.chunks))
         request = _batch_request(
             params, sampling, band, width, history, seeds, ctx.scratch / "history",
@@ -1331,6 +1346,7 @@ class TtsJobType:
             None if options is None else options.lane_scope,
             None if options is None else options.history_chunks,
             manifest.effective_anchor_layout,
+            truncation_guard=guarded,
         ) | (inside or {})
         for line in _history_notes(history, seeds, options, anchor_use):
             ctx.note(line)
@@ -1351,6 +1367,8 @@ class TtsJobType:
                 lanes = message["lanes"]
             if message.get("type") == "batch_done" and message.get("historyUse"):
                 history_use = message["historyUse"]
+            if message.get("type") == "batch_done" and message.get("truncation"):
+                retaken = message["truncation"]
             index = tally.claim(message)
             if index is None:
                 continue
@@ -1366,6 +1384,13 @@ class TtsJobType:
 
         tally.require_complete()
         ctx.progress(1.0, tally.final_line(), **tally.counts())
+        short = [entry["index"] for entry in retaken if entry["still_short"]]
+        if retaken:
+            ctx.note(
+                f"truncation guard: {len(retaken)} chunk(s) stopped early and were rendered "
+                f"again" + (f"; still too short for their text, listen to them: {short}"
+                            if short else "; all came out full length")
+            )
         ctx.done_extra(
             rendered=tally.rendered,
             failed=tally.failures,
@@ -1389,6 +1414,8 @@ class TtsJobType:
                     "value": anchor_use["layout"], "source": "voice"}}),
             }}),
             **({} if lanes is None else {"lanes": lanes}),
+            **({} if manifest.narrator_engine != DRAMA3 else {"truncation": {
+                "guard": guarded, "retaken": retaken, "still_short": short}}),
             # CRU-88: the anchors fed (of those asked and had) and the recent takes per chunk.
             **({} if anchor_use is None and history_use is None else {"history_use": {
                 **({} if anchor_use is None else {"anchors": anchor_use}),

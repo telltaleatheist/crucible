@@ -1946,6 +1946,7 @@ export class CrucibleClient {
           ...(given.overlayScope === undefined ? {} : { overlay_scope: given.overlayScope }),
           ...(given.historyCodes === undefined ? {} : { history_codes: given.historyCodes }),
           ...(given.stallGuardS === undefined ? {} : { stall_guard_s: given.stallGuardS }),
+          ...(given.truncationGuard === undefined ? {} : { truncation_guard: given.truncationGuard }),
           ...(given.mlxWeights === undefined ? {} : { mlx_weights: given.mlxWeights }),
         },
         inputs: given.inputs ?? {},

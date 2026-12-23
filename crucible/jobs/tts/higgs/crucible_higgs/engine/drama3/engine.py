@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from ..higgs import truncation
+from . import length_guard
 from ..higgs.codec import FrameMeasure
 from ..higgs.v3_engine import HiggsV3Budget, HiggsV3Engine
 from ..log import log
@@ -450,6 +451,7 @@ class Drama3Engine(HiggsV3Engine):
         self.voice = new.voice.name
         self._budget = HiggsV3Budget(new)
         self._pace = None
+        self._spoken_pace = None
         self._history = None
         seconds = _time.perf_counter() - started
         log(f"[DRAMA3] voice '{previous}' -> '{want}' by adapter swap in {seconds:.2f} s "
@@ -524,10 +526,15 @@ class Drama3Engine(HiggsV3Engine):
             # in the system block, the rest stay turns. The system block is the reused prefix
             # then (MLX), so no turn is an anchor turn.
             history_kwargs.update(reference_count=references, history_anchor=False)
-        audio, _rate = self._speak(request, index, hook, text_chunk_size=len(clean) + 1,
-                                   **history_kwargs)
+        if getattr(self, '_truncation', None) is None:
+            audio, _rate = self._speak(request, index, hook, text_chunk_size=len(clean) + 1,
+                                       **history_kwargs)
+            limit = None
+        else:
+            audio, limit = self._truncation_guarded(request, clean, index, seed, take,
+                                                    history_kwargs, hook)
         audio = self._stall_guarded(audio, request, clean, index, seed, take,
-                                    history_kwargs, hook is not None)
+                                    history_kwargs, hook is not None, limit)
         frames = len(audio) // served.SAMPLES_PER_FRAME
         return audio, FrameMeasure(frames=frames, cap=cap, capped=frames + 2 >= cap,
                                    counted=False)
@@ -591,8 +598,85 @@ class Drama3Engine(HiggsV3Engine):
         runs = interior_pauses(audio, int(self.SAMPLE_RATE))
         return max((e - s for s, e in runs), default=0) / float(self.SAMPLE_RATE)
 
+    def _truncation_guarded(self, request, clean, index, seed, take, history_kwargs, hook):
+        """CRU-100: the chunk's take, rendered again while it is too short for its text
+        (length_guard), up to RETAKES times: new seeds, then the same sampling at no more
+        than temperature 0.8. The first take long enough wins; if none is, the longest, and
+        the job's result names the chunk. Returns (audio, the pace limit it was held to).
+
+        A lane's codes hook is held back from a take that is too short, so the next chunk is
+        never prompted with a truncated one; with none long enough it never fires, and the
+        lane settles on the audio kept."""
+        pace = getattr(self, '_spoken_pace', None)
+        if pace is None:
+            pace = self._spoken_pace = length_guard.SpokenPace()
+        history = getattr(self, '_history', None)
+        usual, limit = pace.limit(history.anchor_pace() if history is not None else None)
+        chars, rate = len(clean), float(self.SAMPLE_RATE)
+        handed_on = []
+
+        def on_codes(codes):
+            seconds = len(codes[0]) / served.FRAMES_PER_SECOND if len(codes) else 0.0
+            if not handed_on and not length_guard.too_short(chars, seconds, limit):
+                handed_on.append(True)
+                hook(codes)
+
+        passed = None if hook is None else on_codes
+        best, first, tries = None, None, 0
+        for n in range(length_guard.RETAKES + 1):
+            asked = request
+            if n:
+                sampling = dict(request.sampling or {})
+                if n == length_guard.RETAKES:
+                    sampling['temperature'] = min(
+                        float(sampling.get('temperature', STALL_COOL_TEMPERATURE)),
+                        STALL_COOL_TEMPERATURE)
+                asked = SpeechRequest(
+                    text=request.text, voice=request.voice,
+                    max_new_tokens=request.max_new_tokens,
+                    seed=self._request_seed(
+                        seed, index,
+                        TRUNCATION_TAKE_BASE + length_guard.RETAKES * take + n - 1),
+                    sampling=sampling)
+            audio, _rate = self._speak(asked, index, passed, text_chunk_size=chars + 1,
+                                       **history_kwargs)
+            tries = n
+            seconds = len(audio) / rate
+            if n == 0:
+                first = seconds
+            if best is None or len(audio) > len(best):
+                best = audio
+            if handed_on or not length_guard.too_short(chars, seconds, limit):
+                best = audio
+                break
+            log(f'[DRAMA3] truncation guard: chunk {index}: {seconds:.2f} s for {chars} '
+                f'characters ({chars / max(seconds, 0.01):.1f} chars/s, over {limit:.1f}); '
+                + (f'retake {n + 1}' if n < length_guard.RETAKES else 'kept the longest take, '
+                   'still short'), flush=True)
+        kept = len(best) / rate
+        if tries:
+            self._truncation.append({
+                'index': int(index), 'chars': chars, 'first_seconds': round(first, 2),
+                'seconds': round(kept, 2), 'usual_chars_per_sec': round(usual, 2),
+                'retakes': tries,
+                'still_short': length_guard.too_short(chars, kept, limit)})
+        pace.spoke(chars, kept)
+        return best, limit
+
+    def set_truncation_guard(self, on) -> None:
+        """The next batch's truncation guard (CRU-100), off unless a batch asks for it; None
+        turns it off again (the worker does, after every batch)."""
+        if on is not None and not isinstance(on, bool):
+            raise ValueError(f'truncation guard {on!r} is true or false')
+        self._truncation = [] if on else None
+
+    def truncation_report(self):
+        """The guarded batch's retaken chunks for `batch_done`, or None when it was off."""
+        found = getattr(self, '_truncation', None)
+        return None if found is None else sorted(found, key=lambda entry: entry['index'])
+
     def _stall_guarded(self, audio, request, clean, index, seed, take, history_kwargs,
-                       had_hook):
+                       had_hook, pace_limit=None):
         """CRU-74 (Owen: re-render at a different setting if there is a pause over 3
         seconds): a take whose longest interior pause is over `stall_guard_s` is rendered
         again, up to STALL_RETAKES times: a new seed, then the same sampling at no more than
@@ -625,6 +709,12 @@ class Drama3Engine(HiggsV3Engine):
             again, _rate = self._speak(retake, index, None, text_chunk_size=len(clean) + 1,
                                        **history_kwargs)
             longest = self._longest_interior_pause(again)
+            if pace_limit is not None and length_guard.too_short(
+                    len(clean), len(again) / float(self.SAMPLE_RATE), pace_limit):
+                log(f'[DRAMA3] stall guard: chunk {index}: retake {n} was cut short; not kept',
+                    flush=True)
+                longest = float('inf')
+                continue
             if longest < best_longest:
                 best, best_longest, best_n = again, longest, n
             if longest <= limit:
@@ -1359,6 +1449,7 @@ DEFAULT_STALL_GUARD_S = 3.0
 #: Retake seeds sit in take lanes (truncation.TAKE_SEED_STRIDE) far above the pace ladder's
 #: own takes (a handful), so a stall retake never draws a seed the ladder drew.
 STALL_TAKE_BASE = 500
+TRUNCATION_TAKE_BASE = 700
 STALL_RETAKES = 2
 STALL_COOL_TEMPERATURE = 0.8
 

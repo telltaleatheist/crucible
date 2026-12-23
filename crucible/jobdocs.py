@@ -229,7 +229,11 @@ JOB_DOCS: dict[str, JobDoc] = {
         "were generated from (`history_codes` `generated`, the default; `reencode` sends "
         "their audio for the server to encode). The stall guard (`stall_guard_s`, 3 seconds "
         "by default, 0 is off) re-renders a chunk with a pause longer than that inside its "
-        "speech, up to twice, and keeps the best take. On a Mac, `mlx_weights` (`4bit`, the "
+        "speech, up to twice, and keeps the best take. The truncation guard "
+        "(`truncation_guard`, on by default, false is off) re-renders a chunk too short for "
+        "its text, up to three times; `done`'s `truncation` is `{guard, retaken: [{index, "
+        "chars, first_seconds, seconds, usual_chars_per_sec, retakes, still_short}], "
+        "still_short: [index, ...]}`. On a Mac, `mlx_weights` (`4bit`, the "
         "default, or `8bit`) picks the MLX weights Drama 3 runs.",
         example={
             "type": "tts",

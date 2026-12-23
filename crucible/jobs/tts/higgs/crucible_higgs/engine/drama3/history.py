@@ -175,6 +175,11 @@ class ChapterHistory:
     def anchor_count(self) -> int:
         return len(self._anchors)
 
+    def anchor_pace(self) -> Optional[float]:
+        """The real anchors' characters a second, or None with none (CRU-100)."""
+        seconds = sum(t.seconds for t in self._anchors)
+        return sum(len(t.text) for t in self._anchors) / seconds if seconds > 0 else None
+
     def takes_for(self, chapter, lane=None, recent=None) -> List[Tuple[str, str]]:
         """(text, wav path) pairs, oldest first, for the next chunk of the chapter's run
         (`lane`, CRU-66; None is the chapter's own). `recent` (anchor+recent, CRU-88): feed

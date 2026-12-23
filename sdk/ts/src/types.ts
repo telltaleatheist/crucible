@@ -2171,6 +2171,9 @@ export interface RenderOptions {
    * seed, then a cooler temperature); 0 is off; absent uses `[tts.drama3] stall_guard_s`
    * (default 3). */
   readonly stallGuardS?: number;
+  /** Drama 3: render a chunk again when it is too short for its text (it stopped early), up to
+   * three times; on unless false. `done`'s `truncation` lists the chunks it caught. */
+  readonly truncationGuard?: boolean;
   /** Drama 3 on mlx: `4bit` (default), `8bit`, or `int4` (the 4-bit build with the PC's exact
    * int4 dense and tower layers); absent uses `[tts.drama3] mlx_weights`. */
   readonly mlxWeights?: '4bit' | '8bit' | 'int4';

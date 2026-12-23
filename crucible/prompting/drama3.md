@@ -38,7 +38,7 @@ An app that renders a Higgs voice through a `load-voice` then `tts` job, or a `/
 | Sample rate | 24000 Hz | **44100 Hz** (`sample_rate` on the row, `sample_rate` on the `done` event). FLAC chunks are 44.1 kHz; do not resample by assumption |
 | Where it runs | PC and Mac | **the Mac only**. On the PC the row says `backend_supported: false` and a load is refused `engine_not_available_here`, until CRU-56 |
 | Batching | up to the voice's serving width (`serving.max_num_seqs`) | **one at a time** (`[tts.drama3] max_num_seqs` is 1 and cannot be raised). `width` has no effect; a stream's width is 1. Send chunks in order; a second waits for the first |
-| `serving` on the row | the server narrator starts, with `stall_guard` | `null`. There is no stall guard for Drama 3 (Owen's ruling); only the generic pause cap and retake ladder protect a stall |
+| `serving` on the row | the server narrator starts, with `stall_guard` | `null`. Drama 3's guards are job options: `stall_guard_s` (a pause over 3 s inside the speech) and `truncation_guard` (a chunk too short for its text), both on by default |
 | Default sampling | 0.8 / 0.95 / 50 | zero-shot **1.0 / 0.9 / 4097** (audio.cpp's own; 4097 means no top-k cut). A fine-tune carries its own from its `voice.json` (the first one is 0.8 / 0.95 / 30). On the Mac top_k above 30 does nothing past the first draw: the repetition-aware redraw is compiled in at 30 |
 | `max_chars` | 600 for the zero-shot voice | 300 for `drama3-zeroshot`, `pace.target_chars` 300. A fine-tune's `pace.safe_min_chars` and `safe_max_chars` come from its `voice.json` `band_chars`; empty until someone measures one |
 | `chunk_gap` | measured per fine-tune | `null`: nothing measured; the assembler states its own gaps |
@@ -64,5 +64,5 @@ A fused fine-tune is installed on the Mac with `crucible voices install-fused <a
 
 - Keep a chunk to its row's `max_chars` (300 for the zero-shot voice). The server renders one chunk as one generation, so the retake ladder judges the whole chunk.
 - Prepare text the way you do for Higgs: Crucible expands nothing and rewrites no numbers. Spell out what you want said.
-- Send each retake with the next `take`: a different seed lane. Drama 3 stalls (long silences, loops) are documented upstream and seen on some checkpoints; the pace band and the pause cap are the guard.
+- Send each retake with the next `take`: a different seed lane. Drama 3 stalls (long silences, loops) are documented upstream and seen on some checkpoints, and so are chunks that stop early; Crucible renders both again on its own (`stall_guard_s`, `truncation_guard`), and the `done` event's `truncation.still_short` names any chunk to listen to.
 - Reference clips: 5 to 30 s of clean single-speaker speech with a word-exact transcript, as for Higgs [R3]. The model card's own example is 3.9 s [O1].

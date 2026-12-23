@@ -2173,6 +2173,28 @@ class StreamServer:
         finally:
             setter(None)
 
+    def _with_truncation_guard(self, on, items, run):
+        """CRU-100: a render batch's `truncationGuard` (Drama 3): a chunk too short for its
+        text is rendered again. Off unless the batch asks, so a streaming batch stays
+        unguarded (Owen, 2026-09-13). Set for this batch and cleared after it."""
+        if not on:
+            run()
+            return
+        setter = getattr(self.orph, 'set_truncation_guard', None)
+        if setter is None:
+            self._refuse_batch(items, 'truncationGuard is Drama 3\'s, and the loaded engine '
+                                      'has none')
+            return
+        try:
+            setter(on)
+        except ValueError as exc:
+            self._refuse_batch(items, f'truncationGuard: {exc}')
+            return
+        try:
+            run()
+        finally:
+            setter(None)
+
     def _with_vocoder_overlap(self, on, items, run):
         """A batch's `vocoderOverlap` (Drama 3 on sglang): false keeps every lane waiting for
         its take's audio before it sends the next chunk; Crucible sends it only then. Set for
@@ -2356,7 +2378,12 @@ class StreamServer:
             # CRU-88: anchor+recent's recent takes asked vs used per chunk, summarized.
             report = getattr(self.orph, 'history_report', None)
             use = report() if callable(report) else None
+            # CRU-100: the chunks Drama 3's truncation guard rendered again.
+            guarded = getattr(self.orph, 'truncation_report', None)
+            retaken = guarded() if callable(guarded) else None
             send_response('batch_done', {'count': len(items),
+                                         **({'truncation': retaken}
+                                            if isinstance(retaken, list) else {}),
                                          **({'lanes': layout} if layout else {}),
                                          **({'historyUse': use} if isinstance(use, dict)
                                             and use else {})})
@@ -2617,8 +2644,11 @@ class StreamServer:
                 # None-meaning-absent, then parsed - `parse_retake` refuses a
                 # non-boolean rather than coercing it, and `batch_tracker`
                 # refuses `retake` with no band by name.
-                self._with_stall_guard(request.get('stallGuardS'), request.get('items', []),
-                                       lambda: self._with_vocoder_overlap(
+                self._with_truncation_guard(
+                    request.get('truncationGuard'), request.get('items', []),
+                    lambda: self._with_stall_guard(
+                    request.get('stallGuardS'), request.get('items', []),
+                    lambda: self._with_vocoder_overlap(
                     request.get('vocoderOverlap'), request.get('items', []),
                     lambda: self.generate_batch(
                     request.get('items', []),
@@ -2633,7 +2663,7 @@ class StreamServer:
                     lane_scope=request.get('laneScope'),
                     history_chunks=request.get('historyChunks'),
                     anchor_layout=request.get('anchorLayout'),
-                )))
+                ))))
             elif action in ('cancel', 'stop'):
                 # The reader thread already SET the flag when this line arrived -
                 # whatever was in flight has seen it. Reaching it here means that work
