@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.104 — 2026-12-23
+
 - **A Drama 3 voice can state its narrator's longest pause, and longer ones are trimmed back to it.** `crucible voices pause-cap <voice> <seconds>` sets it (`off` removes it), on the PC and the Mac, and reinstalling the voice keeps it. The stall guard then leaves pauses up to that length alone, where it used to render again anything over 3 s; a longer pause is rendered again, and trimmed if it is still too long. Measured from Third Reich's narrator, who really does pause for up to 5.1 s. A job with `stall_guard_s: 0` is neither rendered again nor trimmed.
 
 ## 3.11.103 — 2026-12-23
