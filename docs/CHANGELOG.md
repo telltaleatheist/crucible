@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.105 — 2026-12-23
+
 - **The page reader's old name, `dots-ocr`, is gone.** It was an alias of `dots-mocr`, kept until the apps that asked for it by name had been updated. Send a page to `POST /v1/ocr` and name no model, or ask for `dots-mocr`; a request for `dots-ocr` is now refused.
 
 ## 3.11.104 — 2026-12-23
