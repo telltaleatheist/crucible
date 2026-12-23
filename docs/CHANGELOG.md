@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **A Drama 3 voice can state its narrator's longest pause, and longer ones are trimmed back to it.** `crucible voices pause-cap <voice> <seconds>` sets it (`off` removes it), on the PC and the Mac, and reinstalling the voice keeps it. The stall guard then leaves pauses up to that length alone, where it used to render again anything over 3 s; a longer pause is rendered again, and trimmed if it is still too long. Measured from Third Reich's narrator, who really does pause for up to 5.1 s. A job with `stall_guard_s: 0` is neither rendered again nor trimmed.
+
 ## 3.11.103 — 2026-12-23
 
 - **Drama 3 now catches chunks that stop early and renders them again.** Higgs had this guard; Drama 3 never ran it, because it needs a measured pace and no Drama 3 voice has one. In three renders of one 1,793-chunk book, up to three chunks each were cut short (one gave 3.7 s for 439 characters). A chunk read over 1.3 times faster than the voice's own pace is now rendered again, up to three times. The pace comes from the voice's anchors, then from the book as it renders. A cut chunk is never used as the example for the next one. The job's result lists what was redone and what is still short (`truncation`). It judges length, not words, so a few words missing from a long chunk still pass. `truncation_guard: false` turns it off for a job. Live streaming stays unguarded.

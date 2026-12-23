@@ -336,3 +336,32 @@ def test_the_worker_accepts_anchor_history(worker) -> None:
         SUPPORTS_HISTORY = True
     assert serve_worker.parse_history("anchor", [{"text": "t", "path": "p"}], False,
                                       Engine()) == "anchor"
+
+
+def test_pause_cap_is_set_shown_and_kept_by_a_reinstall(tmp_path, monkeypatch, capsys) -> None:
+    from types import SimpleNamespace
+
+    from crucible.cli.voices import cmd_voices_pause_cap
+    from crucible.drama3fused import apply_pacing
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("CRUCIBLE_HOME", str(home))
+    monkeypatch.delenv("CRUCIBLE_VOICES_DIR", raising=False)
+    (home / "voices").mkdir(parents=True)
+    path = home / "voices" / "ft.toml"
+    path.write_text(_voice_text(), encoding="utf-8")
+
+    def run(seconds):
+        return cmd_voices_pause_cap(SimpleNamespace(voice="ft", seconds=seconds))
+
+    assert run("5.1") == 0 and "trimmed to 5.1 s" in capsys.readouterr().out
+    assert parse_voice(path.read_text(encoding="utf-8"), path, "ft").pause_cap_s == 5.1
+    for bad in ("0", "nan", "inf", "long"):
+        assert run(bad) != 0
+    assert run(None) == 0 and "5.1 s" in capsys.readouterr().out
+
+    voice = {"pace": {}, "backends": {"cuda-linux": {}}}
+    apply_pacing(voice, "cuda-linux", {}, "ft", say=lambda _line: None)
+    assert voice["pause_cap_s"] == 5.1, "installing over the voice keeps it"
+    assert run("off") == 0
+    assert parse_voice(path.read_text(encoding="utf-8"), path, "ft").pause_cap_s is None

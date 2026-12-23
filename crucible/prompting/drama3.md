@@ -25,7 +25,7 @@ An app that renders a Higgs voice through a `load-voice` then `tts` job, or a `/
 | Row field for "needs a clip" | `needs_reference` (true for `kind: zeroshot`) | the same field and rule |
 | Reference rules | one clip, 30 s, 32 MiB, transcript required | the same checks (`reference_required`, `reference_malformed`) |
 | Retake ladder | `retake`, caller's `band`, `take` lanes | the same worker code. The default band when you send none is 14.5 to 20 chars per second |
-| Interior pause cap | 1.5 s, `pause_cuts` on `chunk` events | the same, in the same worker |
+| Interior pause cap | 1.5 s, `pause_cuts` on `chunk` events | none unless the voice states its narrator's longest pause (`crucible voices pause-cap <voice> <seconds>`): pauses up to it are left alone, longer ones are rendered again and then trimmed to it, in `pause_cuts`. `stall_guard_s: 0` turns this off too |
 | Chunk text | markup `[break]`, `[pause]` and the like stripped, nothing else rewritten | the same |
 | Streaming | one chunk at a time on the card | the same |
 | Placement and measuring | declared estimate, a `crucible measure --kind tts` record | the same; a zero-shot voice is measured with a shipped reference |

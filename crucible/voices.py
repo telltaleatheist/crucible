@@ -81,6 +81,9 @@ PACE_GUARD_MODES = ("retake", "log")
 # they help). The render door's interior-pause trim is OFF for a Drama 3 voice unless the
 # voice states the longest interior pause it may keep, in seconds (Higgs's is 1.5).
 # Drama 3 only: Higgs keeps NARRATOR_MAX_INTERIOR_PAUSE_S.
+# It is the narrator's own longest pause, so it also raises the stall guard's limit to itself
+# (drama3options.resolve): a pause the narrator really makes is not rendered again. A job with
+# the stall guard off is not trimmed. Set with `crucible voices pause-cap`.
 PAUSE_CAP_KEY = "pause_cap_s"
 #: CRU-75: `[voice.anchor]`, a real recording kept in the voice's own folder
 #: (`<voices dir>/<id>/anchor.wav`) that `history = "anchor"` feeds every chunk.
@@ -1224,7 +1227,7 @@ def _check_scalars(path: Path, voice: dict[str, Any], expected_id: str) -> None:
             )
     cap = voice.get(PAUSE_CAP_KEY)
     if cap is not None:
-        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap < float("inf"):
             raise VoiceError(
                 f"{path.name}: voice.pause_cap_s {cap!r} is not a length in seconds above 0; "
                 "leave it out for no cap"

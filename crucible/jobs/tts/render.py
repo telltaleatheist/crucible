@@ -231,6 +231,9 @@ class TtsParams(BaseModel):
         description="Drama 3 stall guard: a chunk whose longest pause inside the speech "
         "(not the lead or tail silence) is over this many seconds is re-rendered, up to twice "
         "(a new seed, then a cooler temperature), and the best take is kept. 0 turns it off. "
+        "A voice that states its narrator's longest pause (`pause_cap_s`) raises the limit to "
+        "that, and a pause still over it after the retakes is trimmed to it (the `chunk` "
+        "event's `pause_cuts`); 0 turns the trimming off too. "
         "Null uses `[tts.drama3] stall_guard_s`, else 3 seconds. A resident voice started "
         "at another guard renders this job at this one, without a restart.",
     )
@@ -483,7 +486,8 @@ def _drama3_options(config: Config, backend_kind: str, manifest: VoiceManifest,
             min_lane_chunks=params.min_lane_chunks, overlay_bits=params.overlay_bits,
             lane_scope=params.lane_scope,
             overlay_scope=params.overlay_scope, history_codes=params.history_codes,
-            stall_guard_s=params.stall_guard_s, mlx_weights=params.mlx_weights,
+            stall_guard_s=params.stall_guard_s, pause_cap_s=manifest.pause_cap_s,
+            mlx_weights=params.mlx_weights,
             history_chunks=params.history_chunks, anchors=params.anchors,
             backend_kind=backend_kind,
             sampling=None if params.sampling is None

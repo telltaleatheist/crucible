@@ -148,6 +148,36 @@ def test_env_parse(monkeypatch):
             module.stall_guard_from_env()
 
 
+def test_a_voices_longest_pause_raises_the_guard_and_never_lowers_it():
+    block = next(e for e in declared_tts_footprints("mlx-darwin") if e.engine == DRAMA3).to_dict()
+
+    def stall(cap, machine=None, job=None):
+        record = tts_engine_record(DRAMA3, {**block, **(
+            {} if machine is None else {"stall_guard_s": machine, "stall_guard_s_note": "n"})})
+        out = resolve(record, {}, stall_guard_s=job, pause_cap_s=cap).to_dict()
+        return out["stall_guard_s"], out.get("pause_cap_s", {}).get("value")
+
+    assert stall(5.1) == ({"value": 5.1, "source": "voice"}, 5.1)
+    assert stall(1.5) == ({"value": 3.0, "source": "default"}, 1.5)
+    assert stall(5.1, machine=6) == ({"value": 6.0, "source": "setting"}, 5.1)
+    assert stall(5.1, machine=0) == ({"value": 0.0, "source": "setting"}, None)
+    assert stall(5.1, job=2) == ({"value": 2.0, "source": "job"}, 5.1)
+    assert stall(5.1, job=0) == ({"value": 0.0, "source": "job"}, None)
+    assert stall(None) == ({"value": 3.0, "source": "default"}, None)
+
+
+def test_the_pause_trim_is_part_of_the_guard_and_off_with_it():
+    built = _build(FakeServer(CLEAN))
+    built.config.pause_cap_s = 5.1
+    assert built.pause_cap_seconds() == 5.1
+    built.set_stall_guard(0)
+    assert built.pause_cap_seconds() is None, "a raw batch is not trimmed"
+    built.set_stall_guard(None)
+    assert built.pause_cap_seconds() == 5.1
+    built.config.stall_guard_s = 0
+    assert built.pause_cap_seconds() is None
+
+
 def test_options_job_over_machine_over_default():
     block = next(e for e in declared_tts_footprints("mlx-darwin") if e.engine == DRAMA3).to_dict()
     voice = {"temperature": 0.8, "top_p": 0.95, "top_k": 30}

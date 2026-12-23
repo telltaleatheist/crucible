@@ -691,6 +691,16 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
         help="the layout to set; leave it out to show the voice's")
     voices_layout.set_defaults(func=cmd_voices_anchor_layout)
 
+    voices_pause = voice_commands.add_parser(
+        "pause-cap",
+        help="show or set the longest pause a Drama 3 voice's narrator makes: the stall guard "
+        "allows pauses up to it and trims longer ones back to it")
+    voices_pause.add_argument("voice", help="an installed voice id")
+    voices_pause.add_argument(
+        "seconds", nargs="?", default=None,
+        help="the longest pause in seconds, or `off` to remove it; leave it out to show it")
+    voices_pause.set_defaults(func=cmd_voices_pause_cap)
+
     voices_zs = voice_commands.add_parser(
         "add-zeroshot",
         help="add a zero-shot speaker as its own voice: a zeroshot base's weights with this "
@@ -810,6 +820,30 @@ def cmd_voices_set_anchor(args: argparse.Namespace) -> int:
     anchor = manifest.anchors[at]
     print(f"{manifest.id}: anchor {at + 1} of {len(manifest.anchors)}, {anchor.seconds:.1f} s, "
           f"sha256 {anchor.sha256[:12]}, kept at {manifest.anchor_path(at)}")
+    return EXIT_OK
+
+
+def cmd_voices_pause_cap(args: argparse.Namespace) -> int:
+    from .. import voiceanchor
+    from ..voicecatalog import load_voice
+
+    try:
+        if args.seconds is None:
+            manifest = load_voice(args.voice)
+        else:
+            try:
+                seconds = None if args.seconds == "off" else float(args.seconds)
+            except ValueError:
+                return _fail(f"{args.seconds!r} is not a number of seconds, or `off`")
+            manifest = voiceanchor.set_pause_cap(args.voice, seconds)
+    except VoiceError as exc:
+        return _fail(str(exc))
+    cap = manifest.pause_cap_s
+    print(f"{manifest.id}: " + (
+        "no longest pause stated; nothing is trimmed" if cap is None else
+        f"pauses longer than {cap:g} s are rendered again, then trimmed to {cap:g} s"))
+    if args.seconds is not None:
+        print("A voice that is loaded now takes this the next time it loads.")
     return EXIT_OK
 
 

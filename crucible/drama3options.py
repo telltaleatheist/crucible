@@ -105,6 +105,9 @@ class Drama3Options:
     anchors: int | str = DEFAULT_ANCHORS
     stall_guard_s: float = DEFAULT_STALL_GUARD_S
     mlx_weights: str = DEFAULT_MLX_WEIGHTS
+    #: The voice's `[voice] pause_cap_s`: pauses over it are trimmed to it after the stall
+    #: guard's retakes, unless the guard is off (0). None: the voice states none.
+    pause_cap_s: float | None = None
 
     @property
     def serving_env(self) -> str | None:
@@ -148,6 +151,9 @@ class Drama3Options:
                               "source": self.sources["history_codes"]},
             "stall_guard_s": {"value": self.stall_guard_s,
                               "source": self.sources["stall_guard_s"]},
+            **({} if self.pause_cap_s is None else {"pause_cap_s": {
+                "value": self.pause_cap_s if self.stall_guard_s else None,
+                "source": "voice" if self.stall_guard_s else self.sources["stall_guard_s"]}}),
             "mlx_weights": {"value": self.mlx_weights if self.engine == MLX else None,
                             "source": self.sources["mlx_weights"]},
             "sampling": {key: {"value": value, "source": self.sources["sampling"][key],
@@ -169,6 +175,7 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
             overlay_scope: str | None = None,
             history_codes: str | None = None,
             stall_guard_s: float | None = None,
+            pause_cap_s: float | None = None,
             mlx_weights: str | None = None,
             backend_kind: str | None = None,
             history_chunks: int | str | None = None,
@@ -176,7 +183,10 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
     """The job's options over the machine's `[tts.drama3]` (`footprint`, or None) over
     the defaults; sampling over the voice's own (`voice_sampling`, the take's).
     `backend_kind` cuda-linux (CRU-56) runs sglang whatever the setting says; a job that
-    names another engine there is refused."""
+    names another engine there is refused.
+    `pause_cap_s` is the voice's own longest pause: with no job value, the stall guard never
+    renders again for a pause within it (it raises the machine's limit, never lowers it, and
+    a machine that turned the guard off keeps it off)."""
     sources: dict[str, Any] = {}
 
     def pick(name, job, setting, default):
@@ -263,6 +273,9 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                         DEFAULT_STALL_GUARD_S)
     if isinstance(chosen_stall, bool) or not isinstance(chosen_stall, (int, float))             or chosen_stall < 0:
         raise ValueError(f"stall_guard_s {chosen_stall!r} is a number of seconds, 0 for off")
+    if (pause_cap_s is not None and sources["stall_guard_s"] != "job"
+            and 0 < chosen_stall < pause_cap_s):
+        chosen_stall, sources["stall_guard_s"] = pause_cap_s, "voice"
     chosen_weights = pick("mlx_weights", mlx_weights,
                           None if footprint is None else getattr(footprint, "mlx_weights", None),
                           DEFAULT_MLX_WEIGHTS)
@@ -282,7 +295,8 @@ def resolve(footprint: Any, voice_sampling: dict[str, Any], *, engine: str | Non
                          sampling=merged, sources=sources, min_lane_chunks=chosen_lane,
                          lane_scope=chosen_scope_lanes,
                          overlay_bits=int(chosen_bits), overlay_scope=chosen_scope,
-                         history_codes=chosen_codes, stall_guard_s=float(chosen_stall))
+                         history_codes=chosen_codes, stall_guard_s=float(chosen_stall),
+                         pause_cap_s=None if pause_cap_s is None else float(pause_cap_s))
 
 
 def check_history_chunks(value: Any) -> int | str:

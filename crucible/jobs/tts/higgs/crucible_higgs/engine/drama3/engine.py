@@ -683,9 +683,7 @@ class Drama3Engine(HiggsV3Engine):
         temperature 0.8. The first take under the threshold wins; if none is, the take with
         the shortest longest pause. Retakes never carry the codes hook: it fired on the
         first take and the lane has moved on."""
-        limit = getattr(self, '_stall_guard_batch', None)
-        if limit is None:
-            limit = getattr(self.config, 'stall_guard_s', DEFAULT_STALL_GUARD_S)
+        limit = self._stall_limit()
         if not limit or limit <= 0:
             return audio
         longest = self._longest_interior_pause(audio)
@@ -1429,9 +1427,18 @@ class Drama3Engine(HiggsV3Engine):
 
     def pause_cap_seconds(self):
         """The render door's interior-pause cap for this voice (serve/worker.py
-        render_pause_cap): None, off, unless the voice states `pause_cap_s` (CRU-63)."""
+        render_pause_cap): None, off, unless the voice states `pause_cap_s` (CRU-63).
+        It is the stall guard's last step (Owen, 2026-12-23: "Let's put that in the crucible
+        stall guard. Pauses longer than that get trimmed back."), so a batch or an engine
+        with the guard off (0) is not trimmed either: raw takes stay raw."""
         cap = getattr(self.config, 'pause_cap_s', None)
-        return None if cap is None else float(cap)
+        return None if cap is None or not self._stall_limit() else float(cap)
+
+    def _stall_limit(self):
+        """The stall guard in force: the batch's (`set_stall_guard`), else the started one."""
+        limit = getattr(self, '_stall_guard_batch', None)
+        return (getattr(self.config, 'stall_guard_s', DEFAULT_STALL_GUARD_S)
+                if limit is None else limit)
 
     def _pace_tracker(self):
         tracker = getattr(self, '_pace', None)

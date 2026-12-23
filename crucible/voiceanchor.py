@@ -31,6 +31,7 @@ from .voices import (
     ANCHOR_LAYOUTS,
     ANCHOR_MAX_SECONDS,
     DEFAULT_ANCHOR_LAYOUT,
+    PAUSE_CAP_KEY,
     VoiceError,
     VoiceManifest,
     home_voice_path,
@@ -124,7 +125,7 @@ def _home_document(voice_id: str) -> tuple[dict, Path]:
     if manifest.path != path or not path.is_file():
         raise VoiceError(
             f"voice {voice_id!r} is served from {manifest.path}, not a manifest in "
-            f"{home_voices_dir()}; an anchor is kept with a home manifest")
+            f"{home_voices_dir()}; only a home manifest can be changed")
     return tomllib.loads(path.read_text(encoding="utf-8")), path
 
 
@@ -216,6 +217,17 @@ def set_anchor_layout(voice_id: str, layout: str) -> VoiceManifest:
         document["voice"].pop(ANCHOR_LAYOUT_KEY, None)
     else:
         document["voice"][ANCHOR_LAYOUT_KEY] = layout
+    return _write(voice_id, document, path)
+
+
+def set_pause_cap(voice_id: str, seconds: float | None) -> VoiceManifest:
+    """`[voice] pause_cap_s`: the narrator's own longest pause, in seconds; None removes it.
+    The write is parsed back, so a bad number or a voice that isn't Drama 3 is refused."""
+    document, path = _home_document(voice_id)
+    if seconds is None:
+        document["voice"].pop(PAUSE_CAP_KEY, None)
+    else:
+        document["voice"][PAUSE_CAP_KEY] = seconds
     return _write(voice_id, document, path)
 
 
