@@ -68,21 +68,6 @@ def class_of(verb: str) -> str:
     return UNSIZED_CLASS.get(verb, verb)
 
 
-def _one_name(model: str, resident: str | None) -> str:
-    """An old model name read as the model it stands for (`dots-ocr` is `dots-mocr`), or
-    as the resident model when that is the same weights, so neither name reloads them."""
-
-    def base(name: str) -> str:
-        try:
-            return load_manifest(name).weights_of or name
-        except ManifestError:
-            return name
-
-    if resident is not None and base(resident) == base(model):
-        return resident
-    return base(model)
-
-
 VERB_KEY = "verb"
 
 
@@ -412,8 +397,6 @@ def resolve(
                 "choice, or name a `model`",
                 {"verb": verb, "max_params_b": max_params_b},
             )
-        if model is not None:
-            model = _one_name(model, resident)
     if model is not None and max_params_b is not None:
         raise ApiError(
             400,
@@ -448,8 +431,6 @@ def resolve(
         _refuse_uninstalled_package(entry, config, picked)
         return VerbModel(model=picked, form=None, chosen_by=CEILING)
     picked = _registered(entry, config)
-    if verb in UNSIZED_CLASS:
-        picked = _one_name(picked, resident)
     _refuse_uninstalled_package(entry, config, picked)
     return VerbModel(model=picked, form=None, chosen_by=REGISTERED)
 

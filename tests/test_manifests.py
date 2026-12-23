@@ -294,7 +294,7 @@ SHIPPED = [
     "dots-mocr", "qwen3-embedding-8b", "qwen3-reranker-8b", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-4b-8bit", "qwen3.5-4b-bside",
     "qwen3.5-9b", "qwen3.8-27b-4bit", "qwen3.8-27b-8bit", "qwen4-35b-a3b",
 ]
-ALIASES = ["dots-ocr", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl"]
+ALIASES = ["qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl"]
 
 CONTEXTS = {
     "dots-mocr": 32768,

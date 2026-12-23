@@ -56,7 +56,7 @@ MAX_IDLE_S = 86_400
 # No client may ask for longer. A TOUCH ends the window too (Owen, 2026-10-22): an app
 # with work of its own between opening and its first request says so by touching, and
 # from then on its idle_s runs from the last touch. Foundry's page reader opens its
-# session to overlap dots-ocr's load with rendering the book, and a 968-page render took
+# session to overlap dots-mocr's load with rendering the book, and a 968-page render took
 # ~90 s; it touched at 10:14:30 and was closed `unused` at 10:15:02 with the book
 # rendered. A crashed app stops touching, so it still lets go, at its idle_s.
 FIRST_WORK_S = 90

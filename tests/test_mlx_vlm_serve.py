@@ -21,7 +21,6 @@ from crucible import decide as decide_core
 from crucible import pages
 from crucible.engines import EngineError, find_free_port, mlx_vlm_serve
 from crucible.engines.mlx_vlm import SERVE_SCRIPT, MlxVlmEngine
-from crucible.manifests import load_manifest
 
 FAKE = Path(__file__).resolve().parent / "fake_mlx_vlm"
 
@@ -790,9 +789,3 @@ def test_dots_gets_the_working_image_processor_only_where_there_is_no_torch(
 
     assert mlx_vlm_serve.let_dots_load_without_torch(str(tmp_path)) is swapped
     assert fakes["transformers"].AutoImageProcessor is (working if swapped else placeholder)  # type: ignore[attr-defined]
-
-
-def test_the_old_page_reader_id_is_the_new_model_on_the_same_download() -> None:
-    old = load_manifest("dots-ocr")
-    assert old.weights_base is not None and old.weights_base.id == pages.MODEL_ID == "dots-mocr"
-    assert set(old.backends) == set(load_manifest("dots-mocr").backends)

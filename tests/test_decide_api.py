@@ -22,7 +22,7 @@ from .fake_engine import END_OF_TURN, FakeEngine, _rendered, system_segment
 from .test_llm_api import fake_env, llm_client, run_job  # noqa: F401 - a fixture this module uses
 
 MODEL = "qwen3.5-9b"
-PAGE_MODEL = "dots-ocr"
+PAGE_MODEL = "dots-mocr"
 
 EXAMPLE: dict[str, Any] = {
     "model": MODEL,

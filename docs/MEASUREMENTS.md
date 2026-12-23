@@ -363,7 +363,7 @@ capability is a fact about the host, and a browser open during `crucible
 install` must not disable TTS for good.
 
 A block with **no `[memory]` terms is left exactly as its manifest states** —
-`dots-ocr`'s `0.5` is a deliberate budget so page reading can share the machine,
+`dots-mocr`'s `0.5` is a deliberate budget so page reading can share the machine,
 not a calibration to be improved.
 
 ### Finding 6 — the fix loaded, with its own numbers
@@ -506,7 +506,7 @@ Crucible's proxy read timeout (removed for local engines in 2.0.46).
 | **every `llama-windows` block** | all three manifests | no load has ever been taken on a Windows card; `basis = "declared"`, overhead is Foundry's 1.5 GB `OVERHEAD_GB` |
 | `qwen3.5-9b` KV slope, cuda-linux | `kv_bytes_per_token = 32_768` | `computed`; the 27B proves computed slopes run 24% light |
 | `qwen3.5-9b` KV slope, mlx-darwin | same constant | same, plus the MLX prefill residual the 27B block warns about |
-| `dots-ocr`, cuda-linux | `memory_bytes_estimate` **is a budget, not a sum** | 0.5 x the card is a deliberate choice so pages can share the machine; it has no terms and cannot be split until measured |
+| `dots-mocr`, cuda-linux | `memory_bytes_estimate` **is a budget, not a sum** | 0.5 x the card is a deliberate choice so pages can share the machine; it has no terms and cannot be split until measured |
 | `qwen3.8-27b-4bit`, mlx-darwin | no `[memory]` table at all | one point cannot separate an intercept from a slope, and the 2.03 GB/step prefill residual may be either |
 | `qwen3.8-27b-8bit`, mlx-darwin (its only arm since its cuda-linux arm was removed 2026-09-23) | whole manifest | written 2026-09-17, never loaded |
 | the Mac's 9B peak | `basis = "computed"` | the block asks for its own re-take; wants an idle Mac |

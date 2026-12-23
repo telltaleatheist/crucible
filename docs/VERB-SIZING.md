@@ -236,7 +236,7 @@ catalog's estimate against each card's budget, computed by the tests, not measur
 - **Bits are a stated manifest fact**: `bits` on each `[backends.<kind>]` block, stated on every
   qwen manifest. `precision.weight_bits` reads it first; the parse refuses a value under 4,
   over 32, or one that disagrees with what the block's GGUF file, repo name or `--dtype` implies
-  (`precision.implied_bits`, the reading that was the only source before). `dots-ocr` states none
+  (`precision.implied_bits`, the reading that was the only source before). `dots-mocr` states none
   (its class has no goal; its cuda-linux block's precision is not stated anywhere today).
 - **The floors are gone**: `min_params_b`, `NINE_B_FLOOR`, `NINE_B_TEXT_MODELS` and every
   text class's `binary_note`. `clean` reads the qwen3.5 family down to the 0.8B; the other

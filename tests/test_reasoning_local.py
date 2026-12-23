@@ -58,7 +58,7 @@ def test_vllm_starts_the_reasoning_parser_for_the_declared_format() -> None:
 def test_a_model_with_no_reasoning_table_gets_no_parser() -> None:
     manifest = SimpleNamespace(path=Path("m.toml"), tools=None, reasoning=None)
     assert VllmEngine.model_args(manifest, ["--x"], Path("."), 4096) == ["--x"]
-    dots = load_manifest("dots-ocr")
+    dots = load_manifest("dots-mocr")
     assert dots.reasoning is None
     assert "--reasoning-parser" not in VllmEngine.model_args(dots, ["--x"], Path("."), 4096)
 

@@ -115,7 +115,7 @@ def test_the_three_published_ggufs_are_named_and_the_fourth_is_absent() -> None:
     assert served == {
         "dots-mocr", "qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
         "qwen3.8-27b-4bit",
-        "dots-ocr", "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl",
+        "qwen3.5-9b-vl", "qwen3.8-27b-4bit-vl",
     }
 
 

@@ -38,7 +38,7 @@ GUIDES: dict[str, tuple[str, ...]] = {
     "qwen3.8-27b": ("qwen3.8-27b-4bit", "qwen3.8-27b-4bit-vl", "qwen3.8-27b-8bit"),
     "qwen3-embedding-8b": ("qwen3-embedding-8b",),
     "qwen3-reranker-8b": ("qwen3-reranker-8b",),
-    "dots-mocr": ("dots-mocr", "dots-ocr"),
+    "dots-mocr": ("dots-mocr",),
     "qwen3-asr": (
         "qwen3-asr-0.6b",
         "qwen3-asr-0.6b-mlx",

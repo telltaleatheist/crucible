@@ -88,17 +88,6 @@ def test_a_page_is_read_with_no_model_named(served: Any, auth: dict[str, str]) -
     assert sent["messages"][0]["content"][1]["text"] == pages.DOTS_PROMPT
 
 
-@pytest.mark.parametrize("resident,named", [(READER, "dots-ocr"), ("dots-ocr", None)])
-def test_the_old_name_is_the_same_reader_and_reloads_nothing(
-    served: Any, auth: dict[str, str], resident: str, named: str | None
-) -> None:
-    client, seen = served(resident)
-    response = client.post("/v1/ocr", headers=auth,
-                           json={"image": PAGE, "model": named, "queue": False})
-    assert response.status_code == 200, response.text
-    assert response.json()["model"] == resident and len(seen) == 1
-
-
 @pytest.mark.parametrize("answer,finish,truncated", [
     ('[{"bbox": [1', "length", True), ("I cannot", "stop", False),
     ('[{"bbox": [1, 2, 3], "category": "Text"}]', "stop", False),
