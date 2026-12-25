@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+## 3.11.106 — 2026-12-25
+
 - **The Mac reads pages with dots faster, and a stuck page can be stopped.** Pages of different sizes now share a batch, each is answered when it is done instead of with its whole batch, and a waiting page takes the place of a finished one. mlx-vlm's text model for dots never masked a batch's padding, which is why mixed sizes used to come out wrong. The picture step runs in float16: about 22 s a page instead of 32 on the M1 Ultra, and eight times closer to float32. 25 book pages took 42 s each, with stuck ones cut off at 5,000 tokens. Some pages come out worded differently than before, for better and for worse; the same number got stuck (10 of 25). A page can be streamed (`stream: true`), and hanging up frees its place.
 
 ## 3.11.105 — 2026-12-23
