@@ -17,11 +17,15 @@ if __name__ == "__main__":
 import argparse
 import base64
 import binascii
+import copy
 import hashlib
 import importlib.util
 import io
 import json
+import queue
+import select
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -34,6 +38,12 @@ DATA_URI_PREFIX = "data:image/"
 KNOWN_FIELDS = frozenset(
     {"model", "messages", "temperature", "top_p", "n", "max_tokens", "stream", "user"}
 )
+
+# A page alone may be streamed, so a caller that sees it loop can hang up and free its row.
+PAGE_FIELDS = KNOWN_FIELDS | {"stream_options"}
+
+# How often a waiting request looks whether its caller is still there.
+CALLER_CHECK_S = 1.0
 
 QUESTION_ONLY_FIELDS = frozenset({"logprobs", "top_logprobs", "chat_template_kwargs"})
 
@@ -127,6 +137,16 @@ class Job:
     done: threading.Event = field(default_factory=threading.Event)
     row: Row | None = None
     error: Exception | None = None
+    # The answer's text as it is written, then None; no queue for a page answered whole.
+    pieces: queue.SimpleQueue[str | None] | None = None
+    # Set when the caller hung up: the page leaves its batch at the next step.
+    gone: bool = False
+
+    def finish(self, row: Row | None, error: Exception | None = None) -> None:
+        self.row, self.error = row, error
+        self.done.set()
+        if self.pieces is not None:
+            self.pieces.put(None)
 
 
 @dataclass
@@ -207,12 +227,26 @@ def leave_the_screen_room(model: Any) -> None:
     import mlx.core as mx
     from mlx_vlm.models.dots_ocr import vision
 
+    # An image's rotary angles are the same in all 42 blocks: their cos and sin are worked
+    # out for the first and kept for the rest.
+    turn: dict[str, Any] = {"angles": None}
+
+    def rotated(tensor: Any, angles: Any) -> Any:
+        if turn["angles"] is not angles:
+            turn["cos"], turn["sin"] = (
+                mx.expand_dims(mx.tile(mx.expand_dims(wave(angles), axis=1), (1, 1, 2)), axis=0)
+                for wave in (mx.cos, mx.sin)
+            )
+            turn["angles"] = angles
+        out = (tensor * turn["cos"]) + (vision.rotate_half(tensor) * turn["sin"])
+        return out.astype(tensor.dtype)
+
     def attention(self: Any, hidden_states: Any, cu_seqlens: Any, rotary_pos_emb: Any) -> Any:
         count = hidden_states.shape[0]
         qkv = self.qkv(hidden_states).reshape(count, 3, self.num_heads, -1)
         q, k, v = mx.split(qkv.transpose(1, 0, 2, 3), 3)
-        q = vision.apply_rotary_pos_emb_vision(mx.expand_dims(q, 0), rotary_pos_emb)[0]
-        k = vision.apply_rotary_pos_emb_vision(mx.expand_dims(k, 0), rotary_pos_emb)[0]
+        q = rotated(mx.expand_dims(q, 0), rotary_pos_emb)[0]
+        k = rotated(mx.expand_dims(k, 0), rotary_pos_emb)[0]
         q, k, v = (x.transpose(0, 2, 1, 3) for x in (q, k, v))
         mx.eval(q, k, v)
         cuts = cu_seqlens[1:-1].tolist()
@@ -253,6 +287,165 @@ def leave_the_screen_room(model: Any) -> None:
     layer_type.__call__ = layer
 
 
+def hide_the_padding(model: Any) -> None:
+    """Rows of different lengths share a batch by padding the short ones on the left, and
+    a mask must hide the padding. mlx-vlm 0.7.1's text model for dots hands its whole list
+    of caches to `create_attention_mask`, which looks for `make_mask` on the list, finds
+    none and masks nothing: a short row read its padding, and ran to the ceiling (2eeb1444).
+    A row alone has no padding, so it needs no mask."""
+    text_type = type(model.language_model.model)
+    whole = text_type.__call__
+
+    def masked(
+        self: Any, inputs: Any, inputs_embeds: Any = None, mask: Any = None, cache: Any = None
+    ) -> Any:
+        given = inputs if inputs_embeds is None else inputs_embeds
+        if mask is None and cache and given.shape[0] > 1 and hasattr(cache[0], "make_mask"):
+            mask = cache[0].make_mask(given.shape[1])
+        return whole(self, inputs, inputs_embeds, mask, cache)
+
+    text_type.__call__ = masked
+
+
+@dataclass(eq=False)
+class _Reading:
+    job: Job
+    prompt_tokens: int
+    detokenizer: Any
+    started: float
+    image_s: float
+    tokens: int = 0
+    sent: int = 0
+
+    def add(self, token: int) -> None:
+        self.tokens += 1
+        self.detokenizer.add_token(token)
+        self._send()
+
+    def _send(self) -> None:
+        if self.job.pieces is None:
+            return
+        text = self.detokenizer.text
+        if len(text) > self.sent and not text.endswith("\ufffd"):
+            self.job.pieces.put(text[self.sent :])
+            self.sent = len(text)
+
+    def row(self, finish_reason: str) -> Row:
+        self.detokenizer.finalize()
+        text = self.detokenizer.text
+        if self.job.pieces is not None and len(text) > self.sent:
+            self.job.pieces.put(text[self.sent :])
+            self.sent = len(text)
+        return Row(
+            text=text,
+            finish_reason=finish_reason,
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.tokens,
+        )
+
+
+class PageRun:
+    """One batch of pages being read. Each page is answered the moment it is done. With
+    dots a page of any size may join while others are being written (`joins`); another
+    model takes pages of one grid, all before the first step."""
+
+    def __init__(self, reader: Reader, width: int) -> None:
+        self.joins = reader.shares_the_screen
+        self._reader = reader
+        self._width = width
+        self._generator: Any = None
+        self._waiting: list[tuple[_Reading, Any, Any, dict[str, Any]]] = []
+        self._live: dict[int, _Reading] = {}
+
+    def __len__(self) -> int:
+        return len(self._live) + len(self._waiting)
+
+    def takes(self, job: Job) -> bool:
+        if len(self) >= self._width:
+            return False
+        if self.joins:
+            return True
+        return self._generator is None and all(
+            entry[0].job.grid == job.grid for entry in self._waiting
+        )
+
+    def add(self, job: Job) -> None:
+        started = time.monotonic()
+        input_ids, embedding, kwargs = self._reader._embed(job)
+        detokenizer = copy.copy(self._reader.processor.detokenizer)
+        detokenizer.reset()
+        reading = _Reading(
+            job=job,
+            prompt_tokens=int(input_ids.shape[1]),
+            detokenizer=detokenizer,
+            started=started,
+            image_s=time.monotonic() - started,
+        )
+        self._waiting.append((reading, input_ids, embedding, kwargs))
+        if self.joins:
+            self._insert()
+
+    def _insert(self) -> None:
+        from mlx_vlm.generate import ar
+
+        if self._generator is None:
+            _reading, input_ids, embedding, kwargs = self._waiting[0]
+            n = len(self._waiting)
+            self._generator = ar.BatchGenerator(
+                self._reader.model.language_model,
+                self._reader.processor,
+                prefill_batch_size=1 if self.joins else n,
+                completion_batch_size=self._width if self.joins else n,
+                compute_logprobs=False,
+                max_tokens=max(entry[0].job.max_tokens for entry in self._waiting),
+                greedy_sampling=True,
+                prefill_step_size=self._reader._prefill_step(input_ids, embedding, kwargs),
+            )
+        while self._waiting:
+            reading, input_ids, _embedding, kwargs = self._waiting[0]
+            (uid,) = self._generator.insert(
+                input_ids.tolist(),
+                [reading.job.max_tokens],
+                prompt_kwargs=ar._split_prompt_kwargs_per_row(kwargs, 1),
+            )
+            self._live[uid] = reading
+            del self._waiting[0]
+
+    def step(self) -> list[tuple[_Reading, Row]]:
+        self._insert()
+        for uid in [uid for uid, reading in self._live.items() if reading.job.gone]:
+            # A page still in its prompt step cannot be taken out yet: the next step tries.
+            if self._generator.remove(uid):
+                del self._live[uid]
+        if not self._live:
+            return []
+        _prompt_stats, responses = self._generator.next()
+        if self._reader.shares_the_screen:
+            import mlx.core as mx
+
+            mx.synchronize()
+        finished: list[tuple[_Reading, Row]] = []
+        for response in responses:
+            reading = self._live[response.uid]
+            if response.finish_reason != "stop":
+                reading.add(response.token)
+            if response.finish_reason is not None:
+                finished.append((reading, reading.row(response.finish_reason)))
+        done = [reading for reading, _row in finished]
+        self._live = {uid: r for uid, r in self._live.items() if r not in done}
+        return finished
+
+    def jobs(self) -> list[Job]:
+        return [entry[0].job for entry in self._waiting] + [r.job for r in self._live.values()]
+
+    def close(self) -> None:
+        import mlx.core as mx
+
+        if self._generator is not None:
+            self._generator.close()
+        mx.clear_cache()
+
+
 class Reader:
     def __init__(self, model_dir: str) -> None:
         import mlx_vlm
@@ -261,9 +454,10 @@ class Reader:
         self._check_upstream()
         let_dots_load_without_torch(model_dir)
         self.model, self.processor = mlx_vlm.load(model_dir)
-        self._shares_the_screen = model_type_of(model_dir) == DOTS_MODEL_TYPE
-        if self._shares_the_screen:
+        self.shares_the_screen = model_type_of(model_dir) == DOTS_MODEL_TYPE
+        if self.shares_the_screen:
             leave_the_screen_room(self.model)
+            hide_the_padding(self.model)
         self._vision_features: Any = None
 
     def grid_of(self, image: Any) -> tuple[int, ...]:
@@ -362,62 +556,8 @@ class Reader:
             step = None
         return step
 
-    def read_batch(self, jobs: list[Job]) -> list[Row]:
-        import mlx.core as mx
-        from mlx_vlm.generate import ar
-
-        model, processor = self.model, self.processor
-        n = len(jobs)
-        rows = [self._embed(job) for job in jobs]
-        step = self._prefill_step(*rows[0])
-        generator = ar.BatchGenerator(
-            model.language_model,
-            processor,
-            prefill_batch_size=n,
-            completion_batch_size=n,
-            compute_logprobs=False,
-            max_tokens=max(job.max_tokens for job in jobs),
-            greedy_sampling=True,
-            prefill_step_size=step,
-        )
-        try:
-            uids: list[int] = []
-            for job, (input_ids, _embedding, gen_kwargs) in zip(jobs, rows):
-                uids += generator.insert(
-                    input_ids.tolist(),
-                    [job.max_tokens],
-                    prompt_kwargs=ar._split_prompt_kwargs_per_row(gen_kwargs, 1),
-                )
-            tokens: dict[int, list[int]] = {uid: [] for uid in uids}
-            finish: dict[int, str] = {}
-            while generator.has_work:
-                _prompt_stats, responses = generator.next()
-                if self._shares_the_screen:
-                    mx.synchronize()
-                for response in responses:
-                    if response.finish_reason != "stop":
-                        tokens[response.uid].append(response.token)
-                    if response.finish_reason is not None:
-                        finish[response.uid] = response.finish_reason
-        finally:
-            generator.close()
-        detokenizer = processor.detokenizer
-        answers: list[Row] = []
-        for uid, (input_ids, _embedding, _kwargs) in zip(uids, rows):
-            detokenizer.reset()
-            for token in tokens[uid]:
-                detokenizer.add_token(token)
-            detokenizer.finalize()
-            answers.append(
-                Row(
-                    text=detokenizer.text,
-                    finish_reason=finish[uid],
-                    prompt_tokens=int(input_ids.shape[1]),
-                    completion_tokens=len(tokens[uid]),
-                )
-            )
-        mx.clear_cache()
-        return answers
+    def pages(self, width: int) -> PageRun:
+        return PageRun(self, width)
 
     def items(self, job: ItemsJob) -> dict[str, Any]:
         import mlx.core as mx
@@ -647,80 +787,109 @@ class Batcher:
     def key_of(self, image: Any) -> tuple[int, ...]:
         return self._reader.grid_of(image)
 
-    def _take(self) -> list[Job]:
+    def _take(self) -> Any:
         with self._lock:
             while not self._waiting:
                 self._lock.wait()
-            first = self._waiting[0]
-            if isinstance(first, (Asked, ItemsJob)):
-                batch = [first]
-            else:
-                batch = [
-                    job
-                    for job in self._waiting
-                    if isinstance(job, Job) and job.grid == first.grid
-                ][: self._width]
-            for job in batch:
-                self._waiting.remove(job)
-            return batch
+            return self._waiting.pop(0)
+
+    def _next_page(self, run: PageRun) -> Job | None:
+        """The page at the head of the line, if this batch can take it. Anything else at
+        the head waits for the batch to end, and what is behind it waits too."""
+        with self._lock:
+            while self._waiting:
+                first = self._waiting[0]
+                if not isinstance(first, Job) or not (first.gone or run.takes(first)):
+                    return None
+                self._waiting.pop(0)
+                if not first.gone:
+                    return first
+            return None
 
     def _run(self) -> None:
         while True:
-            batch = self._take()
+            job = self._take()
+            if isinstance(job, Job):
+                self._read_pages(job)
+                continue
             started = time.monotonic()
             try:
-                rows = self._read(batch)
+                row = self._read(job)
             except Exception as exc:
-                self._log(f"batch of {len(batch)} failed: {exc!r}")
-                for job in batch:
-                    job.error = exc
-                    job.done.set()
+                self._log(f"failed: {exc!r}")
+                job.error = exc
+                job.done.set()
                 continue
             elapsed = time.monotonic() - started
-            for job, row in zip(batch, rows):
-                job.row = row
-                job.done.set()
+            job.row = row
+            job.done.set()
             try:
-                self._log(self._describe(batch, rows, elapsed))
+                self._log(self._describe(job, row, elapsed))
             except Exception as exc:
-                self._log(f"batch of {len(batch)} done in {elapsed:.1f}s (describing it failed: {exc!r})")
+                self._log(f"done in {elapsed:.1f}s (describing it failed: {exc!r})")
 
-    def _read(self, batch: list[Any]) -> list[Any]:
-        if isinstance(batch[0], ItemsJob):
-            return [self._reader.items(batch[0])]
-        if isinstance(batch[0], Asked):
-            return [self._reader.answer(batch[0])]
-        return self._reader.read_batch(batch)
+    def _read_pages(self, first: Job) -> None:
+        run = self._reader.pages(self._width)
+        try:
+            job: Job | None = None if first.gone else first
+            while True:
+                while job is not None:
+                    try:
+                        run.add(job)
+                    except Exception as exc:
+                        self._log(f"page at grid {self._grid(job)} failed: {exc!r}")
+                        job.finish(None, exc)
+                    job = self._next_page(run)
+                if not len(run):
+                    return
+                beside = len(run)
+                for reading, row in run.step():
+                    reading.job.finish(row)
+                    self._log(
+                        f"page at grid {self._grid(reading.job)} "
+                        f"({reading.job.image.width}x{reading.job.image.height}): "
+                        f"{time.monotonic() - reading.started:.1f}s, image {reading.image_s:.1f}s, "
+                        f"prompt {row.prompt_tokens} tokens, wrote {row.completion_tokens}, "
+                        f"finish={row.finish_reason}, {beside} in the batch"
+                    )
+                job = self._next_page(run)
+        except Exception as exc:
+            left = [job for job in run.jobs() if not job.done.is_set()]
+            self._log(f"batch of {len(left)} failed: {exc!r}")
+            for job in left:
+                job.finish(None, exc)
+        finally:
+            try:
+                run.close()
+            except Exception as exc:
+                self._log(f"closing a batch failed: {exc!r}")
 
     @staticmethod
-    def _describe(batch: list[Any], rows: list[Any], elapsed: float) -> str:
-        if isinstance(batch[0], ItemsJob):
-            document = rows[0]
-            if "groups" in document:
-                candidates = sum(len(group["candidates"]) for group in document["groups"])
+    def _grid(job: Job) -> str:
+        return "x".join(str(v) for v in job.grid)
+
+    def _read(self, job: Any) -> Any:
+        if isinstance(job, ItemsJob):
+            return self._reader.items(job)
+        return self._reader.answer(job)
+
+    @staticmethod
+    def _describe(job: Any, row: Any, elapsed: float) -> str:
+        if isinstance(job, ItemsJob):
+            if "groups" in row:
+                candidates = sum(len(group["candidates"]) for group in row["groups"])
                 return (
-                    f"likelihood pass with {len(batch[0].images)} image(s): {elapsed:.2f}s, "
-                    f"{document['shared_tokens']} shared tokens, {candidates} candidates"
+                    f"likelihood pass with {len(job.images)} image(s): {elapsed:.2f}s, "
+                    f"{row['shared_tokens']} shared tokens, {candidates} candidates"
                 )
             return (
-                f"items pass with {len(batch[0].images)} image(s): {elapsed:.2f}s, "
-                f"{document['shared_tokens']} shared tokens, {len(document['slots'])} items"
+                f"items pass with {len(job.images)} image(s): {elapsed:.2f}s, "
+                f"{row['shared_tokens']} shared tokens, {len(row['slots'])} items"
             )
-        if isinstance(batch[0], Asked):
-            asked, row = batch[0], rows[0]
-            return (
-                f"question with {len(asked.images)} image(s): {elapsed:.2f}s, "
-                f"prompt {row.prompt_tokens} tokens, top_logprobs "
-                f"{asked.top_logprobs}, finish={row.finish_reason}"
-            )
-        grid = "x".join(str(v) for v in batch[0].grid)
-        sizes = sorted({f"{job.image.width}x{job.image.height}" for job in batch})
         return (
-            f"batch of {len(batch)} at grid {grid} ({len(sizes)} raw size"
-            f"{'s' if len(sizes) != 1 else ''}): "
-            f"{elapsed:.1f}s, {elapsed / len(batch):.1f}s/page, "
-            f"finish={[row.finish_reason for row in rows]}, "
-            f"tokens={[row.completion_tokens for row in rows]}"
+            f"question with {len(job.images)} image(s): {elapsed:.2f}s, "
+            f"prompt {row.prompt_tokens} tokens, top_logprobs "
+            f"{job.top_logprobs}, finish={row.finish_reason}"
         )
 
 
@@ -747,20 +916,18 @@ def decode_image(uri: str) -> Any:
 
 
 def parse_request(body: dict[str, Any], served: str) -> tuple[Any, str, int]:
-    unknown = sorted(set(body) - KNOWN_FIELDS)
+    unknown = sorted(set(body) - PAGE_FIELDS)
     if unknown:
         raise Refusal(
             400,
             "unknown_field",
             f"this page reader does not understand {unknown}; it reads "
-            f"{sorted(KNOWN_FIELDS)}",
+            f"{sorted(PAGE_FIELDS)}",
         )
     if body.get("model") != served:
         raise Refusal(
             404, "model_not_found", f"{body.get('model')!r} is not loaded; {served!r} is"
         )
-    if body.get("stream") is True:
-        raise Refusal(400, "no_streaming", "a page is answered whole, never streamed")
     temperature = body.get("temperature")
     if temperature != 0:
         raise Refusal(
@@ -1010,6 +1177,11 @@ def completion_document(served: str, row: Row) -> dict[str, Any]:
     }
 
 
+def wants_usage(body: dict[str, Any]) -> bool:
+    options = body.get("stream_options")
+    return isinstance(options, dict) and options.get("include_usage") is True
+
+
 class _Handler(BaseHTTPRequestHandler):
     served: str = ""
     batcher: Batcher | None = None
@@ -1097,12 +1269,74 @@ class _Handler(BaseHTTPRequestHandler):
                 {"error": {"code": "engine_error", "message": f"the processor could not grid this image: {exc!r}", "type": "server_error"}},
             )
             return
-        job = Job(image=image, prompt=prompt, max_tokens=max_tokens, grid=grid)
+        streamed = body.get("stream") is True
+        job = Job(
+            image=image, prompt=prompt, max_tokens=max_tokens, grid=grid,
+            pieces=queue.SimpleQueue() if streamed else None,
+        )
         self.batcher.submit(job)
-        self._reply(job)
+        if streamed:
+            self._stream(job, wants_usage(body))
+        else:
+            self._reply(job)
+
+    def _caller_left(self) -> bool:
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def _stream(self, job: Job, usage: bool) -> None:
+        """The page as OpenAI's chat chunks. A caller that hangs up frees the page's row."""
+        ident, created = f"chatcmpl-{uuid.uuid4().hex}", int(time.time())
+
+        def send(document: dict[str, Any]) -> None:
+            self.wfile.write(b"data: " + json.dumps(document).encode("utf-8") + b"\n\n")
+            self.wfile.flush()
+
+        def chunk(choices: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+            return {"id": ident, "object": "chat.completion.chunk", "created": created,
+                    "model": self.served, "choices": choices, **extra}
+
+        def delta(content: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+            return chunk([{"index": 0, "delta": content, "finish_reason": finish}])
+
+        assert job.pieces is not None
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            send(delta({"role": "assistant", "content": ""}))
+            while True:
+                try:
+                    piece = job.pieces.get(timeout=CALLER_CHECK_S)
+                except queue.Empty:
+                    if self._caller_left():
+                        job.gone = True
+                        return
+                    continue
+                if piece is None:
+                    break
+                send(delta({"content": piece}))
+            if job.error is not None:
+                send({"error": {"code": "engine_error", "message": repr(job.error), "type": "server_error"}})
+                return
+            assert job.row is not None
+            send(delta({}, job.row.finish_reason))
+            if usage:
+                send(chunk([], usage=completion_document(self.served, job.row)["usage"]))
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except OSError:
+            job.gone = True
 
     def _reply(self, job: Job | Asked | ItemsJob) -> None:
-        job.done.wait()
+        while not job.done.wait(CALLER_CHECK_S):
+            if isinstance(job, Job) and self._caller_left():
+                job.gone = True
+                return
         if isinstance(job.error, ITEMS.ItemsRefusal):
             self._send(job.error.status, ITEMS.refusal_document(job.error))
             return

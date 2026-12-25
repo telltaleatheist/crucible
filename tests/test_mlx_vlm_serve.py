@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import types
 import urllib.error
 import urllib.request
@@ -173,7 +174,6 @@ def test_an_rgba_png_is_read_as_rgb(served) -> None:
         ({"temperature": 0.5}, "not_greedy"),
         ({"top_p": 0.9}, "not_greedy"),
         ({"n": 2}, "one_choice"),
-        ({"stream": True}, "no_streaming"),
         ({"top_k": 40}, "unknown_field"),
         ({"max_tokens": 0}, "max_tokens_required"),
     ],
@@ -232,54 +232,196 @@ def test_concurrent_pages_are_batched_to_the_width_and_never_wider(served) -> No
     contents = sorted(r["choices"][0]["message"]["content"] for _, r in results)
     assert all(c.startswith("page 168x112 row ") for c in contents)
     recorded = [json.loads(line) for line in batches.read_text().splitlines()]
-    assert sum(b["rows"] for b in recorded) == 6
     assert max(b["rows"] for b in recorded) <= 2
     assert any(b["rows"] == 2 for b in recorded), recorded
-    assert all(b["batch_size"] == b["rows"] for b in recorded), recorded
+    assert {b["batch_size"] for b in recorded} == {2}, recorded
 
 
-def test_two_raw_sizes_on_one_grid_share_a_batch_and_two_grids_do_not() -> None:
-    import threading
+class HeldRun:
+    """A batch whose pages finish when the test says so."""
 
-    taken: list[list[tuple[int, ...]]] = []
-    gate = threading.Event()
-    first_started = threading.Event()
+    def __init__(self, width: int, joins: bool) -> None:
+        self.width, self.joins = width, joins
+        self.held: list[Any] = []
+        self.stepped = False
+
+    def __len__(self) -> int:
+        return len(self.held)
+
+    def takes(self, job: Any) -> bool:
+        return len(self.held) < self.width and (self.joins or not self.held)
+
+    def add(self, job: Any) -> None:
+        self.held.append(job)
+
+    def jobs(self) -> list[Any]:
+        return list(self.held)
+
+    def step(self) -> list[Any]:
+        time.sleep(0.002)
+        out = [job for job in self.held if job.prompt in self.release or job.gone]
+        self.held = [job for job in self.held if job not in out]
+        return [
+            (types.SimpleNamespace(job=job, started=0.0, image_s=0.0),
+             mlx_vlm_serve.Row(text=job.prompt, finish_reason="stop", prompt_tokens=1, completion_tokens=1))
+            for job in out
+        ]
+
+    def close(self) -> None:
+        pass
+
+
+def _held(width: int, joins: bool = True) -> tuple[Any, list[HeldRun], set[str]]:
+    runs: list[HeldRun] = []
+    release: set[str] = set()
 
     class HeldReader:
-        def grid_of(self, image):
-            return image
+        def pages(self, width: int) -> HeldRun:
+            run = HeldRun(width, joins)
+            run.release = release  # type: ignore[attr-defined]
+            runs.append(run)
+            return run
 
-        def read_batch(self, jobs):
-            taken.append([job.grid for job in jobs])
-            if len(taken) == 1:
-                first_started.set()
-                gate.wait(10)
-            return [
-                mlx_vlm_serve.Row(text="x", finish_reason="stop", prompt_tokens=1, completion_tokens=1)
-                for _ in jobs
-            ]
+        def answer(self, job: Any) -> Any:
+            return mlx_vlm_serve.Row(text="asked", finish_reason="stop", prompt_tokens=1, completion_tokens=1)
 
-    logged: list[str] = []
-    batcher = mlx_vlm_serve.Batcher(HeldReader(), width=3, log=logged.append)
-    batcher.submit(mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=(0,)))
-    assert first_started.wait(10)
-    grid_a, grid_b = (1, 90, 52), (1, 160, 92)
-    waiting = [
-        mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=grid_a),
-        mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=grid_b),
-        mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=grid_a),
-        mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=grid_a),
-        mlx_vlm_serve.Job(image=None, prompt="p", max_tokens=1, grid=grid_a),
-    ]
-    for job in waiting:
+    return mlx_vlm_serve.Batcher(HeldReader(), width=width, log=lambda line: None), runs, release
+
+
+def _job(name: str, grid: tuple[int, ...] = (1, 2, 2)) -> Any:
+    return mlx_vlm_serve.Job(
+        image=types.SimpleNamespace(width=1, height=1), prompt=name, max_tokens=1, grid=grid
+    )
+
+
+def _until(true: Any) -> None:
+    deadline = time.monotonic() + 10
+    while not true():
+        assert time.monotonic() < deadline
+        time.sleep(0.002)
+
+
+def test_a_finished_page_is_answered_and_its_place_taken_while_another_is_still_written() -> None:
+    batcher, runs, release = _held(width=2)
+    loop, short, third = _job("loop"), _job("short", (1, 9, 9)), _job("third", (1, 4, 7))
+    for job in (loop, short, third):
         batcher.submit(job)
-    gate.set()
-    for job in waiting:
-        assert job.done.wait(10)
-    assert taken[1] == [grid_a, grid_a, grid_a], taken
-    assert taken[2] == [grid_b], taken
-    assert taken[3] == [grid_a], taken
-    assert all("describing it failed" in line for line in logged), logged
+    _until(lambda: runs and len(runs[0]) == 2)
+    assert not third.done.is_set() and third not in runs[0].held
+    release.add("short")
+    assert short.done.wait(10) and not loop.done.is_set()
+    _until(lambda: third in runs[0].held)
+    release.update({"loop", "third"})
+    assert loop.done.wait(10) and third.done.wait(10) and len(runs) == 1
+
+
+def test_a_question_is_not_passed_by_the_pages_behind_it() -> None:
+    batcher, runs, release = _held(width=4)
+    page, behind = _job("page"), _job("behind")
+    asked = mlx_vlm_serve.Asked(
+        messages=[], images=[], image_key=None, max_tokens=1, top_logprobs=None, template_kwargs={}
+    )
+    batcher.submit(page)
+    _until(lambda: runs and page in runs[0].held)
+    batcher.submit(asked)
+    batcher.submit(behind)
+    time.sleep(0.05)
+    assert behind not in runs[0].held and not asked.done.is_set()
+    release.update({"page", "behind"})
+    assert asked.done.wait(10) and behind.done.wait(10) and len(runs) == 2
+
+
+def test_a_page_whose_caller_left_while_it_waited_is_never_read() -> None:
+    batcher, runs, release = _held(width=1)
+    page, left, after = _job("page"), _job("left"), _job("after")
+    for job in (page, left, after):
+        batcher.submit(job)
+    left.gone = True
+    release.update({"page", "after"})
+    assert after.done.wait(10) and not left.done.is_set()
+
+
+def test_a_page_of_any_size_joins_a_batch_that_is_being_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [n for n in sys.modules if n.split(".")[0] in ("mlx_vlm", "mlx")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(FAKE))
+    import mlx_vlm
+    import mlx_vlm.generate.ar  # noqa: F401
+
+    monkeypatch.setitem(sys.modules, "mlx", types.ModuleType("mlx"))
+    core = types.ModuleType("mlx.core")
+    core.synchronize = core.clear_cache = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setattr(sys.modules["mlx"], "core", core, raising=False)
+
+    def embed(job: Any) -> Any:
+        ids = types.SimpleNamespace(shape=(1, 9), tolist=lambda: [[*job.grid, job.prompt]])
+        return ids, types.SimpleNamespace(inputs_embeds=None), {}
+
+    model, processor = mlx_vlm.load("dots")
+    reader = types.SimpleNamespace(
+        shares_the_screen=True, model=model, processor=processor, _embed=embed,
+        _prefill_step=lambda *_: None,
+    )
+    run = mlx_vlm_serve.PageRun(reader, width=2)  # type: ignore[arg-type]
+    first, second = _job("a", (28, 28)), _job("b", (420, 280))
+    first.max_tokens, second.max_tokens = 40, 40
+    run.add(first)
+    run.step()
+    assert run.takes(second)
+    run.add(second)
+    assert not run.takes(_job("c", (28, 28)))
+    rows = {}
+    while len(run):
+        for reading, row in run.step():
+            rows[reading.job.prompt] = row.text
+    assert rows == {"a": "page 28x28 row 0", "b": "page 420x280 row 0"}
+    run.close()
+    for name in [n for n in sys.modules if n.split(".")[0] == "mlx_vlm"]:
+        del sys.modules[name]
+
+
+def _events(engine: MlxVlmEngine, body: dict) -> Any:
+    request = urllib.request.Request(
+        f"{engine.base_url}/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    return urllib.request.urlopen(request, timeout=60)
+
+
+def test_a_streamed_page_is_the_same_text_with_a_finish_and_usage(served) -> None:
+    engine, name, _ = served
+    _, whole = post(engine, page_body(name))
+    with _events(engine, page_body(name, stream=True, stream_options={"include_usage": True})) as reply:
+        assert reply.headers.get_content_type() == "text/event-stream"
+        lines = [line[6:] for line in reply.read().decode("utf-8").split("\n\n") if line]
+    assert lines[-1] == "[DONE]"
+    chunks = [json.loads(line) for line in lines[:-1]]
+    said = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks if c["choices"])
+    assert said == whole["choices"][0]["message"]["content"]
+    assert [c["choices"][0]["finish_reason"] for c in chunks if c["choices"]][-1] == "stop"
+    assert chunks[-1]["usage"] == whole["usage"]
+
+
+def test_hanging_up_on_a_looping_page_frees_its_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CRUCIBLE_FAKE_MLX_VLM_LOOP_ON", "168")
+    weights, batches = tmp_path / "dots", tmp_path / "batches.jsonl"
+    weights.mkdir()
+    engine = ServedFake(Path(sys.executable), tmp_path / "engine.log", batches)
+    engine.start(weights, str(weights), find_free_port(), ["--width", "1"])
+    try:
+        engine.ready(60.0)
+        reply = _events(engine, page_body(str(weights), width=112, height=168, stream=True, max_tokens=500_000))
+        assert reply.read(200)
+        reply.close()
+        # The batch holds one page, so this one is read only once the loop has gone.
+        status, document = post(engine, page_body(str(weights), width=112, height=280))
+        assert status == 200 and document["choices"][0]["message"]["content"].startswith("page 280x112")
+        assert {"removed": [[168, 112]]} in [json.loads(line) for line in batches.read_text().splitlines()]
+    finally:
+        engine.stop()
 
 
 def test_the_grid_key_comes_from_the_processor_and_absorbs_pixel_jitter(served) -> None:

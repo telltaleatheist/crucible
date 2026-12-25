@@ -61,6 +61,8 @@ class _Detokenizer:
 
     def add_token(self, token: int) -> None:
         self._codes.append(token)
+        if token == ord(" "):  # as the real one: a word is text once the next begins
+            self.finalize()
 
     def finalize(self) -> None:
         self.text = "".join(chr(code) for code in self._codes)

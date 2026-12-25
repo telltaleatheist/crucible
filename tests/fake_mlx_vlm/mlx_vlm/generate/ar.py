@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -85,7 +86,8 @@ class BatchGenerator:
                  compute_logprobs, max_tokens, greedy_sampling, prefill_step_size,
                  top_logprobs_k=0, **kwargs) -> None:
         assert greedy_sampling is True, "the reader decodes greedily"
-        assert prefill_batch_size == completion_batch_size, "prefill and completion batch differ"
+        self.joins = prefill_batch_size != completion_batch_size
+        assert not self.joins or prefill_batch_size == 1, "a page that joins is prefilled alone"
         self.batch_size = completion_batch_size
         self.compute_logprobs = compute_logprobs
         self.top_logprobs_k = top_logprobs_k
@@ -108,7 +110,7 @@ class BatchGenerator:
                 "question": True}
 
     def insert(self, prompts, max_tokens, prompt_kwargs=None, logits_processors=None, **kwargs) -> list[int]:
-        assert not self._stepped, "insert() after next(): continuous insertion"
+        assert self.joins or not self._stepped, "insert() after next(): continuous insertion"
         if isinstance(max_tokens, int) or max_tokens is None:
             max_tokens = [max_tokens] * len(prompts)
         processors = logits_processors or [None] * len(prompts)
@@ -124,11 +126,19 @@ class BatchGenerator:
             if raise_on and int(raise_on) == height:
                 raise RuntimeError(f"the fake model refuses a page {height} tall")
             spelled = f"page {height}x{width} row {row}"
+            loops = os.environ.get("CRUCIBLE_FAKE_MLX_VLM_LOOP_ON")
+            if loops and int(loops) == height:
+                spelled = "again " * 100_000
             self._live.append({"uid": self._uid, "codes": [ord(c) for c in spelled], "at": 0, "cap": cap,
                                "shape": (height, width)})
             uids.append(self._uid)
             self._uid += 1
         return uids
+
+    def remove(self, uid: int) -> bool:
+        _record({"removed": [row["shape"] for row in self._live if row["uid"] == uid]})
+        self._live = [row for row in self._live if row["uid"] != uid]
+        return True
 
     @property
     def has_work(self) -> bool:
@@ -160,15 +170,18 @@ class BatchGenerator:
         )
 
     def next(self, **kwargs):
-        if not self._stepped:
-            self._stepped = True
-            pages = [row for row in self._live if not row.get("question")]
-            if pages:
-                _record({
-                    "rows": len(pages),
-                    "shapes": [row["shape"] for row in pages],
-                    "batch_size": self.batch_size,
-                })
+        self._stepped = True
+        pages = [row for row in self._live if not row.get("question")]
+        if any(not row.get("seen") for row in pages):
+            for row in pages:
+                row["seen"] = True
+            _record({
+                "rows": len(pages),
+                "shapes": [row["shape"] for row in pages],
+                "batch_size": self.batch_size,
+            })
+        if os.environ.get("CRUCIBLE_FAKE_MLX_VLM_LOOP_ON"):
+            time.sleep(0.001)
         responses = [self._step(row) for row in self._live]
         self._live = [row for row, response in zip(self._live, responses) if response.finish_reason is None]
         return [], responses
