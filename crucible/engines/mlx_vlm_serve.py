@@ -216,11 +216,31 @@ def let_dots_load_without_torch(model_dir: str) -> bool:
 # every piece of compute already queued. dots queued a page's whole picture step at once,
 # so the screen froze for 11.7 s a page (M1 Ultra, 2026-12-22, a 1400x2128 page). Evaluating
 # the same arithmetic in pieces leaves a gap after each. A piece is this many patch pairs
-# (about 40 ms), this many rows of the feed-forward, or one text layer over the prompt.
-SCREEN_ATTENTION_PAIRS = 32_000_000
+# (about 40 ms in float16), this many rows of the feed-forward, or one text layer over the
+# prompt.
+SCREEN_ATTENTION_PAIRS = 64_000_000
 SCREEN_FEED_ROWS = 8192
 # Between a prompt's layers a bare gap was not always enough: drawing still missed them.
 SCREEN_PAUSE_S = 0.002
+
+
+def see_in_float16(model: Any) -> None:
+    """dots' picture half in float16, which has more digits than bfloat16 and less range.
+    The M1 and M2 have no bfloat16 arithmetic of their own: on the M1 Ultra a full page's
+    picture step took 32 s in bfloat16 and 23 s in float16. The text half stays as it was
+    published: in float16 too it looped on 12 of 25 book pages, and with only the picture
+    half on 10, as before (2026-12-25). `_embed` checks the range held."""
+    import mlx.core as mx
+
+    model.vision_tower.set_dtype(mx.float16, lambda kind: kind == mx.bfloat16)
+    mx.eval(model.parameters())
+    model_type = type(model)
+    merge = model_type.merge_input_ids_with_image_features
+
+    def merged(image_id: Any, video_id: Any, features: Any, embeds: Any, ids: Any) -> Any:
+        return merge(image_id, video_id, features.astype(embeds.dtype), embeds, ids)
+
+    model_type.merge_input_ids_with_image_features = staticmethod(merged)
 
 
 def leave_the_screen_room(model: Any) -> None:
@@ -456,6 +476,7 @@ class Reader:
         self.model, self.processor = mlx_vlm.load(model_dir)
         self.shares_the_screen = model_type_of(model_dir) == DOTS_MODEL_TYPE
         if self.shares_the_screen:
+            see_in_float16(self.model)
             leave_the_screen_room(self.model)
             hide_the_padding(self.model)
         self._vision_features: Any = None
@@ -493,7 +514,13 @@ class Reader:
         formatted = apply_chat_template(
             self.processor, self.model.config, job.prompt, num_images=1
         )
-        return self._embedded([job.image], formatted, {})
+        embedded = self._embedded([job.image], formatted, {})
+        if self.shares_the_screen:
+            import mlx.core as mx
+
+            if not mx.isfinite(embedded[1].inputs_embeds).all().item():
+                raise RuntimeError("the page's picture step overflowed float16")
+        return embedded
 
     def _embedded(
         self, images: list[Any], formatted: Any, vision: dict[str, Any]
