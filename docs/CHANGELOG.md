@@ -7,6 +7,8 @@ notes.
 
 ## Unreleased
 
+- **The Mac's page reader no longer loses lines when it reads pages together, and no longer hoards memory.** dots' text half now runs in float16 like its picture half: in bfloat16 it could drop or invent a line beside damaged print when pages shared a batch. Over 28 book pages it lost nothing that float32 kept and got stuck on the same three pages. mlx-vlm left a full copy of every open page's memory behind each time a page joined or left the batch, and MLX kept about 2.4 GB for every new page size; 12 pages at once now peak at about 12 GB, where they passed 20.
+
 ## 3.11.106 — 2026-12-25
 
 - **The Mac reads pages with dots faster, and a stuck page can be stopped.** Pages of different sizes now share a batch, each is answered when it is done instead of with its whole batch, and a waiting page takes the place of a finished one. mlx-vlm's text model for dots never masked a batch's padding, which is why mixed sizes used to come out wrong. The picture step runs in float16: about 22 s a page instead of 32 on the M1 Ultra, and eight times closer to float32. 25 book pages took 42 s each, with stuck ones cut off at 5,000 tokens. Some pages come out worded differently than before, for better and for worse; the same number got stuck (10 of 25). A page can be streamed (`stream: true`), and hanging up frees its place.

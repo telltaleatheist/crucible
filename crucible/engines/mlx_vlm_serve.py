@@ -219,28 +219,25 @@ def let_dots_load_without_torch(model_dir: str) -> bool:
 # (about 40 ms in float16), this many rows of the feed-forward, or one text layer over the
 # prompt.
 SCREEN_ATTENTION_PAIRS = 64_000_000
+
+# What MLX may keep of freed memory for reuse. Unlimited, it kept about 2.4 GB for every new
+# page size. At 1 GB the picture step takes as long as before.
+SPARE_MEMORY_BYTES = 1_000_000_000
 SCREEN_FEED_ROWS = 8192
 # Between a prompt's layers a bare gap was not always enough: drawing still missed them.
 SCREEN_PAUSE_S = 0.002
 
 
-def see_in_float16(model: Any) -> None:
-    """dots' picture half in float16, which has more digits than bfloat16 and less range.
-    The M1 and M2 have no bfloat16 arithmetic of their own: on the M1 Ultra a full page's
-    picture step took 32 s in bfloat16 and 23 s in float16. The text half stays as it was
-    published: in float16 too it looped on 12 of 25 book pages, and with only the picture
-    half on 10, as before (2026-12-25). `_embed` checks the range held."""
+def use_float16(model: Any) -> None:
+    """dots in float16, which has more digits than bfloat16 and less range. The M1 and M2
+    have no bfloat16 arithmetic of their own: on the M1 Ultra a full page's picture step
+    took 32 s in bfloat16 and 23 s in float16. In bfloat16 the text half also lost lines
+    beside damaged print when pages were read together; in float16 it wrote float32's
+    words (2026-12-25). `_embed` checks the picture's range held."""
     import mlx.core as mx
 
-    model.vision_tower.set_dtype(mx.float16, lambda kind: kind == mx.bfloat16)
+    model.set_dtype(mx.float16, lambda kind: kind == mx.bfloat16)
     mx.eval(model.parameters())
-    model_type = type(model)
-    merge = model_type.merge_input_ids_with_image_features
-
-    def merged(image_id: Any, video_id: Any, features: Any, embeds: Any, ids: Any) -> Any:
-        return merge(image_id, video_id, features.astype(embeds.dtype), embeds, ids)
-
-    model_type.merge_input_ids_with_image_features = staticmethod(merged)
 
 
 def leave_the_screen_room(model: Any) -> None:
@@ -327,6 +324,28 @@ def hide_the_padding(model: Any) -> None:
     text_type.__call__ = masked
 
 
+def leave_no_copies() -> None:
+    """mlx-vlm 0.7.1 settles a batch before a page joins or leaves it with a function that
+    refers to itself, so a full copy of every open page's keys and values outlived each
+    call until Python next looked for cycles: 12 pages passed 20 GB, and need 12
+    (2026-12-25). This one does the same and keeps nothing."""
+    import mlx.core as mx
+    from mlx_vlm.generate import ar
+
+    def settle(self: Any) -> None:
+        pending = (
+            self._current_tokens, self._current_lps, self._next_tokens, self._next_lps,
+            self._next_top_idx, self._next_top_lp, self._rope_deltas,
+        )
+        mx.eval(
+            [value for value in pending if value is not None],
+            [cache.state for cache in self.prompt_cache if hasattr(cache, "state")],
+        )
+
+    ar.GenerationBatch._eval_pending_state = settle
+    mx.set_cache_limit(SPARE_MEMORY_BYTES)
+
+
 @dataclass(eq=False)
 class _Reading:
     job: Job
@@ -390,8 +409,15 @@ class PageRun:
         )
 
     def add(self, job: Job) -> None:
+        import mlx.core as mx
+
         started = time.monotonic()
-        input_ids, embedding, kwargs = self._reader._embed(job)
+        try:
+            input_ids, embedding, kwargs = self._reader._embed(job)
+        finally:
+            # MLX keeps what a picture step used, and pages of other sizes cannot reuse it:
+            # twelve pictures in a row would each leave their own.
+            mx.clear_cache()
         detokenizer = copy.copy(self._reader.processor.detokenizer)
         detokenizer.reset()
         reading = _Reading(
@@ -463,6 +489,7 @@ class PageRun:
 
         if self._generator is not None:
             self._generator.close()
+            self._generator = None
         mx.clear_cache()
 
 
@@ -476,9 +503,10 @@ class Reader:
         self.model, self.processor = mlx_vlm.load(model_dir)
         self.shares_the_screen = model_type_of(model_dir) == DOTS_MODEL_TYPE
         if self.shares_the_screen:
-            see_in_float16(self.model)
+            use_float16(self.model)
             leave_the_screen_room(self.model)
             hide_the_padding(self.model)
+            leave_no_copies()
         self._vision_features: Any = None
 
     def grid_of(self, image: Any) -> tuple[int, ...]:
